@@ -49,3 +49,15 @@ jobs:
           path: test-results/
           if-no-files-found: ignore
           retention-days: 7
+
+  docker-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      # Builds the image, runs compose in demo mode with a dummy key at the
+      # secret path, and checks port 4311, the node user and the key path.
+      # Needs no secrets.
+      - name: Docker compose smoke test
+        run: bash scripts/docker-smoke.sh

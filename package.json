@@ -16,7 +16,8 @@
     "convex:dev": "convex dev",
     "mcp:worker": "node --env-file-if-exists=.env --experimental-strip-types src/worker/mcp.ts",
     "dev:dashboard": "vite",
-    "test:browser": "playwright test --config src/dashboard/playwright.config.ts"
+    "test:browser": "playwright test --config src/dashboard/playwright.config.ts",
+    "test:docker": "bash scripts/docker-smoke.sh"
   },
   "dependencies": {
     "@convex-dev/mcp": "^0.1.0-alpha.7",

@@ -69,4 +69,6 @@ The browser suite uses Chromium. Install it with `npx playwright install chromiu
 
 CI (`.github/workflows/ci.yml`) runs the same four commands on Node 24 for every push and pull request. It needs no secrets: the browser tests run against demo mode.
 
+To smoke-test the Docker deployment, run `npm run test:docker` (needs Docker with Compose 2.24 or newer). It builds the image from `compose.yaml`, starts the worker in demo mode with a throwaway dummy key at the `/run/secrets/github_app_key` secret path, and confirms that the dashboard answers on `127.0.0.1:4311`, that the container runs as `node`, and that the worker config reads the key from the secret path. It uses its own compose project and volumes and removes them on exit, so stop any worker already bound to port 4311 first. A separate `docker-smoke` CI job runs the same script.
+
 For deployment verification, open a PR that changes a contract consumed by an unchanged caller, then open a clean PR. Confirm that only actionable findings appear inline, a duplicate event does not publish twice, and a worker restart can recover an expired job lease.
