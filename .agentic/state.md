@@ -91,7 +91,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 | ID | Title | Status | Blockers | Specs to read | Layer |
 | --- | --- | --- | --- | --- | --- |
-| T01 | CI workflow for check, test, build, browser | todo | baseline review | 07, 08 | backend |
+| T01 | CI workflow for check, test, build, browser | implemented (awaiting review) | baseline review | 07, 08 | backend |
 | T02 | Automated deployment checks from the README | todo | T01 | 00, 07, 08 | backend |
 | T03 | Docker compose smoke test | todo | T01 | 07, 08 | backend |
 | T04 | Semantic index of repo snapshots on the worker | todo | T01 | 00, 07, 08 | backend |
@@ -102,14 +102,14 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ### T01 — CI workflow for check, test, build, browser
 
-- Status: todo
+- Status: implemented 2026-11-29, awaiting `/review-code`. Not yet run on GitHub (no `origin` remote).
 - Blockers: baseline review recorded
 - Specs: `07-architecture.md`, `08-milestones.md`
 - Layer: backend (tooling)
 - Acceptance criteria:
-  - [ ] `.github/workflows/ci.yml` runs on Node 24 with `npm ci`, then `check`, `test`, `build` and `test:browser` (installing Playwright Chromium), on push and PR.
-  - [ ] It needs no secrets; the browser tests use demo mode.
-  - [ ] The README Verify section mentions CI.
+  - [x] `.github/workflows/ci.yml` runs on Node 24 with `npm ci`, then `check`, `test`, `build` and `test:browser` (installing Playwright Chromium), on push and PR.
+  - [x] It needs no secrets; the browser tests use demo mode.
+  - [x] The README Verify section mentions CI.
 
 ### T02 — Automated deployment checks from the README
 
@@ -194,8 +194,13 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ## Handoff
 
-- Last agent: adopt-project (Claude)
+- Last agent: implement (Claude), T01
 - Date: 2026-11-29
-- What landed: `.agentic/` specs, ledger and config, plus adoption blocks in `AGENTS.md` and `CLAUDE.md`.
-- What remains: T01 (CI). T06 is also unblocked.
-- Review status: baseline passed 2026-11-29 (see **Baseline review**)
+- What landed:
+  - `.github/workflows/ci.yml`: one `verify` job on `ubuntu-latest`, Node 24 with npm cache, `npm ci` → `check` → `test` → `build` → `npx playwright install --with-deps chromium` → `test:browser`. Triggers on every push and pull request, `contents: read`, per-ref concurrency cancel, 20 min timeout, uploads `test-results/` on failure. No secrets referenced.
+  - README Verify section names the workflow and says it needs no secrets.
+- Verification: all four commands passed locally with a stripped environment (`env -i`, only `PATH`/`HOME`/`CI`, fresh demo data dir, local Chrome via `DASHBOARD_CHROMIUM_PATH`): check exit 0, 23/23 unit tests, build ok, 5/5 browser. The lockfile includes the Linux native bindings (`@rolldown/binding-linux-x64-gnu`, `lightningcss-linux-x64-gnu`), so `npm ci` should work on the runner.
+- Not done: the workflow has not run on GitHub; the repo has no remote. Push to a GitHub repo to get the first real run.
+- No sub-agents or worktrees were used: the change is two files.
+- What remains: `/review-code` for T01. Then T02, T03 (blocked on T01 until reviewed) or T06 (unblocked).
+- Review status: T01 not reviewed yet.

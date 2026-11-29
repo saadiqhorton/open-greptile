@@ -67,4 +67,6 @@ npm run test:browser
 
 The browser suite uses Chromium. Install it with `npx playwright install chromium`.
 
+CI (`.github/workflows/ci.yml`) runs the same four commands on Node 24 for every push and pull request. It needs no secrets: the browser tests run against demo mode.
+
 For deployment verification, open a PR that changes a contract consumed by an unchanged caller, then open a clean PR. Confirm that only actionable findings appear inline, a duplicate event does not publish twice, and a worker restart can recover an expired job lease.
