@@ -5,8 +5,8 @@ This is the ledger for agents working across chat sessions. Read it first, then 
 ## Project
 
 - Brief: Open Greptile is a self-hosted GitHub PR reviewer. It has a Node worker and a Convex job coordinator, and it keeps metadata only in Convex. See [README.md](../README.md).
-- Specs: `.agentic/spec/` (`00-overview.md`, `07-architecture.md`, `08-milestones.md`)
-- Design spec: `.agentic/spec/06-ui-design.md` (not written yet; run `/design-principles` before T07)
+- Specs: `.agentic/spec/` (`00-overview.md`, `06-ui-design.md`, `07-architecture.md`, `08-milestones.md`)
+- Design spec: `.agentic/spec/06-ui-design.md` (Observed from the shipped UI on 2026-11-29; read it before any frontend ticket)
 - Reference images: none
 
 ## Phases
@@ -66,8 +66,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 - In the dashboard:
   - the tour is plain text, not rendered Markdown
   - diagrams and draft tests are raw `<pre>`
-  - `PRChat` has an unused `review` prop
-  - there are redundant `Job` casts (around `main.tsx:435`) and inline hardcoded colors
+  - many rules in `styles.css` still hardcode greys/greens instead of tokens, and several legacy selectors are unused (listed in `06-ui-design.md`)
 - Only the 20 newest jobs get PR summary enrichment (`src/worker/main.ts:78`), and there is no pagination.
 - Convex `claim` scans at most 24 jobs per call, so a backlog drains slowly. `history` and `listRecent` sort by `_creationTime`, not `updatedAt`.
 - The `repository_disabled` error code exists, but Convex has no repo-settings table; repo settings live on the worker.
@@ -96,7 +95,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 | T03 | Docker compose smoke test | todo | T01 | 07, 08 | backend |
 | T04 | Semantic index of repo snapshots on the worker | todo | T01 | 00, 07, 08 | backend |
 | T05 | Hybrid retrieval in review context and PR chat | todo | T04 | 00, 07, 08 | backend |
-| T06 | Dashboard design spec and component split | todo | baseline review | 06 (create), 07, 08 | frontend |
+| T06 | Dashboard design spec and component split | implemented (awaiting review) | baseline review | 06 (create), 07, 08 | frontend |
 | T07 | Markdown and diagram rendering in tour, chat and extras | todo | T06 | 06, 08 | frontend |
 | T08 | Deep links and inbox pagination | todo | T06 | 06, 07, 08 | frontend |
 
@@ -160,14 +159,14 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ### T06 — Dashboard design spec and component split
 
-- Status: todo
+- Status: implemented 2026-11-29, awaiting `/review-code`.
 - Blockers: baseline review recorded
 - Specs: create `06-ui-design.md` via `/design-principles` from the current UI; `07-architecture.md`
 - Layer: frontend
 - Acceptance criteria:
-  - [ ] `.agentic/spec/06-ui-design.md` exists.
-  - [ ] `main.tsx` is split into component files with no change in behavior. The Playwright spec still passes.
-  - [ ] The unused `PRChat` `review` prop and the redundant `Job` casts are removed. The inline colors become CSS variables.
+  - [x] `.agentic/spec/06-ui-design.md` exists.
+  - [x] `main.tsx` is split into component files with no change in behavior. The Playwright spec still passes.
+  - [x] The unused `PRChat` `review` prop and the redundant `Job` casts are removed. The inline colors become CSS variables.
 
 ### T07 — Markdown and diagram rendering in tour, chat and extras
 
@@ -194,48 +193,16 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ## Handoff
 
-- Last agent: implement (Claude), T01
+- Last agent: implement (Claude), T06
 - Date: 2026-11-29
 - What landed:
-  - `.github/workflows/ci.yml`: one `verify` job on `ubuntu-latest`, Node 24 with npm cache, `npm ci` → `check` → `test` → `build` → `npx playwright install --with-deps chromium` → `test:browser`. Triggers on every push and pull request, `contents: read`, per-ref concurrency cancel, 20 min timeout, uploads `test-results/` on failure. No secrets referenced.
-  - README Verify section names the workflow and says it needs no secrets.
-- Verification: all four commands passed locally with a stripped environment (`env -i`, only `PATH`/`HOME`/`CI`, fresh demo data dir, local Chrome via `DASHBOARD_CHROMIUM_PATH`): check exit 0, 23/23 unit tests, build ok, 5/5 browser. The lockfile includes the Linux native bindings (`@rolldown/binding-linux-x64-gnu`, `lightningcss-linux-x64-gnu`), so `npm ci` should work on the runner.
-- Not done: the workflow has not run on GitHub; the repo has no remote. Push to a GitHub repo to get the first real run.
-- No sub-agents or worktrees were used: the change is two files.
-- What remains: `/review-code` for T01. Then T02, T03 (blocked on T01 until reviewed) or T06 (unblocked).
-- Review status: T01 reviewed 2026-11-29, see **T01 review**.
-
-## T01 review
-
-- Reviewer: a fresh general-purpose sub-agent with no implementation context, working from a fresh `git clone` in the scratchpad.
-- Acceptance criteria: all three **pass**.
-  - The workflow triggers, Node 24, step order and Chromium install match the ticket.
-  - No `secrets.*` are referenced, `permissions: contents: read` is set, and the browser tests run in demo mode.
-  - README.md line 70 mentions CI.
-- Challenge checks the reviewer ran:
-  - In a clean clone under `env -i PATH HOME CI=1`, real exit codes: `npm ci` 0, `check` 0, `test` 0 (23/23), `build` 0, `test:browser` 0 (5/5).
-  - `npm test` again with an empty HOME, `GIT_CONFIG_NOSYSTEM=1`, `TZ=UTC` and `LANG=C.UTF-8`: 23/23. The git fixtures set their own identity.
-  - `test:browser` again with no `.data`, `dist` or `test-results`: 5/5.
-  - No `.skip`, `.only`, `.todo` or `fixme` anywhere in the tests.
-  - The lockfile has Linux x64 bindings for esbuild, rolldown, the TypeScript 7 native binary and lightningcss, and `npm ls` exits 0.
-  - Every relative import matches a tracked file's case exactly, which matters on Linux.
-  - Playwright defaults with `CI=1` are fine.
-  - The concurrency group does not let push and PR runs cancel each other.
-- Fixes made during review, in `.github/workflows/ci.yml` and the spec:
-  - The actions are bumped to `checkout@v5`, `setup-node@v5` and `upload-artifact@v5`. The v4 versions use the deprecated Node 20 action runtime.
-  - The concurrency group is now `${{ github.workflow }}-${{ github.ref }}`.
-  - `cancel-in-progress` is now `${{ github.ref != 'refs/heads/main' }}`, so runs on main are never cancelled.
-  - `.agentic/spec/07-architecture.md` (Observed) no longer says there is no CI.
-- Final checks after the fixes, in the main tree:
-  - `npm run check`: exit 0
-  - `npm test`: exit 0
-  - `npm run build`: exit 0
-  - `npm run test:browser`: exit 0, run with a fresh demo data dir and system Chrome via `DASHBOARD_CHROMIUM_PATH`
-  - Lint / format: none configured
-- Not verified:
-  - a real GitHub Actions run
-  - `playwright install --with-deps` on Ubuntu
-  - the browser tests against Playwright's bundled headless shell; locally they ran against system Chrome
-  - `setup-node` caching
-  - that the `@v5` action tags resolve. Check this on the first push.
-- Optional follow-ups, not filed as tickets: the Playwright config sets no `trace` or `screenshot`, so a failed CI run uploads very little. This fits naturally with T02 or T03.
+  - `.agentic/spec/06-ui-design.md`, written with `/design-principles` from the shipped UI (no reference images exist). It covers the **Observed** mood, tokens, type, layout, components and code structure, plus **Intended** notes for T06–T08 and the undecided items (dark mode, icon set, dead-CSS cleanup).
+  - `src/dashboard/main.tsx` now only mounts `<App />`. `App.tsx` has the shell. `format.ts` has `dateFormat`, `jobStatus` and `statusTone`. One file per component in `src/dashboard/components/`: `WorkerStatus`, `GithubEvidenceLink`, `ReviewExtras`, `MergeStatusPanel` (exports the `MergeStatus` type), `CodeTour`, `PRChat`, `ReviewDetail`, `ReviewTable`, `RepositoryForm`, `KnowledgeForm`, `RepositorySection`, `WorkerSettings`.
+  - Removed the unused `review` prop from `PRChat` and the `details` cast in `ReviewTable` (`Job` already has `title`, `author`, `changedFiles`).
+  - There are no `style` attributes left. The inbox title and byline use the new `.inbox-row-title` / `.inbox-row-byline` classes with the new `--text-secondary` (`#46564a`) and `--text-faint` (`#879188`) tokens. The merge-gate overrides moved into three child-selector rules in `styles.css`; their specificity also beats the mobile media query, as the inline styles did.
+- Verification:
+  - `check` exit 0, `npm test` 23/23, `build` ok (251 kB), `test:browser` 5/5 (with `DASHBOARD_CHROMIUM_PATH` set to local Chrome).
+  - A behaviour-equivalence check against a baseline captured before any change: a throwaway Playwright script drove the demo (every inbox row × review/tour/chat tabs, generated tour, finding chat, settings with the knowledge editor, 375/900/1440 px). It dumped `#root` HTML and computed styles of every element. After the pure split, the HTML and styles were byte-identical. After the cleanups, the only differences were the removed `style` attributes and the two new class names; computed styles were identical. The script was not committed.
+- No sub-agents or worktrees were used. This is one refactor in one directory, verified in the main tree; parallel agents would have edited the same files.
+- What remains: `/review-code` for T06 (and for T01, still unreviewed). After that, T07 and T08 are unblocked. Both must read `06-ui-design.md`.
+- Review status: T01 and T06 not reviewed yet.

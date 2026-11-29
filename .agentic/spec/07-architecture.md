@@ -19,7 +19,7 @@
 | --- | --- | --- |
 | Worker | `src/worker/` | `main.ts` (HTTP server, `/api/*` for the dashboard, serves `dist/`), `webhook.ts` (HMAC, event filtering, enqueue), `jobs.ts` (claim/renew/finish loop), `github.ts`, `remote.ts` (Convex `/worker/*` client), `store.ts` (SQLite: reviews, settings, knowledge), `config.ts`, `cli.ts`, `mcp.ts` (worker-side MCP), `demo.ts` (fixtures) |
 | Review engine | `src/review/` | `git.ts` (snapshots), `context.ts` (FTS5 `source_chunks`, `searchTerms`), `providers.ts` (Ollama/OpenAI/Anthropic), `subscription-agents.ts` (Codex/Claude CLIs), `policy.ts` (validating findings) |
-| Dashboard | `src/dashboard/` | `main.tsx` (whole SPA, about 680 lines, no router), `api.ts`, `styles.css`; Playwright spec `dashboard.browser.ts` |
+| Dashboard | `src/dashboard/` | `main.tsx` (mount only), `App.tsx` (shell, no router), `components/` (one file per component, since T06), `format.ts`, `api.ts`, `styles.css`; Playwright spec `dashboard.browser.ts` |
 | Convex | `convex/` | `schema.ts` (`pullRequests`, `reviewJobs`), `jobs.ts` (enqueue/claim/renew/finish/history/rerun/published, all internal), `http.ts` (bearer `WORKER_TOKEN` routes, 4 KB body cap), `httpSecurity.ts`, `mcp.ts`, `mcpConsent.ts`, `reviewStatus.ts` |
 
 ### Boundaries

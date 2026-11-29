@@ -12,8 +12,10 @@
   --border: #e4e8e1;
   --border-strong: #d6ddd3;
   --text: #202923;
+  --text-secondary: #46564a;
   --muted: #68756c;
   --quiet: #849087;
+  --text-faint: #879188;
   --forest: #203b2a;
   --forest-hover: #2b4b35;
   --lime: #c9e878;
@@ -158,6 +160,10 @@ tbody tr:hover, tbody tr.selected { background: #f5f8f1; }
 .merge-status-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; border: 0; border-block: 1px solid #e6eae4; background: transparent; }
 .merge-gate { min-width: 0; display: grid; align-content: center; justify-items: start; gap: 5px; padding: 9px 11px; border-right: 1px solid #e9ede8; background: transparent; }
 .merge-gate:last-child { border-right: 0; }
+/* The readiness band sits flush inside .merge-status: no grid frame, no gate dividers, first gate aligned to the band edge. */
+.merge-status > .merge-status-grid { border: 0; border-radius: 0; }
+.merge-status-grid > .merge-gate { border-right: 0; }
+.merge-status-grid > .merge-gate:first-child { padding-left: 0; }
 .gate-label { color: #78847b; font-size: 9px; font-weight: 740; letter-spacing: .07em; text-transform: uppercase; }
 .merge-gate .badge { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .merge-gate small { max-width: 100%; overflow: hidden; color: #8a958c; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
@@ -280,6 +286,8 @@ main > .message { margin-bottom: 12px; }
 .inbox-row-main:hover { background: transparent; }
 .inbox-row-top, .inbox-row-meta, .inbox-row-bottom { min-width: 0; display: flex; align-items: center; gap: 7px; }
 .inbox-row-top { overflow: hidden; }
+.inbox-row-title { overflow: hidden; color: var(--text-secondary); font-size: 11px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+.inbox-row-byline { color: var(--text-faint); font-size: 9px; }
 .inbox-row-top strong { overflow: hidden; color: #27342b; font-size: 13px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
 .inbox-pr-number { flex: 0 0 auto; color: #77847a; font-size: 10px; font-weight: 550; }
 .inbox-row-meta { justify-content: space-between; color: #78857c; font-size: 10px; }

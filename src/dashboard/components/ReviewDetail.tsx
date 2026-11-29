@@ -1,0 +1,165 @@
+import { useEffect, useState } from "react";
+import type { KeyboardEvent } from "react";
+import { errorMessage, githubUrl, request, update } from "../api";
+import type { Finding, Job, Review } from "../api";
+import { dateFormat } from "../format";
+import { CodeTour } from "./CodeTour";
+import { MergeStatusPanel } from "./MergeStatusPanel";
+import type { MergeStatus } from "./MergeStatusPanel";
+import { PRChat } from "./PRChat";
+import { ReviewExtras } from "./ReviewExtras";
+
+export function ReviewDetail({ job, refresh }: { job: Job; refresh: () => Promise<void> }) {
+  const [review, setReview] = useState<Review>();
+  const [mergeStatus, setMergeStatus] = useState<MergeStatus>();
+  const [loading, setLoading] = useState(job.status === "completed");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [pending, setPending] = useState(false);
+  const [activeTab, setActiveTab] = useState<"review" | "tour" | "chat">("review");
+  const [focusedFinding, setFocusedFinding] = useState<number>();
+  const [chatPrompt, setChatPrompt] = useState("");
+  const [reviewLoadAttempt, setReviewLoadAttempt] = useState(0);
+
+  useEffect(() => {
+    setReview(undefined);
+    setLoading(job.status === "completed");
+    setError("");
+    if (job.status !== "completed") return;
+    const controller = new AbortController();
+    request<Review>(`/api/reviews/${encodeURIComponent(job.id)}`, { signal: controller.signal })
+      .then((result) => {
+        if (!controller.signal.aborted) setReview(result);
+      })
+      .catch((reason: unknown) => {
+        if (!controller.signal.aborted) setError(errorMessage(reason));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [job.id, job.status, reviewLoadAttempt]);
+
+  async function act(action: "publish" | "rerun") {
+    setPending(true);
+    setError("");
+    setNotice("");
+    try {
+      await update(`/api/${action}`, { id: job.id });
+      setNotice(action === "publish" ? "Review published." : "Review queued.");
+      await refresh();
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const allFindings = review ? [...review.findings, ...(review.outsideDiff ?? [])] : [];
+  const verdicts: Record<string, string> = { clean: "No issues found", findings: "Findings to review", incomplete: "Incomplete review" };
+  const tabs = ["review", "tour", "chat"] as const;
+
+  function navigateTabs(event: KeyboardEvent<HTMLButtonElement>) {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const current = tabs.indexOf(activeTab);
+    const next = tabs[(current + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+    setActiveTab(next);
+    window.requestAnimationFrame(() => document.getElementById(`${next}-tab-${job.id}`)?.focus());
+  }
+
+  async function copyFixPrompt(findings: Finding[]) {
+    const context = `Repository: ${job.owner}/${job.repo} · PR #${job.number} · Revision ${job.head}`;
+    const checks = findings.map((finding) => [
+      `${finding.path}:${finding.line} — ${finding.title}`,
+      finding.detail,
+      finding.suggestion ? `Suggested change:\n${finding.suggestion}` : "",
+    ].filter(Boolean).join("\n"));
+    const prompt = [
+      "Verify the review findings against the current code, fix confirmed issues, and run the relevant tests.",
+      context,
+      ...checks,
+    ].join("\n\n");
+    setError("");
+    setNotice("");
+    try {
+      if (!navigator.clipboard) throw new Error("Clipboard access requires localhost or HTTPS.");
+      await navigator.clipboard.writeText(prompt);
+      setNotice(findings.length === 1 ? "Fix prompt copied." : "Fix prompts copied.");
+    } catch (reason) {
+      setError(errorMessage(reason));
+    }
+  }
+
+  return (
+    <div className="review-detail">
+      <div className="detail-header">
+        <div>
+          <span className="eyebrow">PULL REQUEST REVIEW</span>
+          <h2 className="pr-title">{mergeStatus?.title ?? job.title ?? `${job.owner}/${job.repo}`}</h2>
+          <p className="pr-repository">{job.owner}/{job.repo} <span>#{job.number}</span>{mergeStatus?.author && <> · by {typeof mergeStatus.author === "string" ? mergeStatus.author : mergeStatus.author.login}</>}</p>
+          <p className="branch-meta">
+            <code>{mergeStatus?.baseBranch ?? "base"}</code><span aria-hidden="true">←</span><code>{mergeStatus?.headBranch ?? job.head.slice(0, 7)}</code>
+            {mergeStatus && <span className="diff-stat">{mergeStatus.changedFiles} files · <span className="diff-additions">+{mergeStatus.additions}</span> <span className="diff-deletions">−{mergeStatus.deletions}</span></span>}
+            {!mergeStatus && <time dateTime={new Date(job.createdAt).toISOString()}>{dateFormat.format(job.createdAt)}</time>}
+          </p>
+          {job.errorCode && <p className="message error-message" role="alert">Review could not complete · {job.errorCode.replaceAll("_", " ")}</p>}
+        </div>
+        <div className="detail-actions">
+          <a className="button primary" href={githubUrl(job)} target="_blank" rel="noreferrer">Open PR <span aria-hidden="true">↗</span></a>
+          {["completed", "failed", "superseded"].includes(job.status) && (
+            <button className="button secondary" type="button" onClick={() => void act("rerun")} disabled={pending}>{pending ? "Queuing…" : "Rerun review"}</button>
+          )}
+          {job.status === "completed" && !job.reviewId && (job.findingCount ?? 0) > 0 && review && (
+            <button className="button secondary" type="button" onClick={() => void act("publish")} disabled={pending}>{pending ? "Publishing…" : "Publish review"}</button>
+          )}
+        </div>
+      </div>
+      {loading && <div className="review-loading" role="status"><span className="loading-pulse" /><span>Loading review details…</span></div>}
+      {error && <p className="message error-message" role="alert">{error}</p>}
+      {notice && <p className="message success-message" role="status">{notice}</p>}
+      {!loading && !review && job.status === "completed" && <div className="feature-empty"><strong>Review details could not be loaded</strong><p>Try loading this review again. The job history and merge status are still available above.</p><button className="button secondary" type="button" onClick={() => setReviewLoadAttempt((attempt) => attempt + 1)}>Retry loading review</button></div>}
+      <MergeStatusPanel job={job} review={review} onStatus={setMergeStatus} />
+      {review && (
+        <>
+          <div className="review-tabs" role="tablist" aria-label="Pull request review views">
+            <button id={`review-tab-${job.id}`} type="button" role="tab" tabIndex={activeTab === "review" ? 0 : -1} aria-selected={activeTab === "review"} aria-controls={`review-panel-${job.id}`} onKeyDown={navigateTabs} onClick={() => setActiveTab("review")}>Review <span>{allFindings.length}</span></button>
+            <button id={`tour-tab-${job.id}`} type="button" role="tab" tabIndex={activeTab === "tour" ? 0 : -1} aria-selected={activeTab === "tour"} aria-controls={`tour-panel-${job.id}`} onKeyDown={navigateTabs} onClick={() => setActiveTab("tour")}>Code tour</button>
+            <button id={`chat-tab-${job.id}`} type="button" role="tab" tabIndex={activeTab === "chat" ? 0 : -1} aria-selected={activeTab === "chat"} aria-controls={`chat-panel-${job.id}`} onKeyDown={navigateTabs} onClick={() => setActiveTab("chat")}>Chat</button>
+          </div>
+          <section className="review-tab-panel" id={`review-panel-${job.id}`} role="tabpanel" aria-labelledby={`review-tab-${job.id}`} tabIndex={0} hidden={activeTab !== "review"}>
+            <div className="review-evidence">
+              {review.verdict && <span className="badge" data-tone={review.verdict === "clean" ? "success" : "attention"}>{verdicts[review.verdict] ?? review.verdict}</span>}
+              {review.filesReviewed !== undefined && <span>{review.filesReviewed} {review.filesReviewed === 1 ? "file" : "files"} reviewed</span>}
+            </div>
+            <div className="review-summary-head">
+              <div><span className="eyebrow">PR SUMMARY</span>{review.summary && <p className="review-summary">{review.summary}</p>}</div>
+              {review.confidence !== undefined && <div className="confidence-panel"><span>Confidence score</span><strong>{review.confidence}<small>/5</small></strong><span>{review.verdict === "clean" ? "No actionable findings" : review.verdict === "findings" ? "Review findings before merge" : "Coverage incomplete"}</span></div>}
+            </div>
+            <div className="findings-heading"><div><h3>Findings</h3><p>{allFindings.length ? `${allFindings.length} item${allFindings.length === 1 ? "" : "s"} need attention` : "No actionable issues found"}</p></div>{allFindings.length > 1 && <button className="button secondary" type="button" onClick={() => void copyFixPrompt(allFindings)}>Copy all fix prompts</button>}</div>
+            {allFindings.length === 0 && <div className="clean-review-state"><strong>Nothing to fix from this review</strong><p>The reviewer checked {review.filesReviewed ?? 0} files and found no actionable regressions.</p></div>}
+            <ul className="findings">
+              {allFindings.map((finding, index) => (
+                <li className="finding-card" key={`${finding.path}:${finding.line}:${index}`} data-severity={finding.severity}>
+                  <div className="finding-title">
+                    <span className="badge" data-tone={finding.severity === "high" || finding.severity === "critical" ? "error" : "attention"}>{finding.severity}</span>
+                    {index >= review.findings.length && <span className="badge">Outside diff</span>}
+                    <strong>{finding.title}</strong>
+                  </div>
+                  <code className="finding-location">{finding.path}:{finding.line}</code>
+                  <p>{finding.detail}</p>
+                  {finding.suggestion && <pre>{finding.suggestion}</pre>}
+                  <div className="finding-actions"><button className="button secondary finding-ask" type="button" onClick={() => { setChatPrompt(""); setFocusedFinding(index); setActiveTab("chat"); }}>Ask in PR chat</button><button className="text-action" type="button" onClick={() => void copyFixPrompt([finding])}>Copy fix prompt</button></div>
+                </li>
+              ))}
+            </ul>
+            <ReviewExtras review={review} />
+          </section>
+          <CodeTour job={job} hidden={activeTab !== "tour"} onAsk={(prompt) => { setChatPrompt(prompt); setFocusedFinding(undefined); setActiveTab("chat"); }} id={`tour-panel-${job.id}`} labelledBy={`tour-tab-${job.id}`} />
+          <PRChat job={job} findings={allFindings} findingIndex={focusedFinding} initialPrompt={chatPrompt} hidden={activeTab !== "chat"} id={`chat-panel-${job.id}`} labelledBy={`chat-tab-${job.id}`} />
+        </>
+      )}
+    </div>
+  );
+}

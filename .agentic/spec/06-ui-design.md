@@ -1,0 +1,82 @@
+# 06 — UI design
+
+There are no reference images. Everything under **Observed** was extracted on 2026-11-29 from the shipped dashboard (`src/dashboard/styles.css`, the components in `src/dashboard/`). It is the design language to keep. Do not replace it with a generic SaaS look. **Intended** lists only changes that a ticket has approved.
+
+## Observed
+
+### Mood and motifs
+
+- A quiet, dense review tool: a dark forest sidebar beside a pale, warm-grey green canvas. Accents come from one lime and one forest green. Nothing is saturated except status tones.
+- Hierarchy comes from type weight, small uppercase eyebrows and 1 px hairlines, not from shadows or heavy cards. There is one card shadow (`--shadow-panel`) and it is very faint.
+- Left accent bars mark emphasis: a 3 px left border on findings (by severity), on the PR summary (lime-green `#96b75f`) and on finding chat context (red `#c86b5f`). Selection uses a 2 px inset left shadow (`inset 2px 0 #6f9146`).
+- No icon set. The few glyphs are text (`↗`, `←`, `·`) or CSS-drawn (the search icon, the three-bar brand mark, status dots). Placeholder marks are a 40 px rounded square holding a two-letter label ("PR", "AI").
+- Copy says plainly where data lives ("Code stays out of Convex", "Review data stays with this instance"). Keep that tone.
+
+### Color tokens (`:root` in `styles.css`)
+
+| Token | Value | Use |
+| --- | --- | --- |
+| `--canvas` | `#f5f6f3` | page background |
+| `--surface` | `#ffffff` | cards, review pane |
+| `--surface-soft` | `#fafbf9` | merge-status band, footers |
+| `--surface-selected` | `#f1f5ea` | selected/hover tint |
+| `--border` | `#e4e8e1` | hairlines, card borders |
+| `--border-strong` | `#d6ddd3` | stronger dividers |
+| `--text` | `#202923` | body text |
+| `--text-secondary` | `#46564a` | inbox row PR title |
+| `--muted` | `#68756c` | secondary copy |
+| `--quiet` | `#849087` | tertiary copy |
+| `--text-faint` | `#879188` | inbox row byline |
+| `--forest` / `--forest-hover` | `#203b2a` / `#2b4b35` | primary button |
+| `--lime` / `--lime-soft` | `#c9e878` / `#edf5d8` | brand mark, header primary action, skip link, nav indicator |
+| `--red` / `--red-soft` | `#a4473e` / `#fbefec` | error tone |
+| `--amber` / `--amber-soft` | `#8a5d1e` / `#faf2df` | attention tone |
+| `--green` / `--green-soft` | `#2d6940` / `#eaf4e9` | success tone |
+
+- Sidebar: background `#17251c`, border `#26372a`, worker card `#1c2d22` on `#334437`, nav text `#bdc8bd`, active item `#2a3d2f` with a lime inset bar.
+- Focus ring: `3px solid #83a944`, offset 2 px. Inputs on focus: border `#91a96b` plus a 3 px 17 % ring. Selection `#d9eda9`.
+- Status tones use `data-tone="success|error|attention|neutral"` on `.badge` and `.inbox-status`: dark text on the matching `-soft` background. Neutral is `#526056` on `#eff2ee`.
+- Finding severity bar: default amber `#caa75f`, high/critical `#c86b5f`, low `#91a98d`.
+- Debt: many component rules still hardcode greys and greens (for example `#748078`, `#78847b`) instead of tokens. New code must use tokens; when a value has no token, add one to `:root` instead of writing a hex in a component or a `style` attribute.
+
+### Typography
+
+- Family: `Inter, ui-sans-serif, -apple-system, …`; mono: `"SFMono-Regular", Consolas, "Liberation Mono", monospace`. Root size 14 px. `font-synthesis: none`.
+- Scale is small and dense: h1 `clamp(25px, 2.5vw, 33px)` / 690 / `-.045em`; PR title 19 px / 680; h2 17 px / 650; h3 15 px / 650; h4 13 px / 650; body copy 11–13 px; meta 9–10 px.
+- Weights are fine-grained (550, 600, 640, 650, 680, 690, 720, 750). Headings use negative tracking (`-.02em` to `-.05em`).
+- Eyebrows: 10 px, 750, `letter-spacing .105em`, uppercase, `#738077`. Gate labels and chat roles follow the same pattern at 9 px.
+- Numbers that change (counts, scores) use `font-variant-numeric: tabular-nums`.
+
+### Layout
+
+- App shell: grid `210px | 1fr`. Sticky full-height sidebar (brand, nav, worker status and privacy note in the footer). Workspace padding `28px clamp(22px, 3.2vw, 48px) 48px`.
+- Workspace header: eyebrow path (`OPEN GREPTILE / REVIEWS`), h1, one-line description, actions on the right.
+- Reviews page is one card split into an inbox column and a review pane: `minmax(280px, .64fr) | minmax(580px, 1.8fr)`, min height 610 px. Full-bleed bands inside the pane (merge status, tabs) use negative inline margins equal to the pane padding (22 px).
+- Settings: grid `minmax(220px, .75fr) | 1.6fr` of cards.
+- Breakpoints: 1260 px (narrower inbox), 1080 px (inbox stacks above the pane, settings go single-column), 720 px (sidebar becomes a top bar, merge gates stack, composer stacks). Honor `prefers-reduced-motion`.
+- Spacing is irregular odd pixels (7, 9, 11, 13, 17, 23). Match neighbours rather than introducing a new scale.
+
+### Components
+
+- **Buttons** (`.button`): 34 px min height, radius 7 px, 11 px / 650, lift `translateY(-1px)` on hover. `.primary` is forest on light text; inside `.detail-actions` it becomes lime with dark text. `.secondary` is white with a `#dce2da` border. `.text-action` is an underlined 10 px link-style button. Disabled is 60 % opacity.
+- **Inputs** (`input`, `select`, `textarea`): 36 px min height, radius 7 px, 12 px text, border `#dce2da`. Labels sit above in a grid with a 5 px gap.
+- **Cards** (`.card`): 1 px `--border`, radius `--radius` (12 px), `--shadow-panel`. Do not nest cards; inside a card use hairline bands and left bars.
+- **Badges**: radius 5 px, 10 px / 650, padding `4px 7px`, tone by `data-tone`. Status in the inbox adds a 6 px `currentColor` dot.
+- **Inbox row**: repo/PR line, PR title (`--text-secondary`, 11 px, single-line ellipsis), sha + time, status + finding count, byline (`--text-faint`, 9 px), and a separate `↗` GitHub link.
+- **Tabs**: underline tabs, 2 px `#658a3d` bottom border on the selected one, count pill. Arrow keys move between tabs (roving `tabIndex`).
+- **Merge gates**: three columns (Conflicts, CI checks, Approvals), each an uppercase label, a toned badge and a 9 px note. No borders between gates.
+- **Empty states**: `.feature-empty` (dashed border, left aligned, with an action) inside panels; `.review-select-state` / `.chat-welcome` (centered, with the two-letter mark) for whole-pane emptiness.
+- **Messages**: `.message.error-message` (`role="alert"`) and `.success-message` (`role="status"`), radius 7 px, 11 px.
+- Accessibility is part of the look: skip link, `aria-current` nav, `aria-pressed` filters, live regions in chat, `sr-only` labels. Keep it.
+
+### Code structure
+
+- `main.tsx` only mounts `<App />`. `App.tsx` holds the shell and page switch. Components live in `src/dashboard/components/`, one per file, named after the component. Shared formatting helpers are in `src/dashboard/format.ts`; HTTP helpers and types are in `api.ts`.
+- One global stylesheet, `styles.css`, with BEM-less descriptive class names. No CSS modules, no utility framework, no inline `style` attributes.
+
+## Intended
+
+- T06 (approved): no inline colors; they are CSS variables (`--text-secondary`, `--text-faint`) and classes. Done in T06.
+- T07 (approved): Markdown in the tour, chat and summary renders inside the existing containers (`.tour-content`, `.chat-message p`, `.review-summary`) with the same type scale. Code blocks reuse the `.findings pre` look. Diagrams render inside `.review-addon`, with the source as the fallback.
+- T08 (approved): deep links and a "load more" control in the inbox. Use `.button.secondary` for the control and keep the inbox row design.
+- Not decided: dark mode, an icon set, and cleanup of the unused legacy selectors in `styles.css` (`.metrics`, `table`, `.review-row-button`, `.sidebar`, `.layout` …). Ask before doing any of these.
