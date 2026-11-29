@@ -42,7 +42,7 @@
 | Convex dev | `npm run convex:dev` |
 | Lint / format | none configured |
 
-Deploy uses Docker: the two-stage `Dockerfile` plus `compose.yaml`, which binds `127.0.0.1:4311` and mounts the GitHub App key as a secret. There is no CI yet.
+Deploy uses Docker: the two-stage `Dockerfile` plus `compose.yaml`, which binds `127.0.0.1:4311` and mounts the GitHub App key as a secret. CI (`.github/workflows/ci.yml`, added in T01) runs check, test, build and test:browser on push and PR.
 
 ## Intended (approved 2026-11-29)
 

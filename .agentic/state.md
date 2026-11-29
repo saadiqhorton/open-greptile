@@ -91,7 +91,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 | ID | Title | Status | Blockers | Specs to read | Layer |
 | --- | --- | --- | --- | --- | --- |
-| T01 | CI workflow for check, test, build, browser | implemented (awaiting review) | baseline review | 07, 08 | backend |
+| T01 | CI workflow for check, test, build, browser | done (reviewed 2026-11-29; first GitHub run pending) | baseline review | 07, 08 | backend |
 | T02 | Automated deployment checks from the README | todo | T01 | 00, 07, 08 | backend |
 | T03 | Docker compose smoke test | todo | T01 | 07, 08 | backend |
 | T04 | Semantic index of repo snapshots on the worker | todo | T01 | 00, 07, 08 | backend |
@@ -102,7 +102,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ### T01 — CI workflow for check, test, build, browser
 
-- Status: implemented 2026-11-29, awaiting `/review-code`. Not yet run on GitHub (no `origin` remote).
+- Status: done. Implemented and reviewed 2026-11-29. It has not run on GitHub yet because there is no `origin` remote.
 - Blockers: baseline review recorded
 - Specs: `07-architecture.md`, `08-milestones.md`
 - Layer: backend (tooling)
@@ -203,4 +203,39 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 - Not done: the workflow has not run on GitHub; the repo has no remote. Push to a GitHub repo to get the first real run.
 - No sub-agents or worktrees were used: the change is two files.
 - What remains: `/review-code` for T01. Then T02, T03 (blocked on T01 until reviewed) or T06 (unblocked).
-- Review status: T01 not reviewed yet.
+- Review status: T01 reviewed 2026-11-29, see **T01 review**.
+
+## T01 review
+
+- Reviewer: a fresh general-purpose sub-agent with no implementation context, working from a fresh `git clone` in the scratchpad.
+- Acceptance criteria: all three **pass**.
+  - The workflow triggers, Node 24, step order and Chromium install match the ticket.
+  - No `secrets.*` are referenced, `permissions: contents: read` is set, and the browser tests run in demo mode.
+  - README.md line 70 mentions CI.
+- Challenge checks the reviewer ran:
+  - In a clean clone under `env -i PATH HOME CI=1`, real exit codes: `npm ci` 0, `check` 0, `test` 0 (23/23), `build` 0, `test:browser` 0 (5/5).
+  - `npm test` again with an empty HOME, `GIT_CONFIG_NOSYSTEM=1`, `TZ=UTC` and `LANG=C.UTF-8`: 23/23. The git fixtures set their own identity.
+  - `test:browser` again with no `.data`, `dist` or `test-results`: 5/5.
+  - No `.skip`, `.only`, `.todo` or `fixme` anywhere in the tests.
+  - The lockfile has Linux x64 bindings for esbuild, rolldown, the TypeScript 7 native binary and lightningcss, and `npm ls` exits 0.
+  - Every relative import matches a tracked file's case exactly, which matters on Linux.
+  - Playwright defaults with `CI=1` are fine.
+  - The concurrency group does not let push and PR runs cancel each other.
+- Fixes made during review, in `.github/workflows/ci.yml` and the spec:
+  - The actions are bumped to `checkout@v5`, `setup-node@v5` and `upload-artifact@v5`. The v4 versions use the deprecated Node 20 action runtime.
+  - The concurrency group is now `${{ github.workflow }}-${{ github.ref }}`.
+  - `cancel-in-progress` is now `${{ github.ref != 'refs/heads/main' }}`, so runs on main are never cancelled.
+  - `.agentic/spec/07-architecture.md` (Observed) no longer says there is no CI.
+- Final checks after the fixes, in the main tree:
+  - `npm run check`: exit 0
+  - `npm test`: exit 0
+  - `npm run build`: exit 0
+  - `npm run test:browser`: exit 0, run with a fresh demo data dir and system Chrome via `DASHBOARD_CHROMIUM_PATH`
+  - Lint / format: none configured
+- Not verified:
+  - a real GitHub Actions run
+  - `playwright install --with-deps` on Ubuntu
+  - the browser tests against Playwright's bundled headless shell; locally they ran against system Chrome
+  - `setup-node` caching
+  - that the `@v5` action tags resolve. Check this on the first push.
+- Optional follow-ups, not filed as tickets: the Playwright config sets no `trace` or `screenshot`, so a failed CI run uploads very little. This fits naturally with T02 or T03.
