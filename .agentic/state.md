@@ -76,9 +76,16 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 - Test commands: `npm run check`, `npm test`, `npm run build`, `npm run test:browser`
 - Lint / format commands: none configured
-- Result: not run
-- Last run: —
-- Notes: Run `/review-code` for the baseline before starting T01.
+- Result: **pass**
+  - `npm run check`: exit 0
+  - `npm test`: 5 files, 23 tests passed
+  - `npm run build`: ok, 251 kB JS
+  - `npm run test:browser`: 5/5 passed
+- Last run: 2026-11-29 on Node v24.20.0 (macOS)
+- Notes:
+  - The first browser run failed 4/5 because Playwright's bundled Chromium wasn't downloaded (`~/Library/Caches/ms-playwright` was absent). It passed with `DASHBOARD_CHROMIUM_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`. The alternative is `npx playwright install chromium`, which T01 needs in CI anyway.
+  - There is no lint or format step to run.
+  - This was a baseline only. No ticket was implemented, and no challenge tests were added; the core invariants they would target are T02's scope.
 
 ## Tickets
 
@@ -190,5 +197,5 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 - Last agent: adopt-project (Claude)
 - Date: 2026-11-29
 - What landed: `.agentic/` specs, ledger and config, plus adoption blocks in `AGENTS.md` and `CLAUDE.md`.
-- What remains: the baseline review, then T01.
-- Review status: baseline not run
+- What remains: T01 (CI). T06 is also unblocked.
+- Review status: baseline passed 2026-11-29 (see **Baseline review**)
