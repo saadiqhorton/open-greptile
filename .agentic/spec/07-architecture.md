@@ -1,0 +1,50 @@
+# 07 — Architecture
+
+## Observed
+
+### Stack
+
+- Node ≥ 24. The worker runs TypeScript directly with `--experimental-strip-types`, with no build step.
+- TypeScript 7, strict.
+- npm (`package-lock.json`).
+- Convex 1.51 with the `@convex-dev/mcp` component.
+- React 19 and Vite 8 for the dashboard.
+- Octokit (rest + auth-app), zod 4, jose.
+- `node:sqlite` for worker-local storage and the FTS5 index.
+- Vitest 5 + convex-test, and Playwright.
+
+### Modules
+
+| Area | Path | Role |
+| --- | --- | --- |
+| Worker | `src/worker/` | `main.ts` (HTTP server, `/api/*` for the dashboard, serves `dist/`), `webhook.ts` (HMAC, event filtering, enqueue), `jobs.ts` (claim/renew/finish loop), `github.ts`, `remote.ts` (Convex `/worker/*` client), `store.ts` (SQLite: reviews, settings, knowledge), `config.ts`, `cli.ts`, `mcp.ts` (worker-side MCP), `demo.ts` (fixtures) |
+| Review engine | `src/review/` | `git.ts` (snapshots), `context.ts` (FTS5 `source_chunks`, `searchTerms`), `providers.ts` (Ollama/OpenAI/Anthropic), `subscription-agents.ts` (Codex/Claude CLIs), `policy.ts` (validating findings) |
+| Dashboard | `src/dashboard/` | `main.tsx` (whole SPA, about 680 lines, no router), `api.ts`, `styles.css`; Playwright spec `dashboard.browser.ts` |
+| Convex | `convex/` | `schema.ts` (`pullRequests`, `reviewJobs`), `jobs.ts` (enqueue/claim/renew/finish/history/rerun/published, all internal), `http.ts` (bearer `WORKER_TOKEN` routes, 4 KB body cap), `httpSecurity.ts`, `mcp.ts`, `mcpConsent.ts`, `reviewStatus.ts` |
+
+### Boundaries
+
+- Dashboard → worker `/api/*` → Convex HTTP `/worker/<route>` → internal functions. The UI never calls Convex directly, and there is no Convex React client.
+- Convex stores metadata only, and errors are a fixed list of 13 codes. Do not add source, diff or finding text to Convex.
+- Leases last 90 s; retries back off exponentially; a job fails after 5 attempts. There are no crons: expired leases are reclaimed inside `claim`.
+
+### Commands
+
+| Purpose | Command |
+| --- | --- |
+| Typecheck | `npm run check` (`tsc --noEmit`) |
+| Unit tests | `npm test` (`vitest run`, default config) |
+| Build dashboard | `npm run build` |
+| Browser tests | `npm run test:browser` (Playwright; starts `demo:free` on 4317) |
+| Demo | `npm run demo:free` |
+| Worker | `npm start` |
+| Dashboard dev | `npm run dev:dashboard` (4310, proxies `/api` to 4311) |
+| Convex dev | `npm run convex:dev` |
+| Lint / format | none configured |
+
+Deploy uses Docker: the two-stage `Dockerfile` plus `compose.yaml`, which binds `127.0.0.1:4311` and mounts the GitHub App key as a secret. There is no CI yet.
+
+## Intended (approved 2026-11-29)
+
+- CI runs `check`, `test`, `build` and `test:browser` on every push and PR.
+- Semantic retrieval lives in `src/review/` next to `context.ts` and keeps its data in the worker's data dir. It uses the configured local or remote embedding provider and falls back to FTS5 when none is configured.
