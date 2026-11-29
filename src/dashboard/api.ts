@@ -1,0 +1,134 @@
+export interface Job {
+  id: string;
+  owner: string;
+  repo: string;
+  number: number;
+  head: string;
+  status: string;
+  createdAt: number;
+  updatedAt?: number;
+  findingCount?: number;
+  reviewId?: number;
+  errorCode?: string;
+  title?: string;
+  author?: string;
+  changedFiles?: number;
+  baseBranch?: string;
+}
+
+export interface Worker {
+  mode: string;
+  provider: string;
+  active: boolean;
+  configured: boolean;
+  demo?: boolean;
+}
+
+export interface History {
+  jobs: Job[];
+  worker: Worker;
+}
+
+export interface Finding {
+  path: string;
+  line: number;
+  severity: string;
+  title: string;
+  detail: string;
+  suggestion?: string;
+}
+
+export interface ReviewLink {
+  path: string;
+  title: string;
+  url: string;
+}
+
+export interface CheckEvidence {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  url: string;
+}
+
+export interface Review {
+  summary: string;
+  findings: Finding[];
+  outsideDiff?: Finding[];
+  verdict?: string;
+  confidence?: number;
+  filesReviewed?: number;
+  unresolved?: ReviewLink[];
+  checks?: CheckEvidence[];
+  diagram?: string;
+  draftTests?: string;
+}
+
+export interface Provider {
+  id: string;
+  label: string;
+  available: boolean;
+}
+
+export interface RepositorySettings {
+  owner: string;
+  repo: string;
+  provider?: string;
+  mode?: "preview" | "automatic";
+}
+
+export interface Settings {
+  providers: Provider[];
+  repositories: RepositorySettings[];
+}
+
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, init);
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({})) as { error?: string };
+    const messages: Record<string, string> = {
+      review_not_found: "This review is unavailable on this worker.",
+      job_not_found: "This review job is no longer available.",
+      job_changed: "The pull request review changed. Refresh and try again.",
+      provider_unavailable: "The selected provider is unavailable on this worker.",
+      chat_unavailable: "The PR chat could not reach the review provider. Check provider credentials and retry.",
+      tour_unavailable: "The code tour could not be generated. Check provider credentials and retry.",
+      stale_revision: "This pull request has new commits. Rerun the review before using its chat or tour.",
+    };
+    throw new Error(messages[body.error ?? ""] ?? `The worker returned HTTP ${response.status}.`);
+  }
+
+  if (!response.headers.get("content-type")?.includes("application/json")) {
+    throw new Error("The dashboard could not read the worker response.");
+  }
+
+  return response.json() as Promise<T>;
+}
+
+export function update<T>(path: string, body: object, method = "POST"): Promise<T> {
+  return request<T>(path, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+export function githubUrl(job: Job): string {
+  const base = `https://github.com/${encodeURIComponent(job.owner)}/${encodeURIComponent(job.repo)}/pull/${job.number}`;
+  return job.reviewId ? `${base}#pullrequestreview-${job.reviewId}` : base;
+}
+
+export function safeGithubUrl(value: string): string | undefined {
+  try {
+    const parsed = new URL(value);
+    if (parsed.origin === "https://github.com" && !parsed.username && !parsed.password) {
+      return parsed.href;
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "The request failed.";
+}

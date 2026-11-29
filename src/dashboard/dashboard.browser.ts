@@ -1,0 +1,162 @@
+import { expect, test } from "@playwright/test";
+
+test("reviews, editor prompts, publishing, and reruns from the demo", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Pull requests" })).toBeVisible();
+  await expect(page.locator(".inbox-row")).toHaveCount(6);
+  await page.getByRole("button", { name: /northstar\/billing #142/ }).click();
+  await expect(page.getByRole("heading", { name: "Readiness" })).toBeVisible();
+  await expect(page.locator(".pr-title")).toHaveText("Make payment reconciliation idempotent");
+  await expect(page.getByText("Payment contract")).toBeVisible();
+  await page.screenshot({ path: "/tmp/open-greptile-quality-inbox.png", fullPage: true });
+
+  await page.getByRole("searchbox", { name: "Search reviews" }).fill("#142");
+  await expect(page.locator(".inbox-row")).toHaveCount(1);
+  await page.getByRole("button", { name: /northstar\/billing #142/ }).click();
+  await expect(page.getByText("A retried order can be charged twice")).toBeVisible();
+
+  await page.getByRole("tab", { name: /Code tour/ }).click();
+  await page.getByRole("button", { name: "Generate code tour" }).click();
+  await expect(page.locator(".tour-content")).toContainText("src/orders/reconcile.ts");
+  await expect(page.getByText("Demo fixture").last()).toBeVisible();
+
+  await page.getByRole("tab", { name: "Chat" }).click();
+  await page.getByRole("button", { name: "What should I fix first?" }).click();
+  await expect(page.getByText("A retried order can be charged twice").last()).toBeVisible();
+  await expect(page.getByText("demo fixture").last()).toBeVisible();
+  await page.getByRole("tab", { name: /Review/ }).click();
+
+  await page.getByRole("button", { name: "Copy all fix prompts" }).click();
+  await expect(page.getByText("Fix prompts copied.")).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText()))
+    .toContain("A retried order can be charged twice");
+
+  await page.getByRole("button", { name: "Publish review" }).click();
+  await expect(page.getByRole("status")).toHaveText("Review published.");
+  await expect(page.getByRole("link", { name: "Open PR" }))
+    .toHaveAttribute("href", "https://github.com/northstar/billing/pull/142#pullrequestreview-5000");
+
+  await page.getByRole("button", { name: "Rerun review" }).click();
+  await expect(page.getByRole("status")).toHaveText("Review queued.");
+  await expect(page.locator(".inbox-row").first()).toContainText("Queued");
+  await expect(page.getByRole("link", { name: "Open PR" }))
+    .toHaveAttribute("href", "https://github.com/northstar/billing/pull/142");
+  await expect(page.getByText("A retried order can be charged twice")).toHaveCount(0);
+});
+
+test("repository settings and worker-local notes persist", async ({ page }) => {
+  await page.route("**/api/knowledge?*", async (route) => {
+    const response = await route.fetch();
+    const notes = await response.json();
+    await route.fulfill({ response, json: { ...notes, overview: "Billing jobs reconcile transactions." } });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Settings" }).click();
+
+  const repository = page.locator(".repository-section")
+    .filter({ has: page.getByRole("heading", { name: "northstar/billing" }) });
+  await repository.getByLabel("Model provider").selectOption("openai");
+  await repository.getByLabel("Publication mode").selectOption("automatic");
+  await repository.getByRole("button", { name: "Save settings" }).click();
+  await expect(repository.getByText("Settings saved.")).toBeVisible();
+
+  await page.reload();
+  await page.getByRole("button", { name: "Settings" }).click();
+  await expect(repository.getByLabel("Model provider")).toHaveValue("openai");
+  await expect(repository.getByLabel("Publication mode")).toHaveValue("automatic");
+
+  await repository.getByLabel("Model provider").selectOption("");
+  await repository.getByLabel("Publication mode").selectOption("");
+  await repository.getByRole("button", { name: "Save settings" }).click();
+  await expect(repository.getByText("Settings saved.")).toBeVisible();
+  await page.reload();
+  await page.getByRole("button", { name: "Settings" }).click();
+  await expect(repository.getByLabel("Model provider")).toHaveValue("");
+  await expect(repository.getByLabel("Publication mode")).toHaveValue("");
+
+  await repository.getByRole("button", { name: "Edit knowledge base" }).click();
+  await repository.getByText("Generated repository overview").click();
+  await expect(repository.getByText("Billing jobs reconcile transactions.")).toBeVisible();
+  await repository.getByLabel("Repository context (Markdown)").fill("# Test notes");
+  await repository.getByRole("button", { name: "Save context" }).click();
+  await expect(repository.getByText("Knowledge base saved.")).toBeVisible();
+  await repository.getByRole("button", { name: "Close knowledge base" }).click();
+  await repository.getByRole("button", { name: "Edit knowledge base" }).click();
+  await expect(repository.getByLabel("Repository context (Markdown)")).toHaveValue("# Test notes");
+});
+
+test("renders review details without document overflow on mobile", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Pull requests" })).toBeVisible();
+  await page.getByRole("button", { name: /northstar\/web-console #88/ }).click();
+  await expect(page.locator(".pr-title")).toHaveText("Preserve query state across navigation");
+  const { layout, viewport } = await page.evaluate(() => ({
+    layout: document.documentElement.scrollWidth,
+    viewport: window.innerWidth,
+  }));
+  expect(layout).toBe(viewport);
+});
+
+test("shows live merge checks, prior findings, and safe GitHub links", async ({ page }) => {
+  await page.route("**/api/reviews/demo-1", async (route) => {
+    const response = await route.fetch();
+    const review = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...review,
+        unresolved: [{ path: "src/checkout.ts", title: "An unresolved edge case", url: "https://github.com/northstar/web-console/pull/88#discussion_r42" }],
+        checks: [
+          { name: "Unit tests", status: "completed", conclusion: "success", url: "https://github.com/northstar/web-console/actions/runs/42" },
+          { name: "External check", status: "in_progress", conclusion: null, url: "https://example.invalid/check" },
+        ],
+        diagram: "graph LR; A --> B",
+        draftTests: "assert.equal(result, expected)",
+      },
+    });
+  });
+  await page.route("**/api/merge-status/demo-1", async (route) => {
+    await route.fulfill({ json: {
+      state: "open", draft: false, mergeable: true, mergeState: "clean", baseBranch: "main", headBranch: "feature/demo",
+      headSha: "f".repeat(40), additions: 10, deletions: 3, changedFiles: 2,
+      checks: [
+        { name: "Unit tests", status: "completed", conclusion: "success", url: "https://github.com/northstar/web-console/actions/runs/42" },
+        { name: "External check", status: "in_progress", conclusion: null, url: "https://example.invalid/check" },
+      ], checkedAt: Date.now(),
+    } });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: /northstar\/web-console #88/ }).click();
+  await expect(page.getByRole("heading", { name: "Unresolved from earlier reviews" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "An unresolved edge case" }))
+    .toHaveAttribute("href", "https://github.com/northstar/web-console/pull/88#discussion_r42");
+  await expect(page.getByRole("link", { name: "Unit tests" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "External check" })).toHaveCount(0);
+  await expect(page.getByText("External check")).toBeVisible();
+  await page.getByText("Diagram source").click();
+  await expect(page.getByText("graph LR; A --> B")).toBeVisible();
+  await page.getByText("Draft tests").click();
+  await expect(page.getByText("assert.equal(result, expected)")).toBeVisible();
+});
+
+test("rejects requests from another host or origin", async ({ request, baseURL }) => {
+  const wrongHost = await request.get("/api/history", { headers: { Host: "unauthorized.invalid" } });
+  expect(wrongHost.status()).toBe(403);
+  expect(await wrongHost.json()).toEqual({ error: "invalid_host" });
+
+  const wrongOrigin = await request.post("/api/rerun", {
+    headers: { Origin: "https://unauthorized.invalid" },
+    data: { id: "demo-4" },
+  });
+  expect(wrongOrigin.status()).toBe(403);
+  expect(await wrongOrigin.json()).toEqual({ error: "invalid_origin" });
+
+  const malformed = await request.post("/api/rerun", {
+    headers: { Origin: new URL(baseURL!).origin },
+    data: { id: 42 },
+  });
+  expect(malformed.status()).toBe(400);
+  expect(await malformed.json()).toEqual({ error: "invalid_request" });
+});

@@ -1,0 +1,267 @@
+import { Repository, type Patch } from "./git.ts";
+import { repositoryKnowledge, rulesFor, searchTerms, sourceAllowed, SourceIndex, type ContextSnippet } from "./context.ts";
+import { ReviewPolicy } from "./policy.ts";
+import { answerReviewQuestion, modelReview, type ModelResponse } from "./providers.ts";
+import type { Finding, InlineFinding, ReviewOptions, ReviewResult } from "./types.ts";
+
+export { answerReviewQuestion } from "./providers.ts";
+export { ReviewEngineError } from "./types.ts";
+export type { Finding, InlineFinding, Provider, ReviewOptions, ReviewResult } from "./types.ts";
+
+const MAX_PATCH_CHARS = 24000;
+const MAX_CONTEXT_CHARS = 12000;
+const MAX_FILES = 30;
+const MAX_FILE_CHARS = 10000;
+const SEVERITY = { critical: 4, high: 3, medium: 2, low: 1 };
+
+export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
+  const repository = new Repository(options.repositoryPath, options.signal);
+  const [base, head] = await Promise.all([repository.resolve(options.base), repository.resolve(options.head)]);
+  const policyRef = options.policyRef ? await repository.resolve(options.policyRef) : base;
+  const [changes, baseTree, headTree, policyTree] = await Promise.all([
+    repository.changes(base, head), repository.tree(base), repository.tree(head),
+    policyRef === base ? undefined : repository.tree(policyRef),
+  ]);
+  const rulesTree = policyTree ?? baseTree;
+  const policy = new ReviewPolicy();
+  await policy.load(repository, rulesTree);
+  const knowledgeOverview = trackedOverview(head, [...headTree.keys()]
+    .filter((path) => sourceAllowed(path) && policy.allowed(path)));
+  const patches: Patch[] = [];
+  let skipped = 0;
+  let patchChars = 0;
+
+  for (const file of changes) {
+    if (!policy.allowed(file.path) || !policy.allowed(file.basePath)) continue;
+    const size = Math.max(baseTree.get(file.basePath)?.size ?? 0, headTree.get(file.path)?.size ?? 0);
+    if (patches.length >= MAX_FILES || size > 512 * 1024 || !sourceAllowed(file.path) || !sourceAllowed(file.basePath)) {
+      skipped++;
+      continue;
+    }
+    const patch = await repository.patch(base, head, file);
+    if (patch.text.includes("\0") || patch.text.includes("\uFFFD")) {
+      skipped++;
+      continue;
+    }
+    if (!patch.left.size && !patch.right.size) {
+      if (patch.text.includes("Binary files ") || !size) skipped++;
+      continue;
+    }
+    if (patch.text.length > MAX_FILE_CHARS || patchChars + patch.text.length > MAX_PATCH_CHARS) {
+      skipped++;
+      continue;
+    }
+    patches.push(patch);
+    patchChars += patch.text.length;
+  }
+
+  if (patches.length === 0) {
+    return {
+      summary: skipped ? `${skipped} changed file(s) were outside the review limits.` : "No changed source lines to review.",
+      verdict: skipped ? "incomplete" : "clean",
+      confidence: skipped ? 0 : 5,
+      findings: [],
+      outsideDiff: [],
+      filesReviewed: 0,
+      knowledgeOverview,
+    };
+  }
+
+  const contexts = new Map<string, ContextSnippet>();
+  const related: Array<{ label: string; snippets: ContextSnippet[] }> = [];
+  const terms = [...new Set(patches.flatMap(searchTerms))].slice(0, 32);
+  const index = new SourceIndex(options.indexPath);
+  try {
+    await index.update(repository, headTree, (path) => policy.allowed(path));
+    for (const patch of patches) {
+      for (const match of index.search(searchTerms(patch), patch.file.path)) {
+        contexts.set(JSON.stringify([match.path, match.start]), match);
+      }
+    }
+  } finally {
+    index.close();
+  }
+
+  for (const entry of options.relatedRepositories?.slice(0, 4) ?? []) {
+    const relatedIndex = new SourceIndex();
+    try {
+      const checkout = new Repository(entry.repositoryPath, options.signal);
+      const ref = await checkout.resolve(entry.ref ?? "HEAD");
+      await relatedIndex.update(checkout, await checkout.tree(ref));
+      related.push({ label: entry.label, snippets: relatedIndex.search(terms, "", 2) });
+    } finally {
+      relatedIndex.close();
+    }
+  }
+
+  let contextChars = 0;
+  const snippets = [...contexts.values()].filter((snippet) => {
+    if (contextChars + snippet.content.length > MAX_CONTEXT_CHARS) return false;
+    contextChars += snippet.content.length;
+    return true;
+  });
+  const reviewedPaths = patches.map(({ file }) => file.path);
+  const rules = [...await rulesFor(repository, rulesTree, reviewedPaths), ...policy.rules(reviewedPaths)];
+  const knowledge = [
+    ...(options.knowledge ?? []),
+    ...await policy.contextFiles(repository, headTree, reviewedPaths),
+    ...await repositoryKnowledge(repository, rulesTree, (path) => policy.allowed(path)),
+  ].slice(0, 6).map(({ title, content }) => ({ title: title.slice(0, 120), content: content.slice(0, 2000) }));
+  const result = await modelReview(options.provider, JSON.stringify({
+    patches: patches.map(({ file, text }) => ({ path: file.path, diff: text })),
+    context: snippets,
+    related,
+    rules,
+    knowledge,
+    ciEvidence: options.ciEvidence?.slice(0, 6000),
+    extrasRequested: options.extras === true,
+  }), options.signal);
+
+  return { ...verifyResult(patches, snippets, result, policy, skipped, options.extras === true), knowledgeOverview };
+}
+
+export async function answerPullRequestQuestion(options: {
+  repositoryPath: string;
+  base: string;
+  head: string;
+  provider: import("./types.ts").Provider;
+  question: string;
+  review: Pick<ReviewResult, "summary" | "verdict" | "confidence" | "findings" | "outsideDiff">;
+  history?: Array<{ role: "user" | "assistant"; content: string }>;
+  selectedFinding?: number;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const repository = new Repository(options.repositoryPath, options.signal);
+  const [base, head] = await Promise.all([repository.resolve(options.base), repository.resolve(options.head)]);
+  const changes = await repository.changes(base, head);
+  const diffs: Array<{ path: string; status: string; patch: string }> = [];
+  let used = 0;
+  for (const change of changes.slice(0, 20)) {
+    if (!sourceAllowed(change.path)) continue;
+    const patch = await repository.patch(base, head, change);
+    const remaining = 8_000 - used;
+    if (remaining <= 0) break;
+    const content = patch.text.slice(0, remaining);
+    diffs.push({ path: change.path, status: change.status, patch: content });
+    used += content.length;
+  }
+  const findings = [...options.review.findings, ...options.review.outsideDiff];
+  const selected = options.selectedFinding === undefined ? undefined : findings[options.selectedFinding];
+  const context = JSON.stringify({
+    review: {
+      summary: options.review.summary,
+      verdict: options.review.verdict,
+      confidence: options.review.confidence,
+      findings: findings.slice(0, 12),
+      selectedFinding: selected,
+    },
+    changedFiles: diffs,
+    recentChat: options.history?.slice(-8).map((message) => ({
+      role: message.role,
+      content: message.content.slice(0, 1200),
+    })),
+  });
+  return answerReviewQuestion(options.provider, {
+    question: options.question,
+    comment: selected ? `Question is focused on ${selected.path}:${selected.line} — ${selected.title}` : "Question is about the pull request as a whole.",
+    context,
+    signal: options.signal,
+  });
+}
+
+function verifyResult(
+  patches: Patch[],
+  context: ContextSnippet[],
+  response: ModelResponse,
+  policy: ReviewPolicy,
+  skipped: number,
+  extras: boolean,
+): ReviewResult {
+  const patchByPath = new Map(patches.map((patch) => [patch.file.path, patch]));
+  const findings: InlineFinding[] = [];
+  const outsideDiff: Finding[] = [];
+  const seen = new Set<string>();
+  let rejected = 0;
+  const sorted = response.findings.slice(0, 100).sort((a, b) => SEVERITY[b.severity] - SEVERITY[a.severity]);
+
+  for (const finding of sorted) {
+    if (findings.length + outsideDiff.length >= 5) break;
+    if (!finding.title.trim() || !finding.body.trim()) continue;
+    if (!sourceAllowed(finding.path) || finding.line <= 0 || !finding.evidence.trim()) {
+      rejected++;
+      continue;
+    }
+
+    const patch = patchByPath.get(finding.path);
+    let code: string | undefined;
+    if (finding.side === "OUTSIDE") {
+      for (const chunk of context) {
+        if (chunk.path !== finding.path || finding.line < chunk.start) continue;
+        code = chunk.content.split("\n")[finding.line - chunk.start];
+        if (code !== undefined) break;
+      }
+    } else {
+      code = (finding.side === "RIGHT" ? patch?.right : patch?.left)?.get(finding.line);
+    }
+    if (code === undefined || code.trim() !== finding.evidence.trim()) {
+      rejected++;
+      continue;
+    }
+    if (SEVERITY[finding.severity] < policy.minimumSeverity(finding.path)) continue;
+    const key = JSON.stringify([finding.path, finding.side, finding.line]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const normalized: Finding = {
+      path: finding.path,
+      line: finding.line,
+      severity: finding.severity,
+      title: finding.title.trim().slice(0, 180),
+      body: finding.body.trim().slice(0, 2000),
+      suggestion: finding.suggestion?.trim().slice(0, 1000) || undefined,
+    };
+    if (finding.side === "OUTSIDE") outsideDiff.push(normalized);
+    else findings.push({ ...normalized, side: finding.side });
+  }
+
+  const highest = Math.max(0, ...[...findings, ...outsideDiff].map(({ severity }) => SEVERITY[severity]));
+  const hasFindings = highest > 0;
+  const summary = response.summary.trim().slice(0, 1200) || "Reviewed the changed source and relevant repository context.";
+  const coverage = skipped ? ` ${skipped} changed file(s) were outside the review limits.` : "";
+  const unverified = rejected ? ` ${rejected} model finding(s) lacked verified source citations.` : "";
+
+  return {
+    summary: summary + coverage + unverified,
+    verdict: hasFindings ? "findings" : skipped || rejected ? "incomplete" : "clean",
+    confidence: Math.max(0, 5 - highest - Number(Boolean(skipped || rejected))),
+    findings,
+    outsideDiff,
+    filesReviewed: patches.length,
+    diagram: extras && /^(?:flowchart|graph)\s/.test(response.diagram?.trim() ?? "") ? response.diagram?.trim().slice(0, 4000) : undefined,
+    draftTests: extras ? response.draftTests?.trim().slice(0, 4000) || undefined : undefined,
+  };
+}
+
+function trackedOverview(head: string, paths: string[]): string {
+  const groups = new Map<string, { count: number; examples: string[] }>();
+  const tests: string[] = [];
+  const docs: string[] = [];
+  for (const path of paths) {
+    const split = path.split("/");
+    const directory = split.length > 1 ? split[0] : "(root)";
+    const group = groups.get(directory) ?? { count: 0, examples: [] };
+    group.count++;
+    if (group.examples.length < 3) group.examples.push(path);
+    groups.set(directory, group);
+    if (tests.length < 12 && /(?:^|\/)(?:tests?|specs?|__tests__)(?:\/|$)|\.(?:test|spec)\.[^/]+$/i.test(path)) tests.push(path);
+    if (docs.length < 12 && /\.mdx?$/i.test(path)) docs.push(path);
+  }
+  const directories = [...groups.entries()].sort((a, b) => b[1].count - a[1].count).slice(0, 18);
+  return [
+    "Repository map for commit " + head.slice(0, 12),
+    "Tracked files: " + paths.length,
+    ...directories.map(([name, group]) => name + " (" + group.count + "): " + group.examples.join(", ")),
+    ...(tests.length ? ["Test paths: " + tests.join(", ")] : []),
+    ...(docs.length ? ["Documentation paths: " + docs.join(", ")] : []),
+  ].join("\n").slice(0, 6000);
+}

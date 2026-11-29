@@ -1,0 +1,25 @@
+services:
+  worker:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4311:4311"
+    env_file: .env
+    environment:
+      DASHBOARD_HOST: "0.0.0.0"
+      GITHUB_PRIVATE_KEY_FILE: /run/secrets/github_app_key
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - worker-data:/app/.data
+      - codex-home:/home/node/.codex
+      - claude-home:/home/node/.claude
+    secrets:
+      - github_app_key
+volumes:
+  codex-home:
+  claude-home:
+  worker-data:
+secrets:
+  github_app_key:
+    file: ${GITHUB_PRIVATE_KEY_FILE:-./github-app.pem}

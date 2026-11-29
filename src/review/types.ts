@@ -1,0 +1,62 @@
+export type Provider =
+  | { kind: "codex-agent" | "claude-code"; model?: string }
+  | { kind: "ollama"; model: string; baseUrl?: string; apiKey?: string }
+  | { kind: "openai" | "anthropic"; model: string; baseUrl?: string; apiKey?: string };
+
+export interface SourceLocation {
+  path: string;
+  line: number;
+}
+
+export interface Finding extends SourceLocation {
+  severity: "critical" | "high" | "medium" | "low";
+  title: string;
+  body: string;
+  suggestion?: string;
+}
+
+export interface InlineFinding extends Finding {
+  side: "RIGHT" | "LEFT";
+}
+
+export interface ReviewResult {
+  summary: string;
+  verdict: "clean" | "findings" | "incomplete";
+  confidence: number;
+  findings: InlineFinding[];
+  outsideDiff: Finding[];
+  filesReviewed: number;
+  diagram?: string;
+  draftTests?: string;
+  knowledgeOverview?: string;
+}
+
+export interface RelatedRepository {
+  label: string;
+  repositoryPath: string;
+  ref?: string;
+}
+
+export interface ReviewOptions {
+  repositoryPath: string;
+  base: string;
+  head: string;
+  policyRef?: string;
+  provider: Provider;
+  indexPath?: string;
+  relatedRepositories?: RelatedRepository[];
+  knowledge?: Array<{ title: string; content: string }>;
+  ciEvidence?: string;
+  extras?: boolean;
+  signal?: AbortSignal;
+}
+
+export class ReviewEngineError extends Error {
+  readonly code: "git" | "provider_credentials" | "provider_unavailable" | "provider_response" | "provider_quota";
+
+  constructor(code: ReviewEngineError["code"]) {
+    super(code);
+    this.code = code;
+    this.name = "ReviewEngineError";
+  }
+}

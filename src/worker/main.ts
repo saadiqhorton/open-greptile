@@ -1,0 +1,315 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { readFile, stat } from 'node:fs/promises';
+import { resolve, extname, sep } from 'node:path';
+import { z } from 'zod';
+import { coordinator, defaultProvider, getProvider, github, mode as defaultMode, providers } from './config.ts';
+import { demoJobs, demoReview } from './demo.ts';
+import { fetchRepository, installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, WorkerError } from './github.ts';
+import { runKey, runWorker } from './jobs.ts';
+import { listJobs, request } from './remote.ts';
+import { answerPullRequestQuestion } from '../review/index.ts';
+import { getKnowledge, getOverview, loadReview, saveSettings, setKnowledge, settingsFor } from './store.ts';
+import { receiveWebhook } from './webhook.ts';
+import { repoKey, type Job } from './types.ts';
+
+const demo = process.argv.includes('--demo');
+const host = process.env.DASHBOARD_HOST ?? '127.0.0.1';
+const port = Number(process.env.DASHBOARD_PORT ?? 4311);
+const dashboardHosts = new Set([
+  `127.0.0.1:${port}`, `localhost:${port}`, '[::1]:' + port, 'localhost:4310', '127.0.0.1:4310',
+  ...(process.env.DASHBOARD_ALLOWED_HOSTS ?? '').split(',').map((value) => value.trim().toLowerCase()).filter(Boolean),
+]);
+const configured = coordinator.success && github.success;
+const dist = resolve('dist');
+const stop = new AbortController();
+const contentTypes: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
+const idSchema = z.object({ id: z.string().regex(/^[\w-]{1,100}$/) });
+const repoSchema = z.object({ owner: z.string(), repo: z.string() });
+const settingsSchema = repoSchema.extend({ mode: z.enum(['preview', 'automatic']).nullish(), provider: z.enum(['ollama', 'openai', 'anthropic', 'codex-agent', 'claude-code']).nullish() });
+const knowledgeSchema = repoSchema.extend({ content: z.string().max(30_000) });
+const chatSchema = z.object({
+  question: z.string().trim().min(1).max(1500),
+  findingIndex: z.number().int().min(0).max(11).optional(),
+  history: z.array(z.strictObject({ role: z.enum(['user', 'assistant']), content: z.string().max(1200) })).max(8).optional(),
+});
+
+function respond(response: ServerResponse, status: number, data: unknown) {
+  response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  response.end(JSON.stringify(data));
+}
+
+async function parseBody<T>(req: IncomingMessage, schema: z.ZodType<T>) {
+  if (!req.headers['content-type']?.startsWith('application/json')) throw new WorkerError('invalid_request');
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 128_000) throw new WorkerError('invalid_request');
+    chunks.push(chunk);
+  }
+  try {
+    return schema.parse(JSON.parse(Buffer.concat(chunks).toString()));
+  } catch {
+    throw new WorkerError('invalid_request');
+  }
+}
+
+async function history() {
+  return demo ? demoJobs : configured ? await listJobs() : [];
+}
+
+async function dashboardRepos() {
+  if (demo) return demoJobs;
+  if (!configured) return [];
+  return installedRepositories().catch(() => history());
+}
+
+function getRepo(repositories: Array<{ owner: string; repo: string }>, owner: string, repo: string) {
+  const match = repositories.find((entry) => repoKey(entry.owner, entry.repo) === repoKey(owner, repo));
+  if (!match) throw new WorkerError('repository_not_found');
+  return settingsFor(match.owner, match.repo);
+}
+
+async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
+  const path = url.pathname;
+  const method = req.method;
+  if (method !== 'GET' && req.headers.origin !== url.origin) return respond(res, 403, { error: 'invalid_origin' });
+  if (method === 'GET' && path === '/api/history') {
+    const jobs = await history();
+    const recentJobs = demo ? jobs : await Promise.all(jobs.slice(0, 20).map(async (job) => {
+      try { return { ...job, ...await pullRequestSummary(job) }; } catch { return job; }
+    }));
+    return respond(res, 200, { jobs: [...recentJobs, ...jobs.slice(20)], worker: { mode: defaultMode, provider: defaultProvider, active: demo || configured, configured, demo } });
+  }
+  if (method === 'GET' && path === '/api/settings') {
+    const repos = new Map((await dashboardRepos()).map(({ owner, repo }) => [repoKey(owner, repo), settingsFor(owner, repo)]));
+    return respond(res, 200, { providers: demo ? providers.map((item) => ({ ...item, available: item.id !== 'codex-agent' && item.id !== 'claude-code' })) : providers, repositories: [...repos.values()] });
+  }
+  if (method === 'PATCH' && path === '/api/settings') {
+    const { owner, repo, provider, mode } = await parseBody(req, settingsSchema);
+    const settings = getRepo(await dashboardRepos(), owner, repo);
+    if (provider && !demo && !providers.some((entry) => entry.id === provider && entry.available)) {
+      throw new WorkerError('provider_unavailable');
+    }
+    const updated = { ...settings, mode: mode === null ? undefined : mode ?? settings.mode, provider: provider === null ? undefined : provider ?? settings.provider };
+    saveSettings(updated);
+    return respond(res, 200, updated);
+  }
+  if (path === '/api/knowledge' && method === 'GET') {
+    const { owner, repo } = getRepo(await dashboardRepos(), url.searchParams.get('owner') ?? '', url.searchParams.get('repo') ?? '');
+    return respond(res, 200, { content: getKnowledge(owner, repo), overview: getOverview(owner, repo) });
+  }
+  if (path === '/api/knowledge' && method === 'PUT') {
+    const payload = await parseBody(req, knowledgeSchema);
+    const { owner, repo } = getRepo(await dashboardRepos(), payload.owner, payload.repo);
+    setKnowledge(owner, repo, payload.content);
+    return respond(res, 200, { ok: true });
+  }
+  if (method === 'GET' && path.startsWith('/api/reviews/')) {
+    const job = (await history()).find(({ id }) => path === '/api/reviews/' + id);
+    const result = job && (demo && job.status === 'completed' ? demoReview(job) : loadReview(runKey(job)));
+    if (!result) return respond(res, 404, { error: 'review_not_found' });
+    return respond(res, 200, {
+      ...result, findings: result.findings.map((item) => ({ ...item, detail: item.body })),
+      outsideDiff: result.outsideDiff.map((item) => ({ ...item, detail: item.body })),
+    });
+  }
+  if (method === 'GET' && path.startsWith('/api/merge-status/')) {
+    const id = path.slice('/api/merge-status/'.length);
+    const job = (await history()).find((item) => item.id === id);
+    if (!job) return respond(res, 404, { error: 'job_not_found' });
+    if (demo) {
+      return respond(res, 200, {
+        title: job.title,
+        author: job.author,
+        state: 'open', draft: false, mergeable: job.number !== 142, mergeState: job.number === 142 ? 'unstable' : 'clean',
+        baseBranch: 'main', headBranch: `feature/pr-${job.number}`, headSha: job.head,
+        additions: 52, deletions: 14, changedFiles: 4,
+        checks: [
+          { name: 'Unit tests', status: 'completed', conclusion: 'success', url: `https://github.com/${job.owner}/${job.repo}/actions` },
+          ...(job.number === 142 ? [{ name: 'Payment contract', status: 'completed', conclusion: 'failure', url: `https://github.com/${job.owner}/${job.repo}/actions` }] : []),
+        ], checkedAt: Date.now(), demo: true,
+      });
+    }
+    return respond(res, 200, await pullMergeStatus(job));
+  }
+  if (method === 'POST' && path.startsWith('/api/reviews/') && path.endsWith('/tour')) {
+    const id = path.slice('/api/reviews/'.length, -'/tour'.length);
+    await parseBody(req, z.object({}).strict());
+    const job = (await history()).find((item) => item.id === id && item.status === 'completed');
+    if (!job) return respond(res, 404, { error: 'job_not_found' });
+    const review = demo ? demoReview(job) : loadReview(runKey(job));
+    if (!review) return respond(res, 404, { error: 'review_not_found' });
+    if (demo) {
+      const groups = new Map<string, Array<(typeof review.outsideDiff)[number]>>();
+      for (const finding of [...review.findings, ...review.outsideDiff]) {
+        const group = groups.get(finding.path) ?? [];
+        group.push(finding);
+        groups.set(finding.path, group);
+      }
+      const tour = [
+        `## PR #${job.number} · ${job.owner}/${job.repo}`,
+        review.summary,
+        ...[...groups].map(([file, findings]) => `### ${file}\n${findings.map((item) => `- ${item.title} (${item.severity}, line ${item.line}): ${item.body}`).join('\n')}`),
+        groups.size ? '' : 'No files have actionable findings in this demo review.',
+      ].filter(Boolean).join('\n\n');
+      return respond(res, 200, { tour, demo: true });
+    }
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 120_000);
+    try {
+      const snapshot = await fetchRepository(job, controller.signal);
+      const configuredProvider = settingsFor(job.owner, job.repo).provider ?? defaultProvider;
+      const tour = await answerPullRequestQuestion({
+        ...snapshot, provider: getProvider(configuredProvider), review,
+        question: 'Create a guided code tour for this pull request. Explain the change in a useful reading order, group related edits by exact file path, describe how the files connect, and point out relevant review findings. Use only the supplied diff and findings. If context is truncated, say so. Keep it concise and do not invent files or behavior.',
+        signal: controller.signal,
+      });
+      return respond(res, 200, { tour });
+    } catch (error) {
+      if (error instanceof WorkerError && error.code === 'stale_revision') return respond(res, 409, { error: 'stale_revision' });
+      return respond(res, 503, { error: 'tour_unavailable' });
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  if (method === 'POST' && path.startsWith('/api/reviews/') && path.endsWith('/chat')) {
+    const id = path.slice('/api/reviews/'.length, -'/chat'.length);
+    const { question, history: turns, findingIndex } = await parseBody(req, chatSchema);
+    const job = (await history()).find((item) => item.id === id && item.status === 'completed');
+    if (!job) return respond(res, 404, { error: 'job_not_found' });
+    const review = demo ? demoReview(job) : loadReview(runKey(job));
+    if (!review) return respond(res, 404, { error: 'review_not_found' });
+    if (demo) {
+      const findings = [...review.findings, ...review.outsideDiff];
+      const focused = findingIndex === undefined ? undefined : findings[findingIndex];
+      const answer = focused
+        ? `${focused.title} (${focused.path}:${focused.line})\n\n${focused.body}${focused.suggestion ? `\n\nSuggested fix: ${focused.suggestion}` : ''}`
+        : `${review.summary}${findings.length ? `\n\nFindings to review:\n${findings.map((item) => `• ${item.severity.toUpperCase()} — ${item.title} (${item.path}:${item.line})`).join('\n')}` : ''}`;
+      return respond(res, 200, { answer, demo: true });
+    }
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 120_000);
+    try {
+      const snapshot = await fetchRepository(job, controller.signal);
+      const configuredProvider = settingsFor(job.owner, job.repo).provider ?? defaultProvider;
+      const answer = await answerPullRequestQuestion({
+        ...snapshot, provider: getProvider(configuredProvider), question, history: turns,
+        selectedFinding: findingIndex, review, signal: controller.signal,
+      });
+      return respond(res, 200, { answer });
+    } catch (error) {
+      if (error instanceof WorkerError && error.code === 'stale_revision') return respond(res, 409, { error: 'stale_revision' });
+      return respond(res, 503, { error: 'chat_unavailable' });
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  if (method === 'POST' && path === '/api/rerun') {
+    const { id } = await parseBody(req, idSchema);
+    if (demo) {
+      const job = demoJobs.find((item) => item.id === id);
+      if (!job) return respond(res, 404, { error: 'job_not_found' });
+      job.status = 'queued';
+      job.updatedAt = Date.now();
+      job.errorCode = undefined;
+      job.findingCount = undefined;
+      job.reviewId = undefined;
+      job.generation += 1;
+    } else {
+      await request('rerun', { id });
+    }
+    return respond(res, 200, { ok: true });
+  }
+  if (method === 'POST' && path === '/api/publish') {
+    const { id } = await parseBody(req, idSchema);
+    const job = (await history()).find((item) => item.id === id && item.status === 'completed');
+    if (!job || !job.findingCount) return respond(res, 409, { error: 'job_changed' });
+    if (demo) {
+      job.reviewId = 5000;
+    } else {
+      const result = loadReview(runKey(job));
+      if (!result) return respond(res, 404, { error: 'review_not_found' });
+      const reviewId = await publishReview(job, result, async () => {
+        const fresh = (await history()).find((item) => item.id === id);
+        if (!fresh || fresh.generation !== job.generation || fresh.status !== 'completed') throw new WorkerError('job_changed');
+      });
+      await request('published', { id, generation: job.generation, reviewId });
+    }
+    return respond(res, 200, { ok: true });
+  }
+  respond(res, 404, { error: 'route_not_found' });
+}
+
+async function rawBody(req: IncomingMessage, limit: number) {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw new WorkerError('invalid_request');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+async function webhook(req: IncomingMessage, res: ServerResponse) {
+  const secret = process.env.GITHUB_WEBHOOK_SECRET;
+  if (!secret || !github.success || req.method !== 'POST') return respond(res, 404, { error: 'route_not_found' });
+  const bytes = await rawBody(req, 1_048_576);
+  const outcome = await receiveWebhook({
+    bytes,
+    event: req.headers['x-github-event'] as string | null,
+    signature: req.headers['x-hub-signature-256'] as string ?? '',
+    secret,
+    allowedInstallationId: github.data.installationId,
+  });
+  if (outcome.status === 204) {
+    res.writeHead(204, { 'cache-control': 'no-store' });
+    res.end();
+    return;
+  }
+  return respond(res, outcome.status, { error: 'invalid_webhook' });
+}
+
+async function handle(req: IncomingMessage, res: ServerResponse) {
+  if (new URL(req.url ?? '/', 'http://worker').pathname === '/github/webhook') return await webhook(req, res);
+  const host = req.headers.host?.toLowerCase();
+  if (!host || !dashboardHosts.has(host)) return respond(res, 403, { error: 'invalid_host' });
+  const protocol = process.env.DASHBOARD_HTTPS_PROXY === 'true' ? 'https:' : 'http:';
+  const url = new URL(req.url ?? '/', protocol + '//' + host);
+  if (url.host !== host) return respond(res, 403, { error: 'invalid_host' });
+  res.setHeader('x-frame-options', 'DENY');
+  res.setHeader('x-content-type-options', 'nosniff');
+  res.setHeader('referrer-policy', 'no-referrer');
+  if (url.pathname.startsWith('/api/')) return await api(req, res, url);
+  if (req.method !== 'GET') return respond(res, 405, { error: 'method_not_allowed' });
+  const asset = resolve(dist, '.' + url.pathname);
+  if (asset !== dist && !asset.startsWith(dist + sep)) return respond(res, 404, { error: 'route_not_found' });
+  const info = await stat(asset).catch(() => null);
+  const file = info?.isFile() ? asset : resolve(dist, 'index.html');
+  const body = await readFile(file).catch(() => null);
+  if (!body) return respond(res, 503, { error: 'dashboard_build_missing' });
+  res.writeHead(200, { 'content-type': contentTypes[extname(file)] ?? 'application/octet-stream' });
+  res.end(body);
+}
+
+const server = createServer((req, res) => {
+  void handle(req, res).catch((error: unknown) => {
+    const code = error instanceof WorkerError ? error.code : 'worker_request_failed';
+    const status = code === 'invalid_request' ? 400 : code === 'repository_not_found' ? 404 : code === 'worker_request_failed' ? 502 : 409;
+    if (!res.headersSent) respond(res, status, { error: code });
+  });
+});
+server.listen(port, host, () => {
+  console.info(`Review dashboard listening on http://${host}:${port}${demo ? ' (demo)' : ''}`);
+  if (!demo && !configured) console.info('Worker is paused until Convex and GitHub App settings are configured.');
+});
+if (!demo && configured) runWorker(stop.signal);
+
+for (const event of ['SIGTERM', 'SIGINT'] as const) {
+  process.once(event, () => {
+    stop.abort();
+    server.close();
+    setTimeout(() => process.exit(0), 5000).unref();
+  });
+}

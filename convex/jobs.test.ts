@@ -1,0 +1,338 @@
+// @vitest-environment edge-runtime
+/// <reference types="vite/client" />
+
+import mcpTest from "@convex-dev/mcp/test";
+import { convexTest } from "convex-test";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { internal } from "./_generated/api";
+import schema from "./schema";
+
+const modules = import.meta.glob(["./**/*.{js,ts}", "!./**/*.test.ts"]);
+const workerToken = "fixture-worker-secret";
+const consentToken = "a".repeat(64);
+const origin = "https://example.convex.site";
+const redirectUri = "https://chatgpt.com/connector_platform_oauth_redirect";
+const oldestHead = "a".repeat(40);
+const newestHead = "b".repeat(40);
+const payload = {
+  action: "opened",
+  number: 17,
+  installation: { id: 44 },
+  repository: { id: 20, owner: { login: "example" }, name: "repo" },
+  pull_request: {
+    state: "open",
+    draft: false,
+    head: { sha: oldestHead },
+    body: "source-privacy-sentinel",
+    title: "title-privacy-sentinel",
+    updated_at: "2026-11-28T12:00:00Z",
+  },
+};
+
+function setup() {
+  const t = convexTest(schema, modules);
+  mcpTest.register(t);
+  return {
+    t,
+    async deliver(data: Record<string, unknown> = payload, signed = true, event = "pull_request") {
+      const pull = data.pull_request as Record<string, unknown> | undefined;
+      const repo = data.repository as Record<string, unknown> | undefined;
+      const owner = repo?.owner as Record<string, unknown> | undefined;
+      const head = pull?.head as Record<string, unknown> | undefined;
+      const comment = data.comment as Record<string, unknown> | undefined;
+      const body = JSON.stringify({
+        installationId: (data.installation as { id?: number } | undefined)?.id,
+        repositoryId: repo?.id,
+        owner: owner?.login,
+        repo: repo?.name,
+        number: event === "pull_request_review_comment" ? pull?.number : data.number,
+        head: head?.sha,
+        sourceAt: Date.parse(String(pull?.updated_at)),
+        ...(event === "pull_request_review_comment" ? { commentId: comment?.id, parentCommentId: comment?.in_reply_to_id } : {}),
+      });
+      return t.fetch("/worker/enqueue", {
+        method: "POST",
+        body,
+        headers: { Authorization: `Bearer ${signed ? workerToken : "incorrect"}` },
+      });
+    },
+    async worker(route: string, body: object = {}, token = workerToken) {
+      return t.fetch("/worker/" + route, {
+        method: "POST",
+        body: JSON.stringify(body),
+        headers: { Authorization: "Bearer " + token },
+      });
+    },
+  };
+}
+
+describe("GitHub delivery and worker leases", () => {
+  beforeEach(() => {
+    vi.stubEnv("CONVEX_SITE_URL", origin);
+    vi.stubEnv("MCP_CONSENT_TOKEN", consentToken);
+    vi.stubEnv("MCP_OAUTH_REDIRECT_URIS", redirectUri);
+    vi.stubEnv("WORKER_TOKEN", workerToken);
+    vi.stubEnv("GITHUB_INSTALLATION_ID", "44");
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  });
+
+  test("checks both credentials and persists only the projected metadata", async () => {
+    const { deliver, worker, t } = setup();
+    expect((await deliver(payload, false)).status).toBe(401);
+    expect((await deliver({ ...payload, installation: { id: 21 } })).status).toBe(400);
+    expect((await worker("claim", {}, "wrong-token")).status).toBe(401);
+    expect(await (await worker("claim")).json()).toBe(null);
+
+    expect((await deliver()).status).toBe(200);
+    expect((await deliver()).status).toBe(200);
+    const history = await (await worker("history")).json();
+    expect(history).toHaveLength(1);
+    const stored = JSON.stringify(await t.run(async (ctx) => ({
+      jobs: await ctx.db.query("reviewJobs").take(10),
+      pulls: await ctx.db.query("pullRequests").take(10),
+    })));
+    expect(stored).not.toContain("privacy-sentinel");
+  });
+
+  test("recovers an expired lease and rejects the old worker's completion", async () => {
+    const { deliver, worker } = setup();
+    await deliver();
+    const first = await (await worker("claim")).json();
+    expect(first.attempts).toBe(1);
+    expect(await (await worker("claim")).json()).toBe(null);
+    vi.advanceTimersByTime(91_000);
+
+    const second = await (await worker("claim")).json();
+    expect(second).toMatchObject({ id: first.id, attempts: 2 });
+    expect(second.lease).not.toBe(first.lease);
+    expect((await worker("finish", { id: first.id, lease: first.lease, status: "completed" })).status)
+      .toBe(409);
+    expect((await worker("finish", {
+      id: second.id, lease: second.lease, status: "completed", findingCount: 0,
+    })).status).toBe(200);
+    const [job] = await (await worker("history")).json();
+    expect(job).toMatchObject({ status: "completed", findingCount: 0 });
+    expect(job).not.toHaveProperty("lease");
+  });
+
+  test("stops a stale in-flight revision without reviving it on redelivery", async () => {
+    const { deliver, worker } = setup();
+    await deliver();
+    const first = await (await worker("claim")).json();
+    await deliver({
+      ...payload,
+      action: "synchronize",
+      pull_request: {
+        ...payload.pull_request, head: { sha: newestHead }, updated_at: "2026-11-28T12:00:01Z",
+      },
+    });
+    expect((await worker("renew", { id: first.id, lease: first.lease })).status).toBe(409);
+    await deliver();
+    const job = await (await worker("claim")).json();
+    expect(job.head).toBe(newestHead);
+    expect(await (await worker("claim")).json()).toBe(null);
+  });
+
+  test("queues projected thread reply IDs without retaining comment text", async () => {
+    const { deliver, worker, t } = setup();
+    const reply = {
+      ...payload,
+      action: "created",
+      number: undefined,
+      pull_request: { ...payload.pull_request, number: 17 },
+      comment: {
+        id: 22, in_reply_to_id: 21, author_association: "OWNER",
+        user: { type: "User" }, body: "thread-privacy-sentinel",
+      },
+    };
+    const event = "pull_request_review_comment";
+    expect((await deliver(reply, true, event)).status).toBe(200);
+    expect((await deliver(reply, true, event)).status).toBe(200);
+    expect(await (await worker("claim")).json()).toMatchObject({ commentId: 22, parentCommentId: 21 });
+    expect(await (await worker("claim")).json()).toBe(null);
+    const jobs = await t.run((ctx) => ctx.db.query("reviewJobs").take(10));
+    expect(JSON.stringify(jobs)).not.toContain("thread-privacy-sentinel");
+  });
+
+  test("exposes only review metadata to the authorized MCP principal and scope", async () => {
+    const { deliver, worker, t } = setup();
+    await deliver();
+    const { id, lease } = await (await worker("claim")).json();
+    const severityCounts = { critical: 0, high: 1, medium: 0, low: 0 };
+    expect((await worker("finish", {
+      id, lease, status: "completed", findingCount: 1, severityCounts, reviewId: 50,
+    })).status).toBe(200);
+
+    const createKey = (userId: string, scopes: string[]) => t.action(internal.mcp.createApiKeyForUser, { userId, scopes });
+    const admin = await createKey("instance-admin", ["reviews:read"]);
+    const other = await createKey("other-principal", ["reviews:read"]);
+    const unscoped = await createKey("instance-admin", []);
+    const mcpCall = (apiKey: string, method: string, params?: object) => t.fetch("/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + apiKey,
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+        "MCP-Protocol-Version": "2025-06-18",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    });
+
+    const listing = await (await mcpCall(admin.apiKey, "tools/list")).json();
+    expect(listing.result.tools.map((tool: { name: string }) => tool.name).sort())
+      .toEqual(["get_review_status", "list_recent_reviews"]);
+    const args = {
+      name: "get_review_status", arguments: { owner: "EXAMPLE", repo: "repo", pullRequestNumber: 17 },
+    };
+    const response = await mcpCall(admin.apiKey, "tools/call", args);
+    expect(response.status).toBe(200);
+    const result = (await response.json()).result.structuredContent;
+    expect(result.review).toMatchObject({
+      repository: "example/repo", reviewUrl: "https://github.com/example/repo/pull/17#pullrequestreview-50",
+      severityCounts,
+    });
+    expect(result.review).not.toHaveProperty("id");
+    expect(result.review).not.toHaveProperty("installationId");
+    expect(JSON.stringify(result)).not.toContain("privacy-sentinel");
+    const listResult = await (await mcpCall(admin.apiKey, "tools/call", { name: "list_recent_reviews" })).json();
+    expect(listResult.result.structuredContent.reviews).toHaveLength(1);
+
+    const denied = await (await mcpCall(other.apiKey, "tools/call", args)).json();
+    expect(denied.result.isError).toBe(true);
+    const restricted = await (await mcpCall(unscoped.apiKey, "tools/list")).json();
+    expect(restricted.result.tools).toEqual([]);
+    await t.mutation(internal.mcp.revokeApiKey, { id: admin.id });
+    expect((await mcpCall(admin.apiKey, "tools/list")).status).toBe(401);
+  });
+
+  test("authorizes an MCP client through official DCR and PKCE, with explicit instance consent", async () => {
+    const { t } = setup();
+    const registered = await t.fetch("/mcp/oauth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        redirect_uris: [redirectUri],
+        client_name: "<script>unverified</script>",
+        token_endpoint_auth_method: "none",
+      }),
+    });
+    expect(registered.status).toBe(201);
+    const client = await registered.json();
+    const verifier = "valid-verifier".repeat(4);
+    const hashed = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+    const challenge = btoa(String.fromCharCode(...hashed)).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+    const startOAuth = () => t.fetch("/mcp/oauth/authorize?" + new URLSearchParams({
+      client_id: client.client_id,
+      redirect_uri: redirectUri,
+      response_type: "code",
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      state: "expected-state",
+      scope: "reviews:read",
+      resource: origin + "/mcp",
+    }));
+    const auth = await startOAuth();
+    expect(auth.status).toBe(302);
+    const consentUrl = new URL(auth.headers.get("Location")!);
+    const consentPath = consentUrl.pathname + consentUrl.search;
+    const requestId = consentUrl.searchParams.get("request")!;
+    const consent = await t.fetch(consentPath);
+    expect(consent.status).toBe(200);
+    const html = await consent.text();
+    expect(html).toContain("&lt;script&gt;unverified&lt;/script&gt;");
+    expect(html).toContain(redirectUri);
+    expect(html).not.toContain(consentToken);
+    expect(consent.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'none'");
+
+    const consentDecision = (token: string, from: string, id = requestId) => t.fetch(consentUrl.pathname, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: from },
+      body: new URLSearchParams({ token, request: id, decision: "approve" }).toString(),
+    });
+    expect((await consentDecision(consentToken, "https://wrong.example")).status).toBe(403);
+    expect((await consentDecision("b".repeat(64), origin)).status).toBe(403);
+    const approval = await consentDecision(consentToken, origin);
+    expect(approval.status).toBe(200);
+    const link = /<a href="([^"]+)"/.exec(await approval.text())?.[1]?.replace(/&amp;/g, "&");
+    const callback = new URL(link!);
+    expect(callback.searchParams.get("state")).toBe("expected-state");
+    expect(callback.searchParams.get("iss")).toBe(origin);
+
+    const exchange = (codeVerifier: string, code = callback.searchParams.get("code")!) => t.fetch("/mcp/oauth/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        client_id: client.client_id,
+        code,
+        code_verifier: codeVerifier,
+        redirect_uri: redirectUri,
+        resource: origin + "/mcp",
+      }).toString(),
+    });
+    const decoy = await startOAuth();
+    const decoyId = new URL(decoy.headers.get("Location")!).searchParams.get("request")!;
+    const decoyApproval = await consentDecision(consentToken, origin, decoyId);
+    const decoyLink = /<a href="([^"]+)"/.exec(await decoyApproval.text())?.[1]?.replace(/&amp;/g, "&");
+    const decoyCode = new URL(decoyLink!).searchParams.get("code")!;
+    expect((await exchange("wrong".repeat(10), decoyCode)).status).toBe(400);
+    expect((await exchange(verifier, decoyCode)).status).toBe(400);
+    const grant = await exchange(verifier);
+    expect(grant.status).toBe(200);
+    const { access_token: accessToken } = await grant.json();
+    expect((await exchange(verifier)).status).toBe(400);
+
+    const tools = await t.fetch("/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + accessToken,
+        Accept: "application/json, text/event-stream",
+        "Content-Type": "application/json",
+        "MCP-Protocol-Version": "2025-06-18",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    expect(tools.status).toBe(200);
+    expect((await tools.json()).result.tools).toHaveLength(2);
+  });
+
+  test("rejects raw worker errors and fences manual publication by generation", async () => {
+    const { deliver, worker } = setup();
+    await deliver();
+    const { id, lease } = await (await worker("claim")).json();
+    expect((await worker("finish", {
+      id, lease, status: "failed", errorCode: "private_source_snippet",
+    })).status).toBe(400);
+    expect((await worker("finish", { id, lease, status: "completed", findingCount: 2 })).status)
+      .toBe(200);
+    expect((await worker("published", { id, generation: 1, reviewId: 98 })).status).toBe(200);
+    expect((await worker("published", { id, generation: 1, reviewId: 99 })).status).toBe(409);
+    expect((await worker("rerun", { id })).status).toBe(200);
+    const second = await (await worker("claim")).json();
+    expect(second.generation).toBe(2);
+    await worker("finish", { id, lease: second.lease, status: "completed" });
+    expect((await worker("published", { id, generation: 1, reviewId: 98 })).status).toBe(409);
+  });
+
+  test("lets an authorized worker enqueue a source-free projection only", async () => {
+    const { worker, t } = setup();
+    const projection = {
+      installationId: 44, repositoryId: 20, owner: "example", repo: "repo",
+      number: 17, head: oldestHead, sourceAt: Date.parse("2026-11-28T12:00:00Z"),
+    };
+    expect((await worker("enqueue", projection, "wrong-token")).status).toBe(401);
+    expect((await worker("enqueue", { ...projection, installationId: 21 })).status).toBe(400);
+    expect((await worker("enqueue", { ...projection, head: "not-a-sha" })).status).toBe(400);
+    expect((await worker("enqueue", { ...projection, owner: "../escape" })).status).toBe(400);
+    expect((await worker("enqueue", { ...projection, diff: "source-privacy-sentinel" })).status).toBe(200);
+    const jobs = await t.run((ctx) => ctx.db.query("reviewJobs").take(10));
+    expect(jobs).toHaveLength(1);
+    expect(JSON.stringify(jobs)).not.toContain("privacy-sentinel");
+    expect(jobs[0]).not.toHaveProperty("diff");
+  });
+});

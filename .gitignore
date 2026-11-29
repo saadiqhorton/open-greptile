@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.env*
+!.env.example
+.data/
+coverage/
+*.pem
+.DS_Store
+.convex/
+test-results/

@@ -1,0 +1,74 @@
+import { DatabaseSync } from 'node:sqlite';
+import { join } from 'node:path';
+import { dataDir } from './config.ts';
+import { repoKey, type RepoSettings, type StoredReview } from './types.ts';
+
+const db = new DatabaseSync(join(dataDir, 'worker.sqlite'));
+db.exec(`
+  PRAGMA journal_mode = WAL;
+  CREATE TABLE IF NOT EXISTS reviews (id TEXT PRIMARY KEY, result TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS repositories (name TEXT PRIMARY KEY, settings TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS publications (id TEXT PRIMARY KEY, review_id INTEGER);
+  CREATE TABLE IF NOT EXISTS feedback (repo TEXT NOT NULL, comment TEXT NOT NULL, title TEXT NOT NULL, path TEXT NOT NULL, up INTEGER NOT NULL, down INTEGER NOT NULL, PRIMARY KEY (repo, comment));
+  CREATE TABLE IF NOT EXISTS overviews (name TEXT PRIMARY KEY, content TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS knowledge (name TEXT PRIMARY KEY, content TEXT NOT NULL);
+`);
+
+export function saveReview(id: string, result: StoredReview) {
+  db.prepare('INSERT OR REPLACE INTO reviews VALUES (?, ?)').run(id, JSON.stringify(result));
+}
+
+export function loadReview(id: string): StoredReview | undefined {
+  const row = db.prepare('SELECT result FROM reviews WHERE id = ?').get(id);
+  return row && JSON.parse(String(row.result)) as StoredReview;
+}
+
+export function settingsFor(owner: string, repo: string): RepoSettings {
+  const row = db.prepare('SELECT settings FROM repositories WHERE name = ?').get(repoKey(owner, repo));
+  return row ? JSON.parse(String(row.settings)) as RepoSettings : { owner, repo };
+}
+
+export function saveSettings(settings: RepoSettings) {
+  db.prepare('INSERT OR REPLACE INTO repositories VALUES (?, ?)').run(repoKey(settings.owner, settings.repo), JSON.stringify(settings));
+}
+
+export function getKnowledge(owner: string, repo: string) {
+  const row = db.prepare('SELECT content FROM knowledge WHERE name = ?').get(repoKey(owner, repo));
+  return row ? String(row.content) : '';
+}
+
+export function setKnowledge(owner: string, repo: string, content: string) {
+  db.prepare('INSERT OR REPLACE INTO knowledge VALUES (?, ?)').run(repoKey(owner, repo), content);
+}
+
+export function publication(id: string) {
+  return db.prepare('SELECT review_id FROM publications WHERE id = ?').get(id);
+}
+
+export function beginPublication(id: string) {
+  return db.prepare('INSERT OR IGNORE INTO publications VALUES (?, NULL)').run(id).changes === 1;
+}
+
+export function recordPublication(id: string, reviewId: number) {
+  db.prepare('INSERT OR REPLACE INTO publications VALUES (?, ?)').run(id, reviewId);
+}
+
+export function cancelPublication(id: string) {
+  db.prepare('DELETE FROM publications WHERE id = ? AND review_id IS NULL').run(id);
+}
+
+export function reviewFeedback(owner: string, repo: string, votes: Array<{ url: string; title: string; path: string; up: number; down: number }>) {
+  const name = repoKey(owner, repo);
+  const upsert = db.prepare('INSERT OR REPLACE INTO feedback VALUES (?, ?, ?, ?, ?, ?)');
+  for (const vote of votes) upsert.run(name, vote.url, vote.title, vote.path, vote.up, vote.down);
+  return db.prepare('SELECT title, path, up, down FROM feedback WHERE repo = ? AND up + down > 0 ORDER BY rowid DESC LIMIT 20').all(name);
+}
+
+export function getOverview(owner: string, repo: string) {
+  const row = db.prepare('SELECT content FROM overviews WHERE name = ?').get(repoKey(owner, repo));
+  return row ? String(row.content) : undefined;
+}
+
+export function saveOverview(owner: string, repo: string, content: string) {
+  db.prepare('INSERT OR REPLACE INTO overviews VALUES (?, ?)').run(repoKey(owner, repo), content);
+}

@@ -1,0 +1,52 @@
+export type Mode = 'preview' | 'automatic';
+export type ProviderName = 'ollama' | 'openai' | 'anthropic' | 'codex-agent' | 'claude-code';
+
+export interface Job {
+  id: string;
+  lease?: string;
+  generation: number;
+  owner: string;
+  repo: string;
+  number: number;
+  head: string;
+  installationId: number;
+  status: string;
+  createdAt: number;
+  updatedAt?: number;
+  findingCount?: number;
+  reviewId?: number;
+  errorCode?: string;
+  title?: string;
+  author?: string;
+  changedFiles?: number;
+  baseBranch?: string;
+  commentId?: number;
+  parentCommentId?: number;
+}
+
+export interface RepoSettings {
+  owner: string;
+  repo: string;
+  mode?: Mode;
+  provider?: ProviderName;
+}
+
+export const repoKey = (owner: string, repo: string) => `${owner}/${repo}`.toLowerCase();
+
+export interface ReviewLink {
+  path: string;
+  title: string;
+  url: string;
+}
+
+export interface CheckEvidence {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  url: string;
+}
+
+export type StoredReview = import('../review/index.ts').ReviewResult & {
+  unresolved?: ReviewLink[];
+  checks?: CheckEvidence[];
+};

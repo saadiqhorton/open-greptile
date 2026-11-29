@@ -1,0 +1,10 @@
+.git
+node_modules
+dist
+.data
+.env*
+*.pem
+.convex
+coverage
+test-results
+.agents
