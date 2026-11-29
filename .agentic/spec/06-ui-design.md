@@ -52,7 +52,7 @@ There are no reference images. Everything under **Observed** was extracted on 20
 - App shell: grid `210px | 1fr`. Sticky full-height sidebar (brand, nav, worker status and privacy note in the footer). Workspace padding `28px clamp(22px, 3.2vw, 48px) 48px`.
 - Workspace header: eyebrow path (`OPEN GREPTILE / REVIEWS`), h1, one-line description, actions on the right.
 - Reviews page is one card split into an inbox column and a review pane: `minmax(280px, .64fr) | minmax(580px, 1.8fr)`, min height 610 px. Full-bleed bands inside the pane (merge status, tabs) use negative inline margins equal to the pane padding (22 px).
-- Settings: grid `minmax(220px, .75fr) | 1.6fr` of cards.
+- Settings: grid `minmax(220px, .75fr) | minmax(0, 1.6fr)` of cards.
 - Breakpoints: 1260 px (narrower inbox), 1080 px (inbox stacks above the pane, settings go single-column), 720 px (sidebar becomes a top bar, merge gates stack, composer stacks). Honor `prefers-reduced-motion`.
 - Spacing is irregular odd pixels (7, 9, 11, 13, 17, 23). Match neighbours rather than introducing a new scale.
 

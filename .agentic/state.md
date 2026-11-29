@@ -95,7 +95,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 | T03 | Docker compose smoke test | todo | T01 | 07, 08 | backend |
 | T04 | Semantic index of repo snapshots on the worker | todo | T01 | 00, 07, 08 | backend |
 | T05 | Hybrid retrieval in review context and PR chat | todo | T04 | 00, 07, 08 | backend |
-| T06 | Dashboard design spec and component split | implemented (awaiting review) | baseline review | 06 (create), 07, 08 | frontend |
+| T06 | Dashboard design spec and component split | done (reviewed 2026-11-29) | baseline review | 06 (create), 07, 08 | frontend |
 | T07 | Markdown and diagram rendering in tour, chat and extras | todo | T06 | 06, 08 | frontend |
 | T08 | Deep links and inbox pagination | todo | T06 | 06, 07, 08 | frontend |
 
@@ -159,7 +159,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ### T06 — Dashboard design spec and component split
 
-- Status: implemented 2026-11-29, awaiting `/review-code`.
+- Status: done. Implemented and reviewed 2026-11-29 (see **T06 review**).
 - Blockers: baseline review recorded
 - Specs: create `06-ui-design.md` via `/design-principles` from the current UI; `07-architecture.md`
 - Layer: frontend
@@ -204,5 +204,70 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - `check` exit 0, `npm test` 23/23, `build` ok (251 kB), `test:browser` 5/5 (with `DASHBOARD_CHROMIUM_PATH` set to local Chrome).
   - A behaviour-equivalence check against a baseline captured before any change: a throwaway Playwright script drove the demo (every inbox row × review/tour/chat tabs, generated tour, finding chat, settings with the knowledge editor, 375/900/1440 px). It dumped `#root` HTML and computed styles of every element. After the pure split, the HTML and styles were byte-identical. After the cleanups, the only differences were the removed `style` attributes and the two new class names; computed styles were identical. The script was not committed.
 - No sub-agents or worktrees were used. This is one refactor in one directory, verified in the main tree; parallel agents would have edited the same files.
-- What remains: `/review-code` for T06 (and for T01, still unreviewed). After that, T07 and T08 are unblocked. Both must read `06-ui-design.md`.
-- Review status: T01 and T06 not reviewed yet.
+- What remains: T07 and T08 are unblocked; both must read `06-ui-design.md`. T02 and T03 are unblocked too (T01 is done).
+- Review status: T01 and T06 reviewed 2026-11-29 (see **T01 review** and **T06 review**).
+- Note: the T06 commit (`61203f4`) accidentally deleted the **T01 review** section written in `1e2f234`. It was restored verbatim from `1e2f234`.
+
+## T01 review
+
+- Reviewer: a fresh general-purpose sub-agent with no implementation context, working from a fresh `git clone` in the scratchpad.
+- Acceptance criteria: all three **pass**.
+  - The workflow triggers, Node 24, step order and Chromium install match the ticket.
+  - No `secrets.*` are referenced, `permissions: contents: read` is set, and the browser tests run in demo mode.
+  - README.md line 70 mentions CI.
+- Challenge checks the reviewer ran:
+  - In a clean clone under `env -i PATH HOME CI=1`, real exit codes: `npm ci` 0, `check` 0, `test` 0 (23/23), `build` 0, `test:browser` 0 (5/5).
+  - `npm test` again with an empty HOME, `GIT_CONFIG_NOSYSTEM=1`, `TZ=UTC` and `LANG=C.UTF-8`: 23/23. The git fixtures set their own identity.
+  - `test:browser` again with no `.data`, `dist` or `test-results`: 5/5.
+  - No `.skip`, `.only`, `.todo` or `fixme` anywhere in the tests.
+  - The lockfile has Linux x64 bindings for esbuild, rolldown, the TypeScript 7 native binary and lightningcss, and `npm ls` exits 0.
+  - Every relative import matches a tracked file's case exactly, which matters on Linux.
+  - Playwright defaults with `CI=1` are fine.
+  - The concurrency group does not let push and PR runs cancel each other.
+- Fixes made during review, in `.github/workflows/ci.yml` and the spec:
+  - The actions are bumped to `checkout@v5`, `setup-node@v5` and `upload-artifact@v5`. The v4 versions use the deprecated Node 20 action runtime.
+  - The concurrency group is now `${{ github.workflow }}-${{ github.ref }}`.
+  - `cancel-in-progress` is now `${{ github.ref != 'refs/heads/main' }}`, so runs on main are never cancelled.
+  - `.agentic/spec/07-architecture.md` (Observed) no longer says there is no CI.
+- Final checks after the fixes, in the main tree:
+  - `npm run check`: exit 0
+  - `npm test`: exit 0
+  - `npm run build`: exit 0
+  - `npm run test:browser`: exit 0, run with a fresh demo data dir and system Chrome via `DASHBOARD_CHROMIUM_PATH`
+  - Lint / format: none configured
+- Not verified:
+  - a real GitHub Actions run
+  - `playwright install --with-deps` on Ubuntu
+  - the browser tests against Playwright's bundled headless shell; locally they ran against system Chrome
+  - `setup-node` caching
+  - that the `@v5` action tags resolve. Check this on the first push.
+- Optional follow-ups, not filed as tickets: the Playwright config sets no `trace` or `screenshot`, so a failed CI run uploads very little. This fits naturally with T02 or T03.
+
+## T06 review
+
+- Reviewer: a fresh general-purpose sub-agent with no implementation context. It was told not to trust the commit message or the Handoff section.
+- Acceptance criteria: all three **pass**.
+  - `06-ui-design.md` exists. Its token table matches `:root` in `styles.css` value for value. Spot checks of type, buttons, inputs, badges, accent bars, layout and breakpoints matched the CSS.
+  - The split has no behaviour change. With imports and `export` stripped, the new files concatenated in order differ from `1e2f234:src/dashboard/main.tsx` only in the intended edits: inline styles removed, the `review` prop dropped, and the `details` cast removed. `styles.css` is still imported once, in `main.tsx`, before render.
+  - The `review` prop and the `Job` cast are gone. No `style=` and no hex colours remain in any TSX file.
+- Challenge checks the reviewer ran:
+  - It built `1e2f234` from a `git archive` copy and ran the old and new demo side by side. A Playwright comparison covered DOM, attributes, text, bounding boxes and every computed style, for 7 views at 1440, 1200, 1000 and 375 px. Layout was identical. The only differences were the two new class names, `datetime` milliseconds, and `background-position` serialized as `0% 0%` vs `0px 0px` on `.merge-status-grid`, which has no visual effect because there is no background image.
+  - It worked through selector specificity against the 1260, 1080 and 720 px media queries for the three new merge-gate rules and the inbox spans. No mismatch.
+- Tests added: `src/dashboard/dashboard-structure.browser.ts`, 9 Playwright tests, read-only demo fixtures, independent of order:
+  - merge gates flush at desktop and stacked at 375 px
+  - inbox title and byline use the tokens, and truncate
+  - no inline `style` anywhere under `#root`; exactly one stylesheet
+  - tab arrow-key navigation with a roving tabindex
+  - finding chat context and prompts reach the worker
+  - "Ask in PR chat instead" prefills a full-PR chat
+  - filter and search counts
+  - settings defaults and the knowledge-editor toggle
+  - As a control, 7 of the 9 also pass against the old build. The two token/class tests fail there by design.
+- Fixes during review: none to application code. One spec nit was corrected: the settings grid in `06-ui-design.md` now reads `minmax(0, 1.6fr)`, matching the CSS.
+- Final checks, re-run in the main tree after the review:
+  - `npm run check`: exit 0
+  - `npm test`: 5 files, 23 tests passed
+  - `npm run build`: ok
+  - `rm -rf .data/browser-demo && DASHBOARD_CHROMIUM_PATH=<system Chrome> npm run test:browser`: 14/14 passed (5 existing, 9 new)
+  - Lint / format: none configured
+- Not verified: states the demo never produces (merge-status error, loading, a failed-job detail, a draft or closed PR, hover/focus states). Their code paths are textually unchanged. Live GitHub mode and non-Chromium browsers were not tested either.
