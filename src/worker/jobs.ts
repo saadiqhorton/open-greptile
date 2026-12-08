@@ -5,6 +5,7 @@ import { dataDir, defaultProvider, getProvider, mode } from './config.ts';
 import { answerThread, fetchRepository, publishReview, WorkerError } from './github.ts';
 import { request } from './remote.ts';
 import { getKnowledge, reviewFeedback, saveOverview, saveReview, settingsFor } from './store.ts';
+import { updateSemanticIndex } from './semantic.ts';
 import { ReviewEngineError, runReview } from '../review/index.ts';
 import { repoKey, type Job, type StoredReview } from './types.ts';
 
@@ -52,6 +53,8 @@ export async function processJob(job: Job) {
     const { previousDiscussion, checks, ...snapshot } = await fetchRepository(job, controller.signal);
     const indexDirectory = join(dataDir, 'index');
     mkdirSync(indexDirectory, { recursive: true, mode: 0o700 });
+    // Optional and worker-local. Failures are logged and leave FTS5 as the only retrieval.
+    await updateSemanticIndex(job.owner, job.repo, snapshot, controller.signal);
     const notes = getKnowledge(job.owner, job.repo);
     const feedback = reviewFeedback(job.owner, job.repo, previousDiscussion.feedback);
     const knowledge = notes ? [{ title: 'Maintainer notes', content: notes }] : [];
