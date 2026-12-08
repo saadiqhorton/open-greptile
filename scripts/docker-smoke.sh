@@ -29,7 +29,7 @@ compose=(docker compose --project-directory "$root" -p "$project" -f "$root/comp
 
 cleanup() {
   local status=$?
-  trap - EXIT INT TERM
+  trap - EXIT
   if [ "$status" -ne 0 ]; then
     echo "--- worker logs ---" >&2
     "${compose[@]}" logs --no-color worker >&2 || true
@@ -38,7 +38,10 @@ cleanup() {
   rm -rf "$work"
   exit "$status"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+# Signals must exit non-zero; the EXIT trap then runs cleanup with that status.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok: $*"; }
