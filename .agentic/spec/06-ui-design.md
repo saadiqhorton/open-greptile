@@ -32,6 +32,8 @@ There are no reference images. Everything under **Observed** was extracted on 20
 | `--red` / `--red-soft` | `#a4473e` / `#fbefec` | error tone |
 | `--amber` / `--amber-soft` | `#8a5d1e` / `#faf2df` | attention tone |
 | `--green` / `--green-soft` | `#2d6940` / `#eaf4e9` | success tone |
+| `--code-surface` / `--code-border` / `--code-text` | `#f7f9f6` / `#e5e9e3` / `#35463a` | code blocks and inline code (T07) |
+| `--code-keyword` / `--code-string` / `--code-number` / `--code-comment` / `--code-title` | `--green` / `--amber` / `--red` / `--quiet` / `--forest` | syntax highlight tokens (T07) |
 
 - Sidebar: background `#17251c`, border `#26372a`, worker card `#1c2d22` on `#334437`, nav text `#bdc8bd`, active item `#2a3d2f` with a lime inset bar.
 - Focus ring: `3px solid #83a944`, offset 2 px. Inputs on focus: border `#91a96b` plus a 3 px 17 % ring. Selection `#d9eda9`.
@@ -67,6 +69,8 @@ There are no reference images. Everything under **Observed** was extracted on 20
 - **Merge gates**: three columns (Conflicts, CI checks, Approvals), each an uppercase label, a toned badge and a 9 px note. No borders between gates.
 - **Empty states**: `.feature-empty` (dashed border, left aligned, with an action) inside panels; `.review-select-state` / `.chat-welcome` (centered, with the two-letter mark) for whole-pane emptiness.
 - **Messages**: `.message.error-message` (`role="alert"`) and `.success-message` (`role="status"`), radius 7 px, 11 px.
+- **Rendered content** (T07): `<Markdown>` (`components/Markdown.tsx`, helpers in `markdown.ts`) renders the tour (`.tour-content`), assistant chat answers (`.chat-answer`; user messages stay plain `<p>`) and the PR summary (`.review-summary`, now a `div`) through `marked` and a private DOMPurify instance. Scripts, event handlers, `style`, forms, embeds, SVG and images are stripped (images could beacon review text to another host); links keep only `http(s)`, `mailto` and `#`, and open in a new tab with `rel="noopener noreferrer"`. `.markdown` rules keep the dense scale: h1/h2 15 px, h3 13 px, h4–h6 12 px, all 650; 9 px block gap; inline code on `--code-surface`. Fenced code and draft tests use `.code-block` (mono 11 px, `--code-*` tokens, horizontal scroll) with highlight.js token colours mapped to existing tones: keyword `--green`, string `--amber`, number `--red`, comment `--quiet` italic, title `--forest` 650.
+- **Diagram** (T07): `.review-diagram` (`.review-addon` with an h4 "Change diagram") holds a `<figure class="diagram">`. Mermaid loads lazily in its own chunk, themed from the `:root` tokens, with `securityLevel: "strict"` and `htmlLabels: false`. The SVG is shown as an `<img class="diagram-image">` (data URI), so it cannot run script or add inline styles or stylesheets to the page. The source sits in a "Diagram source" disclosure; on a render error the source shows directly under an error message.
 - Accessibility is part of the look: skip link, `aria-current` nav, `aria-pressed` filters, live regions in chat, `sr-only` labels. Keep it.
 
 ### Code structure
@@ -77,6 +81,6 @@ There are no reference images. Everything under **Observed** was extracted on 20
 ## Intended
 
 - T06 (approved): no inline colors; they are CSS variables (`--text-secondary`, `--text-faint`) and classes. Done in T06.
-- T07 (approved): Markdown in the tour, chat and summary renders inside the existing containers (`.tour-content`, `.chat-message p`, `.review-summary`) with the same type scale. Code blocks reuse the `.findings pre` look. Diagrams render inside `.review-addon`, with the source as the fallback.
+- T07: done; see **Rendered content** and **Diagram** under Components. Assistant answers render in `.chat-answer` instead of `.chat-message p`.
 - T08 (approved): deep links and a "load more" control in the inbox. Use `.button.secondary` for the control and keep the inbox row design.
 - Not decided: dark mode, an icon set, and cleanup of the unused legacy selectors in `styles.css` (`.metrics`, `table`, `.review-row-button`, `.sidebar`, `.layout` …). Ask before doing any of these.

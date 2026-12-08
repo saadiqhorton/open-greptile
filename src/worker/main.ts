@@ -184,8 +184,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
       const findings = [...review.findings, ...review.outsideDiff];
       const focused = findingIndex === undefined ? undefined : findings[findingIndex];
       const answer = focused
-        ? `${focused.title} (${focused.path}:${focused.line})\n\n${focused.body}${focused.suggestion ? `\n\nSuggested fix: ${focused.suggestion}` : ''}`
-        : `${review.summary}${findings.length ? `\n\nFindings to review:\n${findings.map((item) => `• ${item.severity.toUpperCase()} — ${item.title} (${item.path}:${item.line})`).join('\n')}` : ''}`;
+        ? `**${focused.title}** (\`${focused.path}:${focused.line}\`)\n\n${focused.body}${focused.suggestion ? `\n\n**Suggested fix:** ${focused.suggestion}` : ''}`
+        : `${review.summary}${findings.length ? `\n\nFindings to review:\n\n${findings.map((item) => `- **${item.severity.toUpperCase()}** — ${item.title} (\`${item.path}:${item.line}\`)`).join('\n')}` : ''}`;
       return respond(res, 200, { answer, demo: true });
     }
     const controller = new AbortController();

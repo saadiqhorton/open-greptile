@@ -1,5 +1,7 @@
 import type { Review } from "../api";
 import { GithubEvidenceLink } from "./GithubEvidenceLink";
+import { HighlightedCode } from "./Markdown";
+import { MermaidDiagram } from "./MermaidDiagram";
 
 export function ReviewExtras({ review }: { review: Review }) {
   return (
@@ -14,8 +16,8 @@ export function ReviewExtras({ review }: { review: Review }) {
           </ul>
         </section>
       )}
-      {review.diagram && <details className="review-addon"><summary>Diagram source</summary><pre>{review.diagram}</pre></details>}
-      {review.draftTests && <details className="review-addon"><summary>Draft tests</summary><pre>{review.draftTests}</pre></details>}
+      {review.diagram && <section className="review-addon review-diagram"><h4>Change diagram</h4><MermaidDiagram source={review.diagram} /></section>}
+      {review.draftTests && <details className="review-addon review-draft-tests"><summary>Draft tests</summary><HighlightedCode source={review.draftTests} /></details>}
     </>
   );
 }

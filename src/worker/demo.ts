@@ -22,5 +22,30 @@ export function demoReview(job: Job): ReviewResult {
     { path: 'src/orders/reconcile.ts', line: 74, side: 'RIGHT', severity: 'high', title: 'A retried order can be charged twice', body: 'The queue retries reconcileOrder after an acknowledgement timeout. The previous request used the order ID as its idempotency key. The new call uses the attempt ID, so a retry creates a distinct charge.', suggestion: 'Use the stable order ID as the payment idempotency key.' },
     { path: 'src/orders/record.ts', line: 32, side: 'RIGHT', severity: 'medium', title: 'A zero-amount adjustment becomes undefined', body: 'The normalization step drops zero before the ledger adapter validates the amount. Zero is a valid adjustment when a previously recorded discount is cleared.', suggestion: 'Use a nullish check so a numeric zero is preserved.' },
   ];
-  return { summary: job.findingCount ? 'Reviewed the changed workflow and its callers. The findings below describe behavior that can regress.' : 'Reviewed the changed files and relevant callers without finding an actionable regression.', verdict: job.findingCount ? 'findings' : 'clean', confidence: job.findingCount ? 3 : 5, findings: findings.slice(0, job.findingCount ?? 0), outsideDiff: [], filesReviewed: 5 };
+  const extras = job.findingCount ? { diagram: demoDiagram, draftTests: demoDraftTests } : {};
+  return {
+    summary: job.findingCount
+      ? 'Reviewed the changed workflow and its callers. The findings below describe behavior that can **regress**:\n\n- `reconcileOrder` now keys payments by attempt, not by order\n- amount normalization drops a numeric zero'
+      : 'Reviewed the changed files and relevant callers without finding an actionable regression.',
+    verdict: job.findingCount ? 'findings' : 'clean', confidence: job.findingCount ? 3 : 5, findings: findings.slice(0, job.findingCount ?? 0), outsideDiff: [], filesReviewed: 5, ...extras,
+  };
 }
+
+const demoDiagram = `flowchart LR
+  Queue[Retry queue] --> Reconcile[reconcileOrder]
+  Reconcile --> Charge[Payment provider]
+  Reconcile --> Record[recordAdjustment]
+  Record --> Ledger[(Ledger)]`;
+
+const demoDraftTests = `import { describe, expect, it } from "vitest";
+import { reconcileOrder } from "../src/orders/reconcile";
+
+describe("reconcileOrder", () => {
+  it("reuses the order ID as the idempotency key on retry", async () => {
+    const charges: string[] = [];
+    const pay = async (key: string) => { charges.push(key); };
+    await reconcileOrder({ id: "order-42", attempt: 1 }, pay);
+    await reconcileOrder({ id: "order-42", attempt: 2 }, pay);
+    expect(new Set(charges).size).toBe(1); // one charge per order
+  });
+});`;

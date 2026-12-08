@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { errorMessage, update } from "../api";
 import type { Finding, Job } from "../api";
+import { Markdown } from "./Markdown";
 
 export function PRChat({ job, findings, findingIndex, initialPrompt, hidden, id, labelledBy }: { job: Job; findings: Finding[]; findingIndex?: number; initialPrompt?: string; hidden: boolean; id: string; labelledBy: string }) {
   const [messages, setMessages] = useState<Array<{ role: "user" | "assistant"; content: string; demo?: boolean }>>([]);
@@ -44,7 +45,7 @@ export function PRChat({ job, findings, findingIndex, initialPrompt, hidden, id,
       {findingIndex !== undefined && findings[findingIndex] && <div className="chat-context"><strong>{findings[findingIndex].title}</strong><code>{findings[findingIndex].path}:{findings[findingIndex].line}</code></div>}
       <div className="chat-transcript" aria-live="polite">
         {!messages.length && <div className="chat-welcome"><span className="select-state-mark" aria-hidden="true">AI</span><strong>Ask a question about this change</strong><p>Answers use this PR’s diff, review, and repository context.</p></div>}
-        {messages.map((message, index) => <article className={`chat-message ${message.role}`} key={`${message.role}-${index}`}><span>{message.role === "user" ? "You" : "Review agent"}{message.demo ? " · demo fixture" : ""}</span><p>{message.content}</p></article>)}
+        {messages.map((message, index) => <article className={`chat-message ${message.role}`} key={`${message.role}-${index}`}><span>{message.role === "user" ? "You" : "Review agent"}{message.demo ? " · demo fixture" : ""}</span>{message.role === "assistant" ? <Markdown className="chat-answer" source={message.content} /> : <p>{message.content}</p>}</article>)}
         {sending && <div className="chat-message assistant"><span>Review agent</span><p className="subtle">Reading the PR context…</p></div>}
       </div>
       {error && <p className="message error-message" role="alert">{error}</p>}
