@@ -214,7 +214,7 @@ test("asking about a finding opens chat with the finding context", async ({ page
   // The finding index reaches the worker: the demo answers about the focused finding.
   await chat.getByRole("button", { name: "Why is this a bug?" }).click();
   await expect(chat.locator(".chat-message.user p")).toHaveText("Why is this a bug?");
-  await expect(chat.locator(".chat-message.assistant p")).toContainText("A retried order can be charged twice (src/orders/reconcile.ts:74)");
+  await expect(chat.locator(".chat-message.assistant .chat-answer")).toContainText("A retried order can be charged twice (src/orders/reconcile.ts:74)");
   await expect(chat.locator(".chat-message.assistant > span")).toHaveText("Review agent · demo fixture");
   await expect(chat.locator(".chat-prompts")).toHaveCount(0);
   await expect(chat.locator(".chat-welcome")).toHaveCount(0);
@@ -241,7 +241,7 @@ test("asking from the tour empty state prefills a full-PR chat", async ({ page }
 
   await chat.getByRole("button", { name: "Ask", exact: true }).click();
   await expect(chat.locator(".chat-message.user p")).toHaveText("Walk me through this pull request file by file.");
-  await expect(chat.locator(".chat-message.assistant p")).toContainText("Findings to review:");
+  await expect(chat.locator(".chat-message.assistant .chat-answer")).toContainText("Findings to review:");
   await expect(chat.getByLabel("Ask about this pull request")).toHaveValue("");
 });
 

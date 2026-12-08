@@ -8,6 +8,7 @@ import { CodeTour } from "./CodeTour";
 import { MergeStatusPanel } from "./MergeStatusPanel";
 import type { MergeStatus } from "./MergeStatusPanel";
 import { PRChat } from "./PRChat";
+import { Markdown } from "./Markdown";
 import { ReviewExtras } from "./ReviewExtras";
 
 export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setActiveTab }: { job: Job; refresh: () => Promise<void>; tab: ReviewTab; onTabChange: (tab: ReviewTab) => void }) {
@@ -134,7 +135,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
               {review.filesReviewed !== undefined && <span>{review.filesReviewed} {review.filesReviewed === 1 ? "file" : "files"} reviewed</span>}
             </div>
             <div className="review-summary-head">
-              <div><span className="eyebrow">PR SUMMARY</span>{review.summary && <p className="review-summary">{review.summary}</p>}</div>
+              <div><span className="eyebrow">PR SUMMARY</span>{review.summary && <Markdown className="review-summary" source={review.summary} />}</div>
               {review.confidence !== undefined && <div className="confidence-panel"><span>Confidence score</span><strong>{review.confidence}<small>/5</small></strong><span>{review.verdict === "clean" ? "No actionable findings" : review.verdict === "findings" ? "Review findings before merge" : "Coverage incomplete"}</span></div>}
             </div>
             <div className="findings-heading"><div><h3>Findings</h3><p>{allFindings.length ? `${allFindings.length} item${allFindings.length === 1 ? "" : "s"} need attention` : "No actionable issues found"}</p></div>{allFindings.length > 1 && <button className="button secondary" type="button" onClick={() => void copyFixPrompt(allFindings)}>Copy all fix prompts</button>}</div>

@@ -1,0 +1,78 @@
+import createDOMPurify from "dompurify";
+import { Marked } from "marked";
+import hljs from "highlight.js/lib/core";
+import bash from "highlight.js/lib/languages/bash";
+import diff from "highlight.js/lib/languages/diff";
+import go from "highlight.js/lib/languages/go";
+import javascript from "highlight.js/lib/languages/javascript";
+import json from "highlight.js/lib/languages/json";
+import python from "highlight.js/lib/languages/python";
+import typescript from "highlight.js/lib/languages/typescript";
+
+hljs.registerLanguage("bash", bash);
+hljs.registerLanguage("diff", diff);
+hljs.registerLanguage("go", go);
+hljs.registerLanguage("javascript", javascript);
+hljs.registerLanguage("json", json);
+hljs.registerLanguage("python", python);
+hljs.registerLanguage("typescript", typescript);
+
+const autoLanguages = ["typescript", "javascript", "python", "go", "bash", "json", "diff"];
+
+function escapeHtml(value: string) {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+/** Highlights code. hljs escapes its input, so the result is safe HTML. */
+export function highlight(source: string, language?: string): { html: string; language?: string } {
+  const lang = language?.trim().toLowerCase();
+  if (lang && hljs.getLanguage(lang)) {
+    return { html: hljs.highlight(source, { language: lang, ignoreIllegals: true }).value, language: lang };
+  }
+  if (lang) return { html: escapeHtml(source) };
+  const result = hljs.highlightAuto(source, autoLanguages);
+  return { html: result.value, language: result.language };
+}
+
+const marked = new Marked({
+  gfm: true,
+  breaks: true,
+  renderer: {
+    code({ text, lang }) {
+      const { html, language } = highlight(text, lang?.split(/\s/)[0]);
+      return `<pre class="code-block"><code class="hljs${language ? ` language-${language}` : ""}">${html}</code></pre>\n`;
+    },
+  },
+});
+
+// A private instance, so mermaid's own use of DOMPurify can't add or clear our hooks.
+let purifier: ReturnType<typeof createDOMPurify> | undefined;
+function getPurifier() {
+  if (purifier) return purifier;
+  purifier = createDOMPurify(window);
+  purifier.addHook("afterSanitizeAttributes", (node) => {
+    if (node.tagName === "A" && node.hasAttribute("href")) {
+      node.setAttribute("target", "_blank");
+      node.setAttribute("rel", "noopener noreferrer");
+    }
+  });
+  return purifier;
+}
+
+/**
+ * Model output is untrusted. Scripts, event handlers, styles, forms, embeds and
+ * images are removed (images could beacon review content to another host), and
+ * links keep only http(s), mailto and in-page targets.
+ */
+export function sanitizeHtml(html: string) {
+  return getPurifier().sanitize(html, {
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: ["style", "img", "picture", "video", "audio", "source", "iframe", "object", "embed", "form", "input", "button", "textarea", "select", "svg", "math"],
+    FORBID_ATTR: ["style", "id", "name", "srcset"],
+    ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|#)/i,
+  });
+}
+
+export function renderMarkdown(source: string) {
+  return sanitizeHtml(marked.parse(source, { async: false }));
+}
