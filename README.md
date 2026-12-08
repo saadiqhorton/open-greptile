@@ -52,6 +52,16 @@ The worker reads trusted rules from the base revision. Place project instruction
 
 In automatic mode, a repository collaborator can reply to a bot-authored inline comment and mention the bot to ask a follow-up. The worker uses the question, existing finding, and nearby diff context. GitHub reactions on previous findings inform subsequent review prompts for that repository.
 
+### Semantic index (optional)
+
+Set `EMBEDDING_PROVIDER` to build a semantic index of each reviewed repository on the worker. Leave it unset (or set it to `none`) to keep keyword search (SQLite FTS5) as the only retrieval; nothing else changes.
+
+- `EMBEDDING_PROVIDER=ollama` calls `<base URL>/api/embed`. The model defaults to `nomic-embed-text` (run `ollama pull nomic-embed-text`). The base URL is `EMBEDDING_BASE_URL`, else `OLLAMA_URL`, else `http://127.0.0.1:11434`. If `EMBEDDING_API_KEY` is set it is sent as `Authorization: Bearer`, which is what Ollama Cloud (`EMBEDDING_BASE_URL=https://ollama.com`) expects. Embeddings through Ollama Cloud are untested: check that your account serves the embedding model you choose.
+- `EMBEDDING_PROVIDER=openai` calls `<base URL>/embeddings`. The model defaults to `text-embedding-3-small`. The key is `EMBEDDING_API_KEY`, else `OPENAI_API_KEY`; the base URL is `EMBEDDING_BASE_URL`, else `OPENAI_BASE_URL`, else the OpenAI API.
+- `EMBEDDING_MODEL` overrides the model. Changing the provider or model re-embeds the repository on the next review.
+
+The index lives in `DATA_DIR/index/<owner>.<repo>.semantic.sqlite`: source chunks, Float32 vectors and each file's Git blob hash, so later reviews embed only new or changed files and drop deleted ones. Each review spends at most three minutes embedding and continues on the next one. Source chunks go only to the embedding endpoint you configure; nothing from the index is sent to Convex. If the provider fails, the worker logs a warning and the review continues with keyword search. The index is built today but not yet used in review context or PR chat.
+
 ## Connect an editor with MCP
 
 An optional MCP interface is separate from review inference. It gives connected coding agents read access to review status and GitHub links.

@@ -34,6 +34,21 @@ export function searchTerms(patch: Patch): string[] {
   ).slice(0, 12).map(([word]) => word);
 }
 
+/** Source files eligible for indexing, within the per-file, byte and file-count limits. */
+export function indexableFiles(tree: Map<string, BlobEntry>, allowed = sourceAllowed): BlobEntry[] {
+  const selected: BlobEntry[] = [];
+  let indexedBytes = 0;
+  for (const file of tree.values()) {
+    if (selected.length >= MAX_INDEX_FILES) break;
+    if (file.size <= 0 || file.size > MAX_INDEX_FILE || !SOURCE_EXTENSION.test(file.path) ||
+        SKIP_INDEX.test(file.path) || !sourceAllowed(file.path) || !allowed(file.path)) continue;
+    if (indexedBytes + file.size > MAX_INDEX_BYTES) continue;
+    selected.push(file);
+    indexedBytes += file.size;
+  }
+  return selected;
+}
+
 export interface ContextSnippet {
   path: string;
   start: number;
@@ -58,21 +73,9 @@ export class SourceIndex {
   async update(repository: Repository, tree: Map<string, BlobEntry>, allowed = sourceAllowed): Promise<void> {
     const previous = new Map(this.db.prepare("SELECT path, oid FROM indexed_files").all()
       .map(({ path, oid }) => [String(path), String(oid)]));
-    const selected = new Set<string>();
-    const modified: BlobEntry[] = [];
-    let indexedBytes = 0;
-    let indexedFiles = 0;
-    const files = [...tree.values()].filter((file) =>
-      file.size > 0 && file.size <= MAX_INDEX_FILE &&
-      SOURCE_EXTENSION.test(file.path) && !SKIP_INDEX.test(file.path) && sourceAllowed(file.path) && allowed(file.path));
-    for (const file of files) {
-      if (indexedFiles >= MAX_INDEX_FILES) break;
-      if (indexedBytes + file.size > MAX_INDEX_BYTES) continue;
-      selected.add(file.path);
-      indexedFiles++;
-      indexedBytes += file.size;
-      if (previous.get(file.path) !== file.oid) modified.push(file);
-    }
+    const files = indexableFiles(tree, allowed);
+    const selected = new Set(files.map((file) => file.path));
+    const modified = files.filter((file) => previous.get(file.path) !== file.oid);
     if (!modified.length && selected.size === previous.size) return;
     const updates: Array<{ file: BlobEntry; chunks: ContextSnippet[] }> = [];
     for (let offset = 0; offset < modified.length; offset += PARALLEL_BLOB_READS) {
