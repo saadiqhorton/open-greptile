@@ -4,7 +4,8 @@ test("reviews, editor prompts, publishing, and reruns from the demo", async ({ p
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Pull requests" })).toBeVisible();
-  await expect(page.locator(".inbox-row")).toHaveCount(6);
+  // The demo has 26 jobs; the first inbox page holds 20.
+  await expect(page.locator(".inbox-row")).toHaveCount(20);
   await page.getByRole("button", { name: /northstar\/billing #142/ }).click();
   await expect(page.getByRole("heading", { name: "Readiness" })).toBeVisible();
   await expect(page.locator(".pr-title")).toHaveText("Make payment reconciliation idempotent");
@@ -62,7 +63,8 @@ test("repository settings and worker-local notes persist", async ({ page }) => {
   await expect(repository.getByText("Settings saved.")).toBeVisible();
 
   await page.reload();
-  await page.getByRole("button", { name: "Settings" }).click();
+  // The URL (?page=settings) restores the settings page on reload.
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Settings");
   await expect(repository.getByLabel("Model provider")).toHaveValue("openai");
   await expect(repository.getByLabel("Publication mode")).toHaveValue("automatic");
 
@@ -71,7 +73,8 @@ test("repository settings and worker-local notes persist", async ({ page }) => {
   await repository.getByRole("button", { name: "Save settings" }).click();
   await expect(repository.getByText("Settings saved.")).toBeVisible();
   await page.reload();
-  await page.getByRole("button", { name: "Settings" }).click();
+  // The URL (?page=settings) restores the settings page on reload.
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Settings");
   await expect(repository.getByLabel("Model provider")).toHaveValue("");
   await expect(repository.getByLabel("Publication mode")).toHaveValue("");
 

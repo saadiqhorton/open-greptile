@@ -298,6 +298,7 @@ main > .message { margin-bottom: 12px; }
 .inbox-findings { color: #77847a; font-size: 10px; white-space: nowrap; }
 .inbox-open-github { width: 25px; height: 25px; align-self: center; display: grid; place-items: center; border-radius: 6px; color: #78857b; font-size: 13px; text-decoration: none; }
 .inbox-open-github:hover { color: #2d4934; background: #e9f0e2; }
+.inbox-load-more { display: grid; padding: 11px 13px 13px; }
 .inbox-empty { display: grid; justify-items: center; gap: 6px; padding: 34px 20px; text-align: center; }
 .inbox-empty strong { color: #354238; font-size: 12px; }
 .inbox-empty p { max-width: 230px; color: #7b887e; font-size: 11px; line-height: 1.5; }

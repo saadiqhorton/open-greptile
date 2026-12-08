@@ -26,6 +26,8 @@ export interface Worker {
 
 export interface History {
   jobs: Job[];
+  /** True when the worker holds more jobs than the requested `limit`. */
+  hasMore?: boolean;
   worker: Worker;
 }
 

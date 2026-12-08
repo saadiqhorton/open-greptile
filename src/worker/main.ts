@@ -58,6 +58,16 @@ async function history() {
   return demo ? demoJobs : configured ? await listJobs() : [];
 }
 
+const historyPageSize = 20;
+// Convex `jobs.history` returns at most the 100 newest jobs.
+const historyMaxLimit = 100;
+
+function historyLimit(value: string | null) {
+  const parsed = Number(value);
+  if (value === null || !Number.isInteger(parsed) || parsed < 1) return historyPageSize;
+  return Math.min(parsed, historyMaxLimit);
+}
+
 async function dashboardRepos() {
   if (demo) return demoJobs;
   if (!configured) return [];
@@ -75,11 +85,14 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   const method = req.method;
   if (method !== 'GET' && req.headers.origin !== url.origin) return respond(res, 403, { error: 'invalid_origin' });
   if (method === 'GET' && path === '/api/history') {
+    const limit = historyLimit(url.searchParams.get('limit'));
     const jobs = await history();
-    const recentJobs = demo ? jobs : await Promise.all(jobs.slice(0, 20).map(async (job) => {
-      try { return { ...job, ...await pullRequestSummary(job) }; } catch { return job; }
+    const page = jobs.slice(0, limit);
+    // Older pages change rarely, so their PR summaries are cached longer to bound GitHub API use while polling.
+    const enriched = demo ? page : await Promise.all(page.map(async (job, index) => {
+      try { return { ...job, ...await pullRequestSummary(job, index < historyPageSize ? 60_000 : 600_000) }; } catch { return job; }
     }));
-    return respond(res, 200, { jobs: [...recentJobs, ...jobs.slice(20)], worker: { mode: defaultMode, provider: defaultProvider, active: demo || configured, configured, demo } });
+    return respond(res, 200, { jobs: enriched, hasMore: jobs.length > limit, worker: { mode: defaultMode, provider: defaultProvider, active: demo || configured, configured, demo } });
   }
   if (method === 'GET' && path === '/api/settings') {
     const repos = new Map((await dashboardRepos()).map(({ owner, repo }) => [repoKey(owner, repo), settingsFor(owner, repo)]));

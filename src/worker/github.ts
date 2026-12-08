@@ -135,14 +135,14 @@ export async function pullMergeStatus(job: Job) {
 
 const pullSummaryCache = new Map<string, { expiresAt: number; value: Pick<Job, 'title' | 'author' | 'changedFiles' | 'baseBranch'> }>();
 
-export async function pullRequestSummary(job: Job) {
+export async function pullRequestSummary(job: Job, ttlMs = 60_000) {
   const key = `${job.owner}/${job.repo}#${job.number}:${job.head}`.toLowerCase();
   const cached = pullSummaryCache.get(key);
   if (cached && cached.expiresAt > Date.now()) return cached.value;
   const { octokit } = await connection(job);
   const { data: pull } = await octokit.rest.pulls.get(params(job));
   const value = { title: pull.title, author: pull.user?.login, changedFiles: pull.changed_files, baseBranch: pull.base.ref };
-  pullSummaryCache.set(key, { expiresAt: Date.now() + 60_000, value });
+  pullSummaryCache.set(key, { expiresAt: Date.now() + ttlMs, value });
   return value;
 }
 
