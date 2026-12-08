@@ -3,20 +3,20 @@ import type { KeyboardEvent } from "react";
 import { errorMessage, githubUrl, request, update } from "../api";
 import type { Finding, Job, Review } from "../api";
 import { dateFormat } from "../format";
+import type { ReviewTab } from "../location";
 import { CodeTour } from "./CodeTour";
 import { MergeStatusPanel } from "./MergeStatusPanel";
 import type { MergeStatus } from "./MergeStatusPanel";
 import { PRChat } from "./PRChat";
 import { ReviewExtras } from "./ReviewExtras";
 
-export function ReviewDetail({ job, refresh }: { job: Job; refresh: () => Promise<void> }) {
+export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setActiveTab }: { job: Job; refresh: () => Promise<void>; tab: ReviewTab; onTabChange: (tab: ReviewTab) => void }) {
   const [review, setReview] = useState<Review>();
   const [mergeStatus, setMergeStatus] = useState<MergeStatus>();
   const [loading, setLoading] = useState(job.status === "completed");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [pending, setPending] = useState(false);
-  const [activeTab, setActiveTab] = useState<"review" | "tour" | "chat">("review");
   const [focusedFinding, setFocusedFinding] = useState<number>();
   const [chatPrompt, setChatPrompt] = useState("");
   const [reviewLoadAttempt, setReviewLoadAttempt] = useState(0);

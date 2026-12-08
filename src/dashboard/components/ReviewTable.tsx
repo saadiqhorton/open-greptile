@@ -1,13 +1,30 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { githubUrl } from "../api";
 import type { Job } from "../api";
 import { dateFormat, jobStatus, statusTone } from "../format";
+import type { ReviewTab } from "../location";
 import { ReviewDetail } from "./ReviewDetail";
 
-export function ReviewTable({ jobs, refresh }: { jobs: Job[]; refresh: () => Promise<void> }) {
+interface ReviewTableProps {
+  jobs: Job[];
+  refresh: () => Promise<void>;
+  /** The review named in the URL. */
+  selectedId?: string;
+  tab: ReviewTab;
+  onSelect: (id: string, mode?: "push" | "replace") => void;
+  onTabChange: (tab: ReviewTab) => void;
+  /** True while older pages are loaded to find a deep-linked review. */
+  resolving: boolean;
+  hasMore: boolean;
+  loadingMore: boolean;
+  onLoadMore: () => void;
+}
+
+export function ReviewTable({ jobs, refresh, selectedId, tab, onSelect, onTabChange, resolving, hasMore, loadingMore, onLoadMore }: ReviewTableProps) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "attention" | "active" | "clean">("all");
-  const [selectedId, setSelectedId] = useState<string>();
+  const listRef = useRef<HTMLDivElement>(null);
+  const focusRowAt = useRef<number>(undefined);
   const attention = jobs.filter((job) => job.status === "failed" || (job.status === "completed" && (job.findingCount ?? 0) > 0)).length;
   const active = jobs.filter((job) => ["queued", "running", "leased", "retry"].includes(job.status)).length;
   const clean = jobs.filter((job) => job.status === "completed" && (job.findingCount ?? 0) === 0).length;
@@ -21,10 +38,19 @@ export function ReviewTable({ jobs, refresh }: { jobs: Job[]; refresh: () => Pro
   });
 
   useEffect(() => {
+    if (resolving) return;
     if (matching.length && !matching.some((job) => job.id === selectedId)) {
-      setSelectedId(matching.find((job) => job.status === "completed")?.id ?? matching[0].id);
+      onSelect(matching.find((job) => job.status === "completed")?.id ?? matching[0].id, "replace");
     }
-  }, [matching, selectedId]);
+  }, [matching, selectedId, resolving, onSelect]);
+
+  // After "Load more", move focus to the first newly loaded row so keyboard users keep their place.
+  useEffect(() => {
+    const index = focusRowAt.current;
+    if (index === undefined || loadingMore) return;
+    focusRowAt.current = undefined;
+    listRef.current?.querySelectorAll<HTMLButtonElement>(".inbox-row-main")[index]?.focus();
+  }, [matching.length, loadingMore]);
 
   const selected = matching.find((job) => job.id === selectedId);
   const filters = [
@@ -48,11 +74,11 @@ export function ReviewTable({ jobs, refresh }: { jobs: Job[]; refresh: () => Pro
         <div className="inbox-filters" aria-label="Filter pull requests">
           {filters.map((item) => <button key={item.id} type="button" aria-pressed={filter === item.id} onClick={() => setFilter(item.id)}>{item.label}<span>{item.count}</span></button>)}
         </div>
-        <div className="inbox-list" role="list" aria-label="Pull request reviews">
+        <div className="inbox-list" role="list" aria-label="Pull request reviews" ref={listRef}>
           {matching.map((job) => {
             const isSelected = selectedId === job.id;
             return <article className="inbox-row" data-selected={isSelected} key={job.id} role="listitem">
-              <button className="inbox-row-main" type="button" aria-pressed={isSelected} onClick={() => setSelectedId(job.id)}>
+              <button className="inbox-row-main" type="button" aria-pressed={isSelected} onClick={() => { if (!isSelected) onSelect(job.id); }}>
                 <span className="inbox-row-top"><strong>{job.owner}/{job.repo}</strong><span className="inbox-pr-number">#{job.number}</span></span>
                 {job.title && <span className="inbox-row-title">{job.title}</span>}
                 <span className="inbox-row-meta"><code>{job.head.slice(0, 7)}</code><time dateTime={new Date(job.createdAt).toISOString()}>{dateFormat.format(job.createdAt)}</time></span>
@@ -64,9 +90,10 @@ export function ReviewTable({ jobs, refresh }: { jobs: Job[]; refresh: () => Pro
           })}
           {!matching.length && <div className="inbox-empty"><strong>{jobs.length ? "No matching pull requests" : "No reviews yet"}</strong><p>{jobs.length ? "Clear the search or choose another filter." : "Reviews will appear here after the worker receives a pull request."}</p></div>}
         </div>
+        {hasMore && <div className="inbox-load-more"><button className="button secondary" type="button" disabled={loadingMore} onClick={() => { focusRowAt.current = matching.length; onLoadMore(); }}>{loadingMore ? "Loading reviews…" : "Load more reviews"}</button></div>}
       </aside>
       <div className="review-pane" role="region" aria-label="Selected pull request">
-        {selected ? <ReviewDetail key={selected.id} job={selected} refresh={refresh} /> : <div className="review-select-state"><span className="select-state-mark" aria-hidden="true">PR</span><h3>Select a pull request</h3><p>Choose a review from the queue to see merge status, findings, the code tour, and chat.</p></div>}
+        {selected ? <ReviewDetail key={selected.id} job={selected} refresh={refresh} tab={tab} onTabChange={onTabChange} /> : <div className="review-select-state"><span className="select-state-mark" aria-hidden="true">PR</span><h3>Select a pull request</h3><p>Choose a review from the queue to see merge status, findings, the code tour, and chat.</p></div>}
       </div>
     </section>
   );

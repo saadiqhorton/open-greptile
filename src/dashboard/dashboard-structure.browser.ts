@@ -255,7 +255,8 @@ test("inbox filters and search match the history counts", async ({ page }) => {
     "In progress": jobs.filter((job) => ["queued", "running", "leased", "retry"].includes(job.status)).length,
     Clean: jobs.filter((job) => job.status === "completed" && (job.findingCount ?? 0) === 0).length,
   };
-  expect(expected.All).toBe(6);
+  // The first page of the 26 demo jobs.
+  expect(expected.All).toBe(20);
 
   const filters = page.locator(".inbox-filters");
   const rows = page.locator(".inbox-row");
