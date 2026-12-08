@@ -61,15 +61,15 @@ This is what already works. It was observed in the code on 2026-11-29; do not tu
 
 No TODO or FIXME comments were found in `src/` or `convex/`. The items below are observed debt, not confirmed bugs.
 
-- There is no CI, and no lint or format tooling.
+- There is no lint or format tooling. CI exists (T01) but has not run on GitHub yet.
 - `vite.config.ts` doesn't register `@vitejs/plugin-react`, even though it is a dev dependency.
-- In the dashboard:
-  - the tour is plain text, not rendered Markdown
-  - diagrams and draft tests are raw `<pre>`
-  - many rules in `styles.css` still hardcode greys/greens instead of tokens, and several legacy selectors are unused (listed in `06-ui-design.md`)
-- Only the 20 newest jobs get PR summary enrichment (`src/worker/main.ts:78`), and there is no pagination.
+- Many rules in `styles.css` still hardcode greys/greens instead of tokens, and several legacy selectors are unused (listed in `06-ui-design.md`).
+- The inbox pages up to 100 jobs (T08) because Convex `jobs.history` returns only the 100 newest; going further needs Convex cursor pagination. In demo mode, filter counts cover only the loaded pages.
 - Convex `claim` scans at most 24 jobs per call, so a backlog drains slowly. `history` and `listRecent` sort by `_creationTime`, not `updatedAt`.
 - The `repository_disabled` error code exists, but Convex has no repo-settings table; repo settings live on the worker.
+- `npm test` run from the main checkout also picks up test files inside `.claude/worktrees/`. Run `npx vitest run --exclude '.claude/**'`, or remove finished worktrees.
+- The main JS bundle is 387 kB after T07 (it was 251 kB). Mermaid adds lazy chunks of about 5.7 MB in all, and Vite warns about chunk size for those chunks only.
+- GitHub review-thread replies (`answerThread` in `github.ts`) still answer from the diff hunk only; they don't use the T05 retriever.
 
 ## Baseline review
 
@@ -91,17 +91,17 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 | ID | Title | Status | Blockers | Specs to read | Layer |
 | --- | --- | --- | --- | --- | --- |
 | T01 | CI workflow for check, test, build, browser | done (reviewed 2026-11-29; first GitHub run pending) | baseline review | 07, 08 | backend |
-| T02 | Automated deployment checks from the README | todo | T01 | 00, 07, 08 | backend |
-| T03 | Docker compose smoke test | todo | T01 | 07, 08 | backend |
-| T04 | Semantic index of repo snapshots on the worker | todo | T01 | 00, 07, 08 | backend |
-| T05 | Hybrid retrieval in review context and PR chat | todo | T04 | 00, 07, 08 | backend |
+| T02 | Automated deployment checks from the README | done (2026-12-07; not reviewed) | T01 | 00, 07, 08 | backend |
+| T03 | Docker compose smoke test | done (2026-12-07; not reviewed; never run, no Docker locally) | T01 | 07, 08 | backend |
+| T04 | Semantic index of repo snapshots on the worker | done (2026-12-07; not reviewed) | T01 | 00, 07, 08 | backend |
+| T05 | Hybrid retrieval in review context and PR chat | done (2026-12-07; not reviewed) | T04 | 00, 07, 08 | backend |
 | T06 | Dashboard design spec and component split | done (reviewed 2026-11-29) | baseline review | 06 (create), 07, 08 | frontend |
-| T07 | Markdown and diagram rendering in tour, chat and extras | todo | T06 | 06, 08 | frontend |
-| T08 | Deep links and inbox pagination | todo | T06 | 06, 07, 08 | frontend |
+| T07 | Markdown and diagram rendering in tour, chat and extras | done (2026-12-07; not reviewed) | T06 | 06, 08 | frontend |
+| T08 | Deep links and inbox pagination | done (2026-12-07; not reviewed) | T06 | 06, 07, 08 | frontend |
 
 ### T01 — CI workflow for check, test, build, browser
 
-- Status: done. Implemented and reviewed 2026-11-29. It has not run on GitHub yet because there is no `origin` remote.
+- Status: done. Implemented and reviewed 2026-11-29. It has not run on GitHub yet: `origin` (`github.com/saadiqhorton/open-greptile`) was added 2026-12-07, but the push failed because this Mac has no stored GitHub credentials.
 - Blockers: baseline review recorded
 - Specs: `07-architecture.md`, `08-milestones.md`
 - Layer: backend (tooling)
@@ -112,50 +112,71 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ### T02 — Automated deployment checks from the README
 
-- Status: todo
+- Status: done 2026-12-07 (commit `4a0ad5d`). Not reviewed.
 - Blockers: T01
 - Specs: `00-overview.md`, `07-architecture.md`, `08-milestones.md`
 - Layer: backend
 - Acceptance criteria:
-  - [ ] A test shows that a PR changing a contract used by an unchanged caller pulls that caller into context and produces a finding (with a fake provider).
-  - [ ] A test shows that a clean PR publishes no findings.
-  - [ ] A test shows that a duplicate webhook delivery does not enqueue or publish twice.
-  - [ ] A test shows that a lease expiring during a simulated worker restart gets reclaimed and the job completes once.
-  - [ ] All four run in `npm test`. Any check that can't be automated is documented as a manual script in the README.
+  - [x] A test shows that a PR changing a contract used by an unchanged caller pulls that caller into context and produces a finding (with a fake provider).
+  - [x] A test shows that a clean PR publishes no findings.
+  - [x] A test shows that a duplicate webhook delivery does not enqueue or publish twice.
+  - [x] A test shows that a lease expiring during a simulated worker restart gets reclaimed and the job completes once.
+  - [x] All four run in `npm test`. Any check that can't be automated is documented as a manual script in the README.
+- Notes:
+  - `src/worker/deployment.test.ts` drives a signed webhook through the real intake, the Convex routes and queue (in-process via `convex-test`), `processJob` and the review engine. Only GitHub is faked, and the model is a fake Ollama server.
+  - The agent checked that the tests can fail: removing the `enqueue` duplicate guard broke test 3, and removing the `activeLease` check broke test 4.
+  - It lives in `src/worker/` (Node), not `convex/` (edge-runtime), because it needs git and `node:sqlite`.
+  - A 4-step manual post-deploy script is in README → Verify → Deployment checks.
 
 ### T03 — Docker compose smoke test
 
-- Status: todo
+- Status: done 2026-12-07 (commit `7d1ff20`). Not reviewed. **Never executed**, because Docker isn't installed on this machine.
 - Blockers: T01
 - Specs: `07-architecture.md`, `08-milestones.md`
 - Layer: backend (deploy)
-- Acceptance criteria:
-  - [ ] A script or CI job builds the image and starts the worker in demo mode in the container.
-  - [ ] The script confirms the dashboard answers on 4311.
-  - [ ] The container runs as `node` and the GitHub key is read from the secret path.
+- Acceptance criteria (written, not run):
+  - [x] A script or CI job builds the image and starts the worker in demo mode in the container. (`scripts/docker-smoke.sh`, `npm run test:docker`, CI job `docker-smoke`)
+  - [x] The script confirms the dashboard answers on 4311.
+  - [x] The container runs as `node` and the GitHub key is read from the secret path. (It hashes a dummy key read through the worker's own config.)
+- Risks:
+  - The compose override uses `!reset`, which needs Compose 2.24 or newer.
+  - The secret mount may not be readable by `node` on the GitHub runner.
 
 ### T04 — Semantic index of repo snapshots on the worker
 
-- Status: todo
-- Blockers: T01. Confirm the embedding provider and vector store with the user first (recommendations are in `08-milestones.md`).
+- Status: done 2026-12-07 (commit `4f16aae`). Not reviewed.
+- Blockers: T01. The user confirmed Ollama plus OpenAI for embeddings, and cosine over Float32 BLOBs in `node:sqlite` for storage.
 - Specs: `00-overview.md`, `07-architecture.md`, `08-milestones.md`
 - Layer: backend
 - Acceptance criteria:
-  - [ ] Source chunks for a snapshot are embedded and stored in the worker data dir, and updated incrementally by file hash.
-  - [ ] An `EMBEDDING_PROVIDER` setting (or similar) is documented in `.env.example` and the README.
-  - [ ] With no provider configured, nothing breaks and FTS5 stays the only retrieval.
-  - [ ] A test confirms that no embeddings or chunk text reach Convex.
+  - [x] Source chunks for a snapshot are embedded and stored in the worker data dir, and updated incrementally by file hash.
+  - [x] An `EMBEDDING_PROVIDER` setting (or similar) is documented in `.env.example` and the README.
+  - [x] With no provider configured, nothing breaks and FTS5 stays the only retrieval.
+  - [x] A test confirms that no embeddings or chunk text reach Convex.
+- Notes:
+  - Code: `src/review/semantic.ts` and `src/worker/semantic.ts`. The index is stored at `DATA_DIR/index/<owner>.<repo>.semantic.sqlite`.
+  - Env vars: `EMBEDDING_PROVIDER` (`ollama`/`openai`/`none`), `EMBEDDING_MODEL`, `EMBEDDING_BASE_URL`, `EMBEDDING_API_KEY`.
+  - The Ollama provider sends an optional bearer key, which should work for Ollama Cloud, but that path is untested.
+  - Each job has a 3-minute embedding budget. A model or chunker change re-embeds everything.
+  - Not tested against a real provider.
 
 ### T05 — Hybrid retrieval in review context and PR chat
 
-- Status: todo
+- Status: done 2026-12-07 (commit `98e164b`). Not reviewed. The first agent was killed mid-way; a second agent reviewed and finished its uncommitted work.
 - Blockers: T04
 - Specs: `00-overview.md`, `07-architecture.md`, `08-milestones.md`
 - Layer: backend
 - Acceptance criteria:
-  - [ ] `context.ts` merges semantic hits with FTS5 hits, deduplicated, within the existing snippet budget.
-  - [ ] PR chat and the code tour use the same retriever.
-  - [ ] A test shows a semantically related file with no shared keywords is retrieved.
+  - [x] `context.ts` merges semantic hits with FTS5 hits, deduplicated, within the existing snippet budget.
+  - [x] PR chat and the code tour use the same retriever.
+  - [x] A test shows a semantically related file with no shared keywords is retrieved.
+- How it works:
+  - `retrieveContext(...)` in `context.ts` fuses the two hit lists with reciprocal rank fusion (k=60), keyword hits first.
+  - Semantic hits are dropped if they are in changed files, have secret-looking paths, fail the policy, or overlap a better-ranked hit.
+  - With no embedder, the result is identical to keyword-only retrieval.
+  - Chat and tour go through `answerForReview` in `src/worker/chat.ts`.
+- Behaviour change: chat and tour now always get keyword source context, even with no embedder (before, they saw only the diff and the review).
+- Not tested: the non-demo chat/tour HTTP endpoints, and a real provider.
 
 ### T06 — Dashboard design spec and component split
 
@@ -170,43 +191,64 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ### T07 — Markdown and diagram rendering in tour, chat and extras
 
-- Status: todo
+- Status: done 2026-12-07 (commit `d00872e`). Not reviewed.
 - Blockers: T06
 - Specs: `06-ui-design.md`, `08-milestones.md`
 - Layer: frontend
 - Acceptance criteria:
-  - [ ] The tour, chat answers and summaries render sanitized Markdown.
-  - [ ] Diagram source renders as a diagram (for example Mermaid), with a fallback to source on error.
-  - [ ] Draft tests render as highlighted code.
-  - [ ] Playwright covers rendered output in demo mode.
+  - [x] The tour, chat answers and summaries render sanitized Markdown.
+  - [x] Diagram source renders as a diagram (for example Mermaid), with a fallback to source on error.
+  - [x] Draft tests render as highlighted code.
+  - [x] Playwright covers rendered output in demo mode.
+- Notes:
+  - New dependencies: `marked`, `dompurify` (a private instance), `highlight.js` (core plus 7 languages), and `mermaid` (loaded with `import()` when needed).
+  - Images, SVG, styles and forms are stripped. The Mermaid SVG is shown as an `<img>` data URI, so the inline-style and single-stylesheet tests still hold.
+  - `dashboard-rendering.browser.ts` has 7 tests, including an XSS payload.
+  - Not tested: diagram types other than flowchart, and real model output.
 
 ### T08 — Deep links and inbox pagination
 
-- Status: todo
+- Status: done 2026-12-07 (commit `52193d0`). Not reviewed.
 - Blockers: T06
 - Specs: `06-ui-design.md`, `07-architecture.md`, `08-milestones.md`
-- Layer: frontend. The worker `/api/history` paging param is in scope only if the UI needs it; otherwise split it into its own backend ticket.
+- Layer: frontend, plus a small worker `limit` param on `/api/history`. There is no Convex change.
 - Acceptance criteria:
-  - [ ] The URL reflects the selected page, review and tab, and reloading restores them.
-  - [ ] The inbox loads more than 20 jobs on demand.
-  - [ ] Playwright covers the deep link and pagination.
+  - [x] The URL reflects the selected page, review and tab, and reloading restores them.
+  - [x] The inbox loads more than 20 jobs on demand. The limit is 100, because of Convex `jobs.history` (see Known bugs and debt).
+  - [x] Playwright covers the deep link and pagination.
+- Notes:
+  - URL format: `?review=<id>&tab=tour|chat` and `?page=settings`. The History API is used with no router.
+  - PR-summary enrichment now covers every returned job. Jobs past 20 cache their summary for 10 minutes.
+  - The demo now has 26 jobs, so two existing browser tests now expect 20 rows.
 
 ## Handoff
 
-- Last agent: implement (Claude), T06
-- Date: 2026-11-29
-- What landed:
-  - `.agentic/spec/06-ui-design.md`, written with `/design-principles` from the shipped UI (no reference images exist). It covers the **Observed** mood, tokens, type, layout, components and code structure, plus **Intended** notes for T06–T08 and the undecided items (dark mode, icon set, dead-CSS cleanup).
-  - `src/dashboard/main.tsx` now only mounts `<App />`. `App.tsx` has the shell. `format.ts` has `dateFormat`, `jobStatus` and `statusTone`. One file per component in `src/dashboard/components/`: `WorkerStatus`, `GithubEvidenceLink`, `ReviewExtras`, `MergeStatusPanel` (exports the `MergeStatus` type), `CodeTour`, `PRChat`, `ReviewDetail`, `ReviewTable`, `RepositoryForm`, `KnowledgeForm`, `RepositorySection`, `WorkerSettings`.
-  - Removed the unused `review` prop from `PRChat` and the `details` cast in `ReviewTable` (`Job` already has `title`, `author`, `changedFiles`).
-  - There are no `style` attributes left. The inbox title and byline use the new `.inbox-row-title` / `.inbox-row-byline` classes with the new `--text-secondary` (`#46564a`) and `--text-faint` (`#879188`) tokens. The merge-gate overrides moved into three child-selector rules in `styles.css`; their specificity also beats the mobile media query, as the inline styles did.
-- Verification:
-  - `check` exit 0, `npm test` 23/23, `build` ok (251 kB), `test:browser` 5/5 (with `DASHBOARD_CHROMIUM_PATH` set to local Chrome).
-  - A behaviour-equivalence check against a baseline captured before any change: a throwaway Playwright script drove the demo (every inbox row × review/tour/chat tabs, generated tour, finding chat, settings with the knowledge editor, 375/900/1440 px). It dumped `#root` HTML and computed styles of every element. After the pure split, the HTML and styles were byte-identical. After the cleanups, the only differences were the removed `style` attributes and the two new class names; computed styles were identical. The script was not committed.
-- No sub-agents or worktrees were used. This is one refactor in one directory, verified in the main tree; parallel agents would have edited the same files.
-- What remains: T07 and T08 are unblocked; both must read `06-ui-design.md`. T02 and T03 are unblocked too (T01 is done).
-- Review status: T01 and T06 reviewed 2026-11-29 (see **T01 review** and **T06 review**).
-- Note: the T06 commit (`61203f4`) accidentally deleted the **T01 review** section written in `1e2f234`. It was restored verbatim from `1e2f234`.
+- Last agent: implement (Claude coordinator), T02, T03, T04, T05, T07, T08
+- Date: 2026-12-07
+- How it ran:
+  - Each ticket was implemented by its own sub-agent in its own git worktree under `.claude/worktrees/`.
+  - T02, T03, T04, T07 and T08 ran in parallel. T05 ran after T04 merged.
+  - The coordinator merged each branch into `docs/adopt-agentic-engineering` with `--no-ff`. The only conflict was in README (T02 vs T03), resolved by keeping both texts.
+  - A usage-limit stop and a session restart interrupted the agents. They were resumed from their saved worktrees; see T05's status for how it was finished.
+- Verification on the merged branch (`npm run check`, then `npx vitest run --exclude '.claude/**'`, then `npm run build`, then `rm -rf .data/browser-demo && DASHBOARD_CHROMIUM_PATH=<system Chrome> npm run test:browser`):
+  - check exit 0
+  - 10 files, 49/49 unit tests
+  - build ok
+  - 26/26 browser tests
+- Not verified:
+  - the Docker smoke test (no Docker)
+  - any GitHub Actions run (nothing has been pushed)
+  - real embedding providers
+  - live (non-demo) GitHub mode
+- GitHub:
+  - `origin` is `https://github.com/saadiqhorton/open-greptile.git`.
+  - Before adding it, both branches and their history were scanned for secrets. The scan was clean: only `.env.example` placeholders and the smoke script's runtime dummy key.
+  - The push failed because there are no git credentials on this Mac. The user needs to push, or set up `gh auth login` and `gh auth setup-git`.
+- What remains:
+  - Run `/review-code` for T02, T03, T04, T05, T07 and T08. None has had an independent review.
+  - Push, then check the first CI run, including the `docker-smoke` job.
+  - Remove finished worktrees: `git worktree remove` for each one under `.claude/worktrees/`.
+- Review status: T01 and T06 reviewed 2026-11-29. T02–T05, T07 and T08 are awaiting review.
 
 ## T01 review
 
