@@ -147,7 +147,8 @@ export function semanticChunks(path: string, content: string): ContextSnippet[] 
   const lines = content.split("\n");
   const chunks: ContextSnippet[] = [];
   for (let line = 0; line < lines.length; line += CHUNK_LINES - CHUNK_OVERLAP) {
-    const text = lines.slice(line, line + CHUNK_LINES).join("\n").slice(0, MAX_CHUNK_CHARS);
+    // Drop a high surrogate cut off by the cap: a lone surrogate is invalid JSON text for embedding servers.
+    const text = lines.slice(line, line + CHUNK_LINES).join("\n").slice(0, MAX_CHUNK_CHARS).replace(/[\ud800-\udbff]$/, "");
     if (text.trim()) chunks.push({ path, start: line + 1, content: text });
     if (line + CHUNK_LINES >= lines.length) break;
   }
@@ -158,7 +159,7 @@ function normalize(vector: Float32Array): Float32Array {
   let norm = 0;
   for (const value of vector) norm += value * value;
   norm = Math.sqrt(norm);
-  if (!norm) throw new ReviewEngineError("provider_response");
+  if (!norm || !Number.isFinite(norm)) throw new ReviewEngineError("provider_response");
   const result = new Float32Array(vector.length);
   for (let index = 0; index < vector.length; index++) result[index] = vector[index] / norm;
   return result;
@@ -278,8 +279,15 @@ export class SemanticIndex {
         if (embedded.length !== texts.length) throw new ReviewEngineError("provider_response");
         vectors.push(...embedded.map(normalize));
       }
-      const dimensions = Number(this.meta("dimensions") ?? vectors[0]?.length ?? 0);
+      const stored = this.meta("dimensions");
+      const dimensions = vectors[0]?.length ?? Number(stored ?? 0);
       if (vectors.some((vector) => vector.length !== dimensions)) throw new ReviewEngineError("provider_response");
+      if (stored !== undefined && vectors.length && Number(stored) !== dimensions) {
+        // The model kept its name but changed size (for example a re-pulled Ollama model). Vectors of two sizes
+        // cannot be compared, so start over instead of failing on every changed file from now on.
+        this.transaction(() => this.db.exec("DELETE FROM semantic_chunks; DELETE FROM semantic_files; DELETE FROM semantic_meta WHERE key = 'dimensions';"));
+        return this.update(repository, tree, { ...options, budgetMs: options.budgetMs === undefined ? undefined : Math.max(0, deadline - Date.now()) });
+      }
 
       this.transaction(() => {
         if (vectors.length) this.db.prepare("INSERT OR IGNORE INTO semantic_meta(key, value) VALUES ('dimensions', ?)").run(String(dimensions));
