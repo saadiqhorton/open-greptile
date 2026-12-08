@@ -69,4 +69,18 @@ The browser suite uses Chromium. Install it with `npx playwright install chromiu
 
 CI (`.github/workflows/ci.yml`) runs the same four commands on Node 24 for every push and pull request. It needs no secrets: the browser tests run against demo mode.
 
-For deployment verification, open a PR that changes a contract consumed by an unchanged caller, then open a clean PR. Confirm that only actionable findings appear inline, a duplicate event does not publish twice, and a worker restart can recover an expired job lease.
+### Deployment checks
+
+`npm test` runs the four deployment checks in `src/worker/deployment.test.ts`. Each check sends a signed webhook through the real worker intake, the Convex HTTP routes and job queue (in-process via `convex-test`), the worker job loop and the review engine. The repository is a local git fixture and the model is a fake Ollama server, so only GitHub is stubbed.
+
+- **Contract change with an unchanged caller.** The unchanged caller is retrieved into the model context, its finding is published once, and Convex stores only counts.
+- **Clean PR.** The job completes with zero findings and nothing is published.
+- **Duplicate webhook delivery.** Delivering the same event twice, and again after the review finishes, gives one job, one review run and one publication.
+- **Lease recovery after a restart.** The job is reclaimed after its 90 s lease expires. A late run under the old lease can't publish or finish the job, and the job completes once.
+
+These checks can't cover the real GitHub App, the network path from the webhook to the worker, or a real model. After you deploy, run them by hand once:
+
+1. Open a ready-for-review PR that changes a function's return type while a caller in an unchanged file still uses the old type. The review should flag the change inline on the changed line.
+2. Open a PR that only adds a comment. The job should complete in the dashboard with 0 findings, and no review should be posted (in automatic mode).
+3. In the GitHub App's **Advanced** settings, redeliver the `pull_request` event for the first PR. The dashboard should still show one job for that head, and the PR should have only one Open Greptile review.
+4. Push a new commit, stop the worker (`docker compose stop worker` or Ctrl-C) once the dashboard shows the job as running, wait at least 90 seconds, then start it again. The job should complete with 2 attempts and one published review.
