@@ -51,6 +51,13 @@ function getPurifier() {
   if (purifier) return purifier;
   purifier = createDOMPurify(window);
   purifier.addHook("afterSanitizeAttributes", (node) => {
+    // Model output must not borrow dashboard classes (`side-nav`, `sr-only`, `button primary`, ...) to restyle,
+    // hide or imitate parts of the page. Only the classes the renderer itself emits survive.
+    if (node.hasAttribute("class")) {
+      const kept = (node.getAttribute("class") ?? "").split(/\s+/).filter((name) => /^(?:code-block|hljs(?:-[\w-]+)?|language-[\w-]+)$/.test(name));
+      if (kept.length) node.setAttribute("class", kept.join(" "));
+      else node.removeAttribute("class");
+    }
     if (node.tagName === "A" && node.hasAttribute("href")) {
       node.setAttribute("target", "_blank");
       node.setAttribute("rel", "noopener noreferrer");
@@ -67,12 +74,18 @@ function getPurifier() {
 export function sanitizeHtml(html: string) {
   return getPurifier().sanitize(html, {
     USE_PROFILES: { html: true },
-    FORBID_TAGS: ["style", "img", "picture", "video", "audio", "source", "iframe", "object", "embed", "form", "input", "button", "textarea", "select", "svg", "math"],
+    FORBID_TAGS: ["style", "img", "picture", "video", "audio", "source", "iframe", "object", "embed", "form", "input", "button", "textarea", "select", "svg", "math", "template", "marquee", "blink", "canvas", "dialog", "slot", "noscript"],
     FORBID_ATTR: ["style", "id", "name", "srcset"],
     ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|#)/i,
   });
 }
 
 export function renderMarkdown(source: string) {
-  return sanitizeHtml(marked.parse(source, { async: false }));
+  try {
+    return sanitizeHtml(marked.parse(source, { async: false }));
+  } catch {
+    // Pathological input (for example thousands of nested quotes) can exhaust the stack in the parser.
+    // Show it as plain text instead of letting a render error unmount the whole dashboard.
+    return `<pre class="code-block">${escapeHtml(source)}</pre>`;
+  }
 }

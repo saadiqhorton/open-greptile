@@ -90,7 +90,7 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, onSelect, onTabCha
           })}
           {!matching.length && <div className="inbox-empty"><strong>{jobs.length ? "No matching pull requests" : "No reviews yet"}</strong><p>{jobs.length ? "Clear the search or choose another filter." : "Reviews will appear here after the worker receives a pull request."}</p></div>}
         </div>
-        {hasMore && <div className="inbox-load-more"><button className="button secondary" type="button" disabled={loadingMore} onClick={() => { focusRowAt.current = matching.length; onLoadMore(); }}>{loadingMore ? "Loading reviews…" : "Load more reviews"}</button></div>}
+        {hasMore && <div className="inbox-load-more"><button className="button secondary" type="button" aria-disabled={loadingMore} onClick={() => { if (loadingMore) return; focusRowAt.current = matching.length; onLoadMore(); }}>{loadingMore ? "Loading reviews…" : "Load more reviews"}</button></div>}
       </aside>
       <div className="review-pane" role="region" aria-label="Selected pull request">
         {selected ? <ReviewDetail key={selected.id} job={selected} refresh={refresh} tab={tab} onTabChange={onTabChange} /> : <div className="review-select-state"><span className="select-state-mark" aria-hidden="true">PR</span><h3>Select a pull request</h3><p>Choose a review from the queue to see merge status, findings, the code tour, and chat.</p></div>}

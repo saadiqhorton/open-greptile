@@ -42,8 +42,10 @@ export function App() {
   }, [refresh]);
 
   const jobs = history?.jobs ?? [];
-  const hasMore = Boolean(history?.hasMore) && limit < maxLimit;
-  const loadingMore = hasMore && jobs.length < limit;
+  const moreOnServer = Boolean(history?.hasMore);
+  const loadingMore = moreOnServer && jobs.length < limit;
+  // At the 100-job window there is nothing left to ask for, unless that last page is still on its way.
+  const hasMore = moreOnServer && (limit < maxLimit || loadingMore);
   // A deep link can name a review older than the loaded pages: keep loading pages until it is found or none are left.
   const resolvingReview = Boolean(page === "reviews" && location.review && history && hasMore && !jobs.some((job) => job.id === location.review));
 
