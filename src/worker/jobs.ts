@@ -1,11 +1,9 @@
 import { z } from 'zod';
-import { join } from 'node:path';
-import { mkdirSync } from 'node:fs';
-import { dataDir, defaultProvider, getProvider, mode } from './config.ts';
+import { defaultProvider, getProvider, mode } from './config.ts';
 import { answerThread, fetchRepository, publishReview, WorkerError } from './github.ts';
 import { request } from './remote.ts';
 import { getKnowledge, reviewFeedback, saveOverview, saveReview, settingsFor } from './store.ts';
-import { updateSemanticIndex } from './semantic.ts';
+import { keywordIndexPath, semanticRetriever, updateSemanticIndex } from './semantic.ts';
 import { ReviewEngineError, runReview } from '../review/index.ts';
 import { repoKey, type Job, type StoredReview } from './types.ts';
 
@@ -51,8 +49,7 @@ export async function processJob(job: Job) {
       return;
     }
     const { previousDiscussion, checks, ...snapshot } = await fetchRepository(job, controller.signal);
-    const indexDirectory = join(dataDir, 'index');
-    mkdirSync(indexDirectory, { recursive: true, mode: 0o700 });
+    const indexPath = keywordIndexPath(job.owner, job.repo);
     // Optional and worker-local. Failures are logged and leave FTS5 as the only retrieval.
     await updateSemanticIndex(job.owner, job.repo, snapshot, controller.signal);
     const notes = getKnowledge(job.owner, job.repo);
@@ -61,7 +58,9 @@ export async function processJob(job: Job) {
     if (feedback.length) knowledge.push({ title: 'Prior review feedback (up/down counts)', content: JSON.stringify(feedback) });
     const result = await runReview({
       ...snapshot, provider, signal: controller.signal,
-      indexPath: join(indexDirectory, `${job.owner.toLowerCase()}.${job.repo.toLowerCase()}.sqlite`),
+      indexPath,
+      // Hybrid retrieval when an embedding provider is configured; keyword search otherwise.
+      semantic: semanticRetriever(job.owner, job.repo),
       knowledge,
       relatedRepositories: relatedRepositories[repoKey(job.owner, job.repo)] ?? [],
       extras: process.env.REVIEW_EXTRAS === 'true',

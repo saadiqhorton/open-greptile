@@ -6,6 +6,7 @@ import {
   type Embedder, type SemanticHit,
 } from '../review/semantic.ts';
 import { ReviewEngineError } from '../review/types.ts';
+import type { SemanticSearch } from '../review/context.ts';
 
 // Worker side of the semantic index. Everything stays in the worker data
 // dir; these functions never call the coordinator.
@@ -28,6 +29,22 @@ export function configuredEmbedder(env: Record<string, string | undefined> = pro
 
 export function semanticIndexPath(owner: string, repo: string): string {
   return join(dataDir, 'index', `${owner.toLowerCase()}.${repo.toLowerCase()}.semantic.sqlite`);
+}
+
+/** The keyword (FTS5) index of a repository, next to the semantic index. */
+export function keywordIndexPath(owner: string, repo: string): string {
+  mkdirSync(join(dataDir, 'index'), { recursive: true, mode: 0o700 });
+  return join(dataDir, 'index', `${owner.toLowerCase()}.${repo.toLowerCase()}.sqlite`);
+}
+
+/**
+ * Semantic search for the shared retriever (review context, PR chat, code
+ * tour), or undefined when no embedding provider is configured, which leaves
+ * keyword search as the only retrieval.
+ */
+export function semanticRetriever(owner: string, repo: string, embedder = configuredEmbedder()): SemanticSearch | undefined {
+  if (!embedder) return undefined;
+  return (query, k, options) => searchSemantic(owner, repo, query, k, { ...options, embedder });
 }
 
 /**
