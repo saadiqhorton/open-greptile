@@ -90,18 +90,21 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 | ID | Title | Status | Blockers | Specs to read | Layer |
 | --- | --- | --- | --- | --- | --- |
-| T01 | CI workflow for check, test, build, browser | done (reviewed 2026-11-29; first GitHub run pending) | baseline review | 07, 08 | backend |
-| T02 | Automated deployment checks from the README | done (2026-12-07; not reviewed) | T01 | 00, 07, 08 | backend |
-| T03 | Docker compose smoke test | done (2026-12-07; not reviewed; never run, no Docker locally) | T01 | 07, 08 | backend |
-| T04 | Semantic index of repo snapshots on the worker | done (2026-12-07; not reviewed) | T01 | 00, 07, 08 | backend |
-| T05 | Hybrid retrieval in review context and PR chat | done (2026-12-07; not reviewed) | T04 | 00, 07, 08 | backend |
+| T01 | CI workflow for check, test, build, browser | done (reviewed 2026-11-29; first GitHub run passed 2026-12-07) | baseline review | 07, 08 | backend |
+| T02 | Automated deployment checks from the README | done (reviewed 2026-12-07) | T01 | 00, 07, 08 | backend |
+| T03 | Docker compose smoke test | done (reviewed 2026-12-07; CI docker-smoke passed, never run locally) | T01 | 07, 08 | backend |
+| T04 | Semantic index of repo snapshots on the worker | done (reviewed 2026-12-07) | T01 | 00, 07, 08 | backend |
+| T05 | Hybrid retrieval in review context and PR chat | done (reviewed 2026-12-07) | T04 | 00, 07, 08 | backend |
 | T06 | Dashboard design spec and component split | done (reviewed 2026-11-29) | baseline review | 06 (create), 07, 08 | frontend |
-| T07 | Markdown and diagram rendering in tour, chat and extras | done (2026-12-07; not reviewed) | T06 | 06, 08 | frontend |
-| T08 | Deep links and inbox pagination | done (2026-12-07; not reviewed) | T06 | 06, 07, 08 | frontend |
+| T07 | Markdown and diagram rendering in tour, chat and extras | done (reviewed 2026-12-07) | T06 | 06, 08 | frontend |
+| T08 | Deep links and inbox pagination | done (reviewed 2026-12-07) | T06 | 06, 07, 08 | frontend |
+| T09 | Per-snapshot (or locked) keyword and semantic indexes | todo | T05 | 07 | backend |
+| T10 | Cap rendered model output and explain the 100-review inbox limit | todo | T07, T08 | 06 | frontend |
+| T11 | Semantic index follow-ups from the T04 review | todo | T04 | 07 | backend |
 
 ### T01 — CI workflow for check, test, build, browser
 
-- Status: done. Implemented and reviewed 2026-11-29. It has not run on GitHub yet: `origin` (`github.com/saadiqhorton/open-greptile`) was added 2026-12-07, but the push failed because this Mac has no stored GitHub credentials.
+- Status: done. Implemented and reviewed 2026-11-29. The first GitHub run was on 2026-12-07, and the `verify` and `docker-smoke` jobs passed.
 - Blockers: baseline review recorded
 - Specs: `07-architecture.md`, `08-milestones.md`
 - Layer: backend (tooling)
@@ -112,7 +115,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ### T02 — Automated deployment checks from the README
 
-- Status: done 2026-12-07 (commit `4a0ad5d`). Not reviewed.
+- Status: done 2026-12-07 (commit `4a0ad5d`). Reviewed 2026-12-07 (see **Review 2026-12-07**).
 - Blockers: T01
 - Specs: `00-overview.md`, `07-architecture.md`, `08-milestones.md`
 - Layer: backend
@@ -130,7 +133,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ### T03 — Docker compose smoke test
 
-- Status: done 2026-12-07 (commit `7d1ff20`). Not reviewed. **Never executed**, because Docker isn't installed on this machine.
+- Status: done 2026-12-07 (commit `7d1ff20`). Reviewed 2026-12-07 (see **Review 2026-12-07**). **Never executed**, because Docker isn't installed on this machine.
 - Blockers: T01
 - Specs: `07-architecture.md`, `08-milestones.md`
 - Layer: backend (deploy)
@@ -144,7 +147,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ### T04 — Semantic index of repo snapshots on the worker
 
-- Status: done 2026-12-07 (commit `4f16aae`). Not reviewed.
+- Status: done 2026-12-07 (commit `4f16aae`). Reviewed 2026-12-07 (see **Review 2026-12-07**).
 - Blockers: T01. The user confirmed Ollama plus OpenAI for embeddings, and cosine over Float32 BLOBs in `node:sqlite` for storage.
 - Specs: `00-overview.md`, `07-architecture.md`, `08-milestones.md`
 - Layer: backend
@@ -162,7 +165,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ### T05 — Hybrid retrieval in review context and PR chat
 
-- Status: done 2026-12-07 (commit `98e164b`). Not reviewed. The first agent was killed mid-way; a second agent reviewed and finished its uncommitted work.
+- Status: done 2026-12-07 (commit `98e164b`). Reviewed 2026-12-07 (see **Review 2026-12-07**). The first agent was killed mid-way; a second agent reviewed and finished its uncommitted work.
 - Blockers: T04
 - Specs: `00-overview.md`, `07-architecture.md`, `08-milestones.md`
 - Layer: backend
@@ -191,7 +194,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ### T07 — Markdown and diagram rendering in tour, chat and extras
 
-- Status: done 2026-12-07 (commit `d00872e`). Not reviewed.
+- Status: done 2026-12-07 (commit `d00872e`). Reviewed 2026-12-07 (see **Review 2026-12-07**).
 - Blockers: T06
 - Specs: `06-ui-design.md`, `08-milestones.md`
 - Layer: frontend
@@ -208,7 +211,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ### T08 — Deep links and inbox pagination
 
-- Status: done 2026-12-07 (commit `52193d0`). Not reviewed.
+- Status: done 2026-12-07 (commit `52193d0`). Reviewed 2026-12-07 (see **Review 2026-12-07**).
 - Blockers: T06
 - Specs: `06-ui-design.md`, `07-architecture.md`, `08-milestones.md`
 - Layer: frontend, plus a small worker `limit` param on `/api/history`. There is no Convex change.
@@ -220,6 +223,42 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - URL format: `?review=<id>&tab=tour|chat` and `?page=settings`. The History API is used with no router.
   - PR-summary enrichment now covers every returned job. Jobs past 20 cache their summary for 10 minutes.
   - The demo now has 26 jobs, so two existing browser tests now expect 20 rows.
+
+### T09 — Per-snapshot (or locked) keyword and semantic indexes
+
+- Status: todo (from the T05 review)
+- Blockers: T05
+- Specs: `07-architecture.md`
+- Layer: backend
+- Problem: the keyword and semantic indexes are one file per repository. Since T05, chat and tour re-sync the keyword index to their PR's head, so a review and a chat on different PRs of one repo can interleave. One request could then get snippets from the other PR's snapshot. Not reproduced yet.
+- Acceptance criteria:
+  - [ ] A test reproduces two concurrent requests on different heads of one repo and shows each gets only its own snapshot's snippets.
+  - [ ] Fix with per-snapshot indexes or a per-repository lock; decide with the user, given disk use vs latency.
+  - [ ] Consider WAL journal mode for the index databases, and measure it.
+
+### T10 — Cap rendered model output and explain the 100-review inbox limit
+
+- Status: todo (from the T07/T08 review)
+- Blockers: T07, T08
+- Specs: `06-ui-design.md`
+- Layer: frontend
+- Acceptance criteria:
+  - [ ] Model Markdown over a size cap (for example 50k `<b>` tags took about 8.6 s of main-thread time) is truncated or shown as source with a "show anyway" control. Very large diagrams fall back to source.
+  - [ ] When the inbox reaches the 100-job window, a note says only the newest 100 reviews are shown.
+  - [ ] The legacy global `table` and `thead th` rules no longer restyle Markdown tables (they make headers uppercase and nowrap).
+  - [ ] Playwright covers all three.
+
+### T11 — Semantic index follow-ups from the T04 review
+
+- Status: todo (from the T04 review). These are small, separate fixes.
+- Blockers: T04
+- Specs: `07-architecture.md`
+- Layer: backend
+- Acceptance criteria:
+  - [ ] Lines over 3000 characters (minified files) are split, not silently truncated per chunk.
+  - [ ] A pure rename (same blob oid) moves chunks instead of re-embedding them.
+  - [ ] A non-local `http://` base URL with an API key set logs a warning.
+  - [ ] The shared secret-path filter also excludes `service-account*.json`-style credential files, for both indexes.
 
 ## Handoff
 
@@ -237,18 +276,17 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - 26/26 browser tests
 - Not verified:
   - the Docker smoke test (no Docker)
-  - any GitHub Actions run (nothing has been pushed)
   - real embedding providers
   - live (non-demo) GitHub mode
 - GitHub:
   - `origin` is `https://github.com/saadiqhorton/open-greptile.git`.
   - Before adding it, both branches and their history were scanned for secrets. The scan was clean: only `.env.example` placeholders and the smoke script's runtime dummy key.
-  - The push failed because there are no git credentials on this Mac. The user needs to push, or set up `gh auth login` and `gh auth setup-git`.
+  - Pushed 2026-12-07 with `gh` (signed in as the repo owner) as a one-off credential helper. The repo is public. PR #1 (`docs/adopt-agentic-engineering` → `main`) is open.
 - What remains:
-  - Run `/review-code` for T02, T03, T04, T05, T07 and T08. None has had an independent review.
-  - Push, then check the first CI run, including the `docker-smoke` job.
+  - T09, T10 and T11 (filed by the 2026-12-07 review).
+  - Merge PR https://github.com/saadiqhorton/open-greptile/pull/1 once CI is green.
   - Remove finished worktrees: `git worktree remove` for each one under `.claude/worktrees/`.
-- Review status: T01 and T06 reviewed 2026-11-29. T02–T05, T07 and T08 are awaiting review.
+- Review status: T01 and T06 reviewed 2026-11-29. T02–T05, T07 and T08 reviewed 2026-12-07 (see **Review 2026-12-07**).
 
 ## T01 review
 
@@ -313,3 +351,98 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - `rm -rf .data/browser-demo && DASHBOARD_CHROMIUM_PATH=<system Chrome> npm run test:browser`: 14/14 passed (5 existing, 9 new)
   - Lint / format: none configured
 - Not verified: states the demo never produces (merge-status error, loading, a failed-job detail, a draft or closed PR, hover/focus states). Their code paths are textually unchanged. Live GitHub mode and non-Chromium browsers were not tested either.
+
+## Review 2026-12-07
+
+- Reviewers: five fresh Sonnet sub-agents with no implementation context, one per ticket (T07 and T08 shared one because the browser suite uses a fixed port). Each worked in its own worktree reset to `ec7bed3` and was told not to trust commit messages or this ledger. Their branches were merged into `docs/adopt-agentic-engineering` with no conflicts.
+- Note: the reviewers' worktrees were created from `main` (`b35b2ff`), not from the working branch. Each noticed and ran `git reset --hard ec7bed3` before reviewing.
+
+### T02 (commit `1a70939`)
+
+- All 5 criteria pass. No bugs found, and no production code changed.
+- Mutation checks: each mutation below made its test fail.
+  - turning off keyword retrieval
+  - the `enqueue` duplicate guard
+  - the lease expiry check, and separately the lease-identity check
+  - `invalidateOlderRevision`
+  - `maxAttempts`
+  - the policy filter
+- Added `src/worker/deployment.challenge.test.ts` (13 tests):
+  - a newer push superseding a running job, and older heads dropped
+  - redeliveries with a different action
+  - rejected deliveries: bad or empty signature, foreign installation, draft
+  - lease renew and expiry races
+  - backoff of 5/10/20/40 s, then failure on attempt 5; repeated dying workers fail with `lease_expired`
+  - a provider 503 requeues the job
+  - an ignored-path caller is excluded, with a control case
+- Not covered: the 25 s heartbeat timer, and repeated provider failure through `processJob`.
+
+### T03 (commit `741ab09`)
+
+- All 3 criteria pass on reading the script and config. Docker isn't available locally, but the CI `docker-smoke` job passed on GitHub run 47979178143. The reviewer did not confirm that run's commit.
+- Fixed: the signal trap could exit 0 after Ctrl-C. EXIT now cleans up; INT exits 130 and TERM exits 143.
+- Added `src/worker/docker-config.test.ts` (3 tests). They keep these aligned across the Dockerfile, compose files, script and `config.ts`:
+  - the secret path and env var name
+  - `--demo`
+  - port 4311
+  - `USER node`
+- Minor, not filed: a crashed container takes the full 60 s to fail; the Compose ≥ 2.24 requirement is only a comment.
+
+### T04 (commit `0df01cc`)
+
+- All 4 criteria pass. The privacy test is structural: it covers the only Convex path, `renew`/`finish`.
+- Mutation checks: `redirect: follow` with an always-sent auth header, and removing the hash skip. Both made tests fail.
+- Added `src/review/semantic.challenge.test.ts` (16 tests):
+  - renames, duplicate content, binary, empty, oversized, CRLF and unicode files
+  - abort mid-batch, and concurrent updates
+  - bad vectors: wrong count, NaN, infinity, zero, mixed dimensions
+  - secrets never embedded
+  - the key never logged
+  - bearer header only sent when a key is set
+- Fixed in `src/review/semantic.ts`:
+  1. Infinite-norm vectors were stored as NaN or zero; they now throw `provider_response`.
+  2. A dimension change with the same model name failed forever; the index now rebuilds.
+  3. The 3000-character chunk cap could split a surrogate pair.
+- Follow-ups filed as T11.
+
+### T05 (commit `239c4b8`)
+
+- All 3 criteria pass. No code bugs found.
+- Mutation testing: 10 mutations of `retrieveContext`. The existing tests killed 8. Removing the fusion sort and removing the overlap boost survived until the reviewer added fusion-order tests.
+- Added `src/review/retrieval.challenge.test.ts` (23 tests):
+  - budget boundaries, and `maxSnippets` of 0
+  - fusion order
+  - query caps, stopword-only questions, empty or huge diffs
+  - abort and failure fallback
+  - secret and ignored paths, renames and deletes
+  - prompt injection in a retrieved file staying as data
+- Not tested: the non-demo `/chat` and `/tour` HTTP handlers. `main.ts` starts its server at import, so there is no handler to call in a test; `answerForReview` is covered instead.
+- Filed T09 for shared per-repository index contention.
+- Not filed (pre-existing): when git reports a rename as delete plus add, the added file can come back as context.
+
+### T07 and T08 (commit `564031c`)
+
+- All criteria for both tickets pass, after the fixes below.
+- Sanitizer and Mermaid: about 45 hostile payloads were neutralized, and Mermaid `click` and `%%{init}%%` overrides never executed.
+- Fixed:
+  1. Model HTML could keep dashboard class names and restyle or imitate the UI. Only `code-block`, `hljs*` and `language-*` classes survive now.
+  2. `template`, `marquee`, `blink`, `canvas`, `dialog`, `slot` and `noscript` are now forbidden.
+  3. Deeply nested blockquotes overflowed the stack and unmounted the dashboard. Rendering now falls back to escaped text.
+  4. A deep link to a job at positions 81–100 fell back to job 0 (`App.tsx`: `moreOnServer` / `loadingMore` split).
+  5. The legacy `table { min-width }` rule made Markdown tables scroll sideways at 375 px.
+  6. "Load more" dropped focus to `<body>` while loading; it now uses `aria-disabled`.
+- Design spec: tokens, no inline `style`, and the button and focus rules are all followed. There is no overflow at 375/900/1440 px; the reviewer only viewed the 375 px screenshot.
+- Added:
+  - `src/dashboard/location.test.ts` (12 tests)
+  - `dashboard-sanitizer-challenge.browser.ts` (10 tests)
+  - `dashboard-review-challenge.browser.ts` (36 tests, with a mocked 250-job history)
+- Follow-ups filed as T10.
+- Not tested: live history, browsers other than Chrome, Mermaid types other than flowchart and sequence.
+
+### Final checks (main checkout, after all merges)
+
+- `npm run check`: exit 0
+- `npx vitest run --exclude '.claude/**'`: 15 files, 116/116 passed
+- `npm run build`: exit 0
+- `rm -rf .data/browser-demo && DASHBOARD_CHROMIUM_PATH=<system Chrome> npm run test:browser`: 72/72 passed
+- Lint / format: none configured
