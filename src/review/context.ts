@@ -75,12 +75,13 @@ export interface ContextSnippet {
 export const INDEX_SNAPSHOTS = 8;
 
 /**
- * Identity of one indexed snapshot: the commit plus the ref its review policy was read from, because
- * the index holds only the files that policy allows. Two heads of one repository therefore never
- * share index rows (T09).
+ * Identity of one indexed snapshot: the resolved head commit. Review, chat and the code tour each pass
+ * their own, so two heads of one repository never share index rows (T09). The review policy only
+ * filters which files of that commit are indexed, so it is not part of the key: a pull request whose
+ * base branch moved still finds the snapshot its review indexed.
  */
-export function snapshotKey(head: string, policyRef?: string): string {
-  return policyRef ? `${head}@${policyRef}` : head;
+export function snapshotKey(head: string): string {
+  return head;
 }
 
 /** Column names of a table, empty when the table does not exist yet. */

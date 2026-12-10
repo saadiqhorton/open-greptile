@@ -135,7 +135,7 @@ describe('semantic index on the worker', () => {
     });
 
     // The query helper reads the same local index.
-    const hits = await searchSemantic(job.owner, job.repo, 'billing source', 1, { snapshot: snapshotKey(job.head, job.head) });
+    const hits = await searchSemantic(job.owner, job.repo, 'billing source', 1, { snapshot: snapshotKey(job.head) });
     expect(hits).toHaveLength(1);
     expect(coordinatorTraffic).toBe(JSON.stringify(mocks.request.mock.calls));
   });
@@ -146,7 +146,7 @@ describe('semantic index on the worker', () => {
     expect(existsSync(semanticIndexPath(job.owner, job.repo))).toBe(false);
     expect(mocks.review).toHaveBeenCalledOnce();
     expect(mocks.request).toHaveBeenLastCalledWith('finish', expect.objectContaining({ status: 'completed' }));
-    expect(await searchSemantic(job.owner, job.repo, 'billing', 8, { snapshot: snapshotKey(job.head, job.head) })).toEqual([]);
+    expect(await searchSemantic(job.owner, job.repo, 'billing', 8, { snapshot: snapshotKey(job.head) })).toEqual([]);
   });
 
   it('logs and completes the review when the embedding provider fails', async () => {
@@ -158,7 +158,7 @@ describe('semantic index on the worker', () => {
     expect(JSON.stringify(warn.mock.calls)).not.toContain(MARKER);
     expect(mocks.review).toHaveBeenCalledOnce();
     expect(mocks.request).toHaveBeenLastCalledWith('finish', expect.objectContaining({ status: 'completed' }));
-    expect(await searchSemantic(job.owner, job.repo, 'billing', 8, { snapshot: snapshotKey(job.head, job.head) })).toEqual([]);
+    expect(await searchSemantic(job.owner, job.repo, 'billing', 8, { snapshot: snapshotKey(job.head) })).toEqual([]);
   });
 
   it('disables indexing with a warning on an invalid provider setting', async () => {

@@ -61,7 +61,7 @@ function fixture() {
 
 async function semanticFor(changes: { repositoryPath: string; head: string; base?: string }) {
   const indexPath = join(changes.repositoryPath, "semantic.sqlite");
-  const snapshot = snapshotKey(changes.head, changes.base);
+  const snapshot = snapshotKey(changes.head);
   await indexSnapshot({ ...changes, indexPath, snapshot, embedder: conceptEmbedder });
   const queries: string[] = [];
   const search: SemanticSearch = (query, k, options) => {

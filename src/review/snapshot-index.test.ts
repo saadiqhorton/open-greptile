@@ -75,8 +75,8 @@ describe("keyword index snapshots", () => {
     const repo = twoHeads();
     const path = join(repo.directory, "keywords.sqlite");
     const repository = new Repository(repo.directory);
-    const alpha = new SourceIndex(path, snapshotKey(repo.alpha, repo.base));
-    const beta = new SourceIndex(path, snapshotKey(repo.beta, repo.base));
+    const alpha = new SourceIndex(path, snapshotKey(repo.alpha));
+    const beta = new SourceIndex(path, snapshotKey(repo.beta));
     try {
       // Request A syncs and searches; request B then syncs the same file; request A reads again.
       await alpha.update(repository, await repository.tree(repo.alpha));
@@ -97,8 +97,8 @@ describe("keyword index snapshots", () => {
     const repo = twoHeads();
     const path = join(repo.directory, "keywords.sqlite");
     const repository = new Repository(repo.directory);
-    const alpha = new SourceIndex(path, snapshotKey(repo.alpha, repo.base));
-    const beta = new SourceIndex(path, snapshotKey(repo.beta, repo.base));
+    const alpha = new SourceIndex(path, snapshotKey(repo.alpha));
+    const beta = new SourceIndex(path, snapshotKey(repo.beta));
     try {
       // Updates interleave at the blob reads inside update(); no other ordering matters.
       await Promise.all([
@@ -171,7 +171,7 @@ describe("keyword index snapshots", () => {
     legacy.close();
 
     const repository = new Repository(repo.directory);
-    const index = new SourceIndex(path, snapshotKey(repo.beta, repo.base));
+    const index = new SourceIndex(path, snapshotKey(repo.beta));
     try {
       await index.update(repository, await repository.tree(repo.beta));
       expect(index.search(["alphaWidgetRate"], "")).toEqual([]);
@@ -206,8 +206,8 @@ describe("semantic index snapshots", () => {
     const repo = twoHeads();
     const path = join(repo.directory, "semantic.sqlite");
     const { embedder, calls } = flatEmbedder();
-    const keyAlpha = snapshotKey(repo.alpha, repo.base);
-    const keyBeta = snapshotKey(repo.beta, repo.base);
+    const keyAlpha = snapshotKey(repo.alpha);
+    const keyBeta = snapshotKey(repo.beta);
 
     const first = await indexSnapshot({
       repositoryPath: repo.directory, head: repo.alpha, base: repo.base, indexPath: path, snapshot: keyAlpha, embedder,
@@ -227,7 +227,7 @@ describe("semantic index snapshots", () => {
     expect(pathsOf(forAlpha)).toEqual(["alpha-only.ts", "common.ts", "shared.ts"]);
     expect(pathsOf(forBeta)).toEqual(["beta-only.ts", "common.ts", "shared.ts"]);
     // A head that was never indexed gets nothing, rather than another head's chunks.
-    expect(await searchSemantic(path, embedder, "export function widget", 10, { snapshot: snapshotKey(repo.base, repo.base) }))
+    expect(await searchSemantic(path, embedder, "export function widget", 10, { snapshot: snapshotKey(repo.base) }))
       .toEqual([]);
   });
 
@@ -239,11 +239,11 @@ describe("semantic index snapshots", () => {
     for (let index = 0; index < total; index++) {
       await indexSnapshot({
         repositoryPath: repo.directory, head: repo.alpha, base: repo.base, indexPath: path,
-        snapshot: snapshotKey(repo.alpha + "-" + index, repo.base), embedder,
+        snapshot: snapshotKey(repo.alpha + "-" + index), embedder,
       });
     }
-    const first = await searchSemantic(path, embedder, "widget", 10, { snapshot: snapshotKey(repo.alpha + "-0", repo.base) });
-    const last = await searchSemantic(path, embedder, "widget", 10, { snapshot: snapshotKey(repo.alpha + "-" + (total - 1), repo.base) });
+    const first = await searchSemantic(path, embedder, "widget", 10, { snapshot: snapshotKey(repo.alpha + "-0") });
+    const last = await searchSemantic(path, embedder, "widget", 10, { snapshot: snapshotKey(repo.alpha + "-" + (total - 1)) });
     expect(first).toEqual([]);
     expect(pathsOf(last)).toEqual(["alpha-only.ts", "common.ts", "shared.ts"]);
     const db = new DatabaseSync(path);
@@ -270,7 +270,7 @@ describe("semantic index snapshots", () => {
     legacy.close();
 
     const { embedder } = flatEmbedder();
-    const key = snapshotKey(repo.alpha, repo.base);
+    const key = snapshotKey(repo.alpha);
     await expect(indexSnapshot({
       repositoryPath: repo.directory, head: repo.alpha, base: repo.base, indexPath: path, snapshot: key, embedder,
     })).resolves.toMatchObject({ files: 3, embedded: 3 });
@@ -283,7 +283,7 @@ describe("semantic index snapshots", () => {
     const path = join(repo.directory, "journal-semantic.sqlite");
     await indexSnapshot({
       repositoryPath: repo.directory, head: repo.alpha, base: repo.base, indexPath: path,
-      snapshot: snapshotKey(repo.alpha, repo.base), embedder: flatEmbedder().embedder,
+      snapshot: snapshotKey(repo.alpha), embedder: flatEmbedder().embedder,
     });
     const db = new DatabaseSync(path);
     try {

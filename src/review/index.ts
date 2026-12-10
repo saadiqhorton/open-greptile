@@ -78,7 +78,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
   let snippets: ContextSnippet[];
   const related: Array<{ label: string; snippets: ContextSnippet[] }> = [];
   const terms = [...new Set(patches.flatMap(searchTerms))].slice(0, 32);
-  const index = new SourceIndex(options.indexPath, snapshotKey(head, policyRef));
+  const index = new SourceIndex(options.indexPath, snapshotKey(head));
   try {
     await index.update(repository, headTree, (path) => policy.allowed(path));
     snippets = await retrieveContext({
@@ -207,7 +207,7 @@ async function questionContext(
     const [headTree, policyTree] = await Promise.all([repository.tree(head), repository.tree(policyRef)]);
     const policy = new ReviewPolicy();
     await policy.load(repository, policyTree);
-    const index = new SourceIndex(options.indexPath, snapshotKey(head, policyRef));
+    const index = new SourceIndex(options.indexPath, snapshotKey(head));
     try {
       await index.update(repository, headTree, (path) => policy.allowed(path));
       const patchSearches = patches.map((patch) => ({ terms: searchTerms(patch), exclude: patch.file.path }));

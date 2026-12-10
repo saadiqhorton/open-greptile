@@ -51,7 +51,7 @@ export async function processJob(job: Job) {
     const { previousDiscussion, checks, ...snapshot } = await fetchRepository(job, controller.signal);
     const indexPath = keywordIndexPath(job.owner, job.repo);
     // Optional and worker-local. Failures are logged and leave FTS5 as the only retrieval.
-    await updateSemanticIndex(job.owner, job.repo, snapshot, controller.signal);
+    await updateSemanticIndex(job.owner, job.repo, snapshot, { signal: controller.signal });
     const notes = getKnowledge(job.owner, job.repo);
     const feedback = reviewFeedback(job.owner, job.repo, previousDiscussion.feedback);
     const knowledge = notes ? [{ title: 'Maintainer notes', content: notes }] : [];
@@ -60,7 +60,7 @@ export async function processJob(job: Job) {
       ...snapshot, provider, signal: controller.signal,
       indexPath,
       // Hybrid retrieval when an embedding provider is configured; keyword search otherwise.
-      semantic: semanticRetriever(job.owner, job.repo, snapshotKey(snapshot.head, snapshot.policyRef)),
+      semantic: semanticRetriever(job.owner, job.repo, snapshotKey(snapshot.head)),
       knowledge,
       relatedRepositories: relatedRepositories[repoKey(job.owner, job.repo)] ?? [],
       extras: process.env.REVIEW_EXTRAS === 'true',

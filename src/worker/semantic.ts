@@ -38,8 +38,8 @@ export function keywordIndexPath(owner: string, repo: string): string {
 }
 
 /**
- * Snapshot identity for both worker indexes: the head commit plus the ref the review policy came from.
- * Review, chat and tour each pass their own, so concurrent heads of one repository stay apart.
+ * Snapshot identity for both worker indexes: the head commit. Review, chat and the code tour each pass
+ * their own, so concurrent heads of one repository stay apart.
  */
 export { snapshotKey };
 
@@ -63,16 +63,16 @@ export async function updateSemanticIndex(
   owner: string,
   repo: string,
   snapshot: { repositoryPath: string; head: string; base?: string; policyRef?: string },
-  signal?: AbortSignal,
-  embedder = configuredEmbedder(),
+  options: { signal?: AbortSignal; embedder?: Embedder; budgetMs?: number } = {},
 ): Promise<void> {
+  const { signal, embedder = configuredEmbedder(), budgetMs = INDEX_BUDGET_MS } = options;
   if (!embedder) return;
   try {
     mkdirSync(join(dataDir, 'index'), { recursive: true, mode: 0o700 });
     const stats = await indexSnapshot({
       repositoryPath: snapshot.repositoryPath, head: snapshot.head, base: snapshot.base, policyRef: snapshot.policyRef,
-      indexPath: semanticIndexPath(owner, repo), snapshot: snapshotKey(snapshot.head, snapshot.policyRef),
-      embedder, signal, budgetMs: INDEX_BUDGET_MS,
+      indexPath: semanticIndexPath(owner, repo), snapshot: snapshotKey(snapshot.head),
+      embedder, signal, budgetMs,
     });
     if (stats.incomplete) console.info(`Semantic index for ${owner}/${repo} is partly built; the next review continues it.`);
   } catch (error) {

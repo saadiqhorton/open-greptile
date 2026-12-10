@@ -46,11 +46,12 @@ Deploy uses Docker: the two-stage `Dockerfile` plus `compose.yaml`, which binds 
 
 ### Worker indexes (T09)
 
-- One index file per repository for keywords (`DATA_DIR/index/<owner>.<repo>.sqlite`, FTS5) and one for vectors (`<owner>.<repo>.semantic.sqlite`), and every row belongs to a snapshot. A snapshot key is the head commit plus the ref the review policy was read from (`snapshotKey(head, policyRef)` in `src/review/context.ts`), so two heads of one repository never share rows. Eight snapshots are retained per file, pruned by a monotone use counter; an evicted snapshot is re-synced by its next request.
+- One index file per repository for keywords (`DATA_DIR/index/<owner>.<repo>.sqlite`, FTS5) and one for vectors (`<owner>.<repo>.semantic.sqlite`), and every row belongs to a snapshot. A snapshot key is the resolved head commit (`snapshotKey(head)` in `src/review/context.ts`), so two heads of one repository never share rows; the review policy only filters which files of that commit are indexed. Eight snapshots are retained per file, pruned by a monotone use counter; an evicted snapshot is re-synced by its next request.
+- Review rebuilds a snapshot with the three-minute embedding budget (`jobs.ts`), and PR chat and the code tour rebuild theirs with a 20-second budget before answering (`CHAT_INDEX_BUDGET_MS` in `chat.ts`), so a question keeps semantic context after an eviction instead of silently falling back to keyword search.
 - Both schemas are versioned by inspection: an index file written before T09 (tables without a `snapshot`/`oid` column) is dropped and rebuilt, because an index is a cache.
 - Semantic vectors are content-addressed by `(path, blob oid)` and shared by every retained snapshot, so a new head of a pull request embeds only what it changed. `snapshot_files` records which files belong to which snapshot and is what a search joins through.
 - Both files run in WAL journal mode with `busy_timeout = 5000`, because review, chat and tour read them at the same time.
-- Interfaces that changed in T09: `new SourceIndex(path, snapshot)`, `new SemanticIndex(path, embedder, snapshot)`, `indexSnapshot({ ..., snapshot })`, `searchSemantic(indexPath, embedder, query, k, { snapshot, ... })`, and on the worker `semanticRetriever(owner, repo, snapshot)` plus the `snapshotKey` re-export. `retrieveContext`, `RetrievalRequest` and `SemanticSearch` are unchanged.
+- Interfaces that changed in T09: `new SourceIndex(path, snapshot)`, `new SemanticIndex(path, embedder, snapshot)`, `indexSnapshot({ ..., snapshot })`, `searchSemantic(indexPath, embedder, query, k, { snapshot, ... })`, and on the worker `semanticRetriever(owner, repo, snapshot)`, `updateSemanticIndex(owner, repo, snapshot, { signal, embedder, budgetMs })` plus the `snapshotKey` re-export. `retrieveContext`, `RetrievalRequest` and `SemanticSearch` are unchanged.
 
 ## Intended (approved 2026-11-29)
 

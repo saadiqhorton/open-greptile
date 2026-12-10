@@ -30,6 +30,7 @@ vi.mock('./store.ts', () => ({
 
 import { answerForReview } from './chat.ts';
 import { processJob } from './jobs.ts';
+import { searchSemantic, snapshotKey, updateSemanticIndex } from './semantic.ts';
 
 // T09: two pull requests of one repository are reviewed at different heads and then asked about in the
 // dashboard. The keyword and semantic indexes are one file per repository, so each request must read
@@ -42,6 +43,7 @@ let saved: Record<string, string | undefined> = {};
 let repositoryPath = '';
 let base = '';
 let heads: { alpha: string; beta: string } = { alpha: '', beta: '' };
+let fillerHeads: string[] = [];
 let modelInputs: Array<Record<string, unknown>> = [];
 
 const review = {
@@ -70,6 +72,8 @@ beforeEach(() => {
   };
   git('init', '--quiet');
   write('shared.ts', 'export const sharedHelper = 1;\n');
+  // Shares no keyword with any question or diff below, so only the semantic index can return it.
+  write('books.ts', '// reconcile journal balances at month end\nconst settleMonthlyBooks7f3a = (entries) => entries.length;\n');
   git('add', '.');
   git('commit', '--quiet', '-m', 'base');
   base = git('rev-parse', 'HEAD');
@@ -84,6 +88,15 @@ beforeEach(() => {
   git('add', '.');
   git('commit', '--quiet', '-m', 'beta');
   heads = { alpha, beta: git('rev-parse', 'HEAD') };
+  // Nine further heads on top of alpha, used to push an indexed snapshot out of the retention window.
+  git('checkout', '--quiet', 'alpha');
+  fillerHeads = [];
+  for (let index = 0; index < 9; index++) {
+    write(`filler${index}.ts`, `export const filler${index} = ${index};\n`);
+    git('add', '.');
+    git('commit', '--quiet', '-m', 'filler ' + index);
+    fillerHeads.push(git('rev-parse', 'HEAD'));
+  }
 
   mocks.fetchRepository.mockImplementation(async (job: Job) => ({
     repositoryPath, base, policyRef: base, head: job.head, checks: [],
@@ -142,11 +155,30 @@ describe('two heads of one repository on the worker', () => {
     expect(forBeta).not.toContain('alphaWidgetRate');
   });
 
-  it('answers from a head that was never indexed without borrowing another head\'s chunks', async () => {
+  it('answers from a head that was never indexed, without borrowing another head\'s chunks', async () => {
     await processJob(jobFor(1, heads.alpha));
     modelInputs.length = 0;
     const forBeta = await ask(jobFor(2, heads.beta));
+    // The question fills its own snapshot before searching, so its own head still gets semantic context.
+    expect(forBeta).toContain('beta-only.ts');
     expect(forBeta).not.toContain('alpha-only.ts');
     expect(forBeta).not.toContain('alphaWidgetRate');
+  });
+
+  it('rebuilds an evicted snapshot instead of answering from keyword search alone', async () => {
+    await processJob(jobFor(1, heads.alpha));
+    // Newer snapshots of the same repository push the reviewed one out of the retention window.
+    for (const head of fillerHeads) {
+      await updateSemanticIndex('Acme', 'App', { repositoryPath, base, policyRef: base, head });
+    }
+    expect(await searchSemantic('Acme', 'App', 'widget', 8, { snapshot: snapshotKey(heads.alpha) })).toEqual([]);
+
+    modelInputs.length = 0;
+    const forAlpha = await ask(jobFor(1, heads.alpha));
+    expect(forAlpha).toContain('alpha-only.ts');
+    expect(forAlpha).not.toContain('beta-only.ts');
+    // Keyword search cannot reach books.ts from this question or from the diff, so this snippet is the
+    // semantic index of the snapshot the question rebuilt.
+    expect(forAlpha).toContain('books.ts');
   });
 });
