@@ -232,3 +232,62 @@ test("a review without a stored diff is explained, and the skipped count is show
   await expect(page.locator("#diff-panel-demo-6 .diff-note")).toContainText("1 file in this diff, 4 changed files outside the review limits");
   await expect(page.locator("#diff-panel-demo-6 .diff-row[data-kind='add']")).toContainText("const b = 2;");
 });
+
+// A line wider than its pane soft-wraps inside the code column. Nothing is cut off, the number
+// gutters stay on the first visual line, and the page does not grow sideways.
+for (const { name, width } of [{ name: "390", width: 390 }, { name: "1440", width: 1440 }]) {
+  test(`a long diff line wraps instead of clipping at ${name}px, in the Code tab and in a finding card`, async ({ page }) => {
+    const panel = await diffTab(page, "demo-0", { width, height: 900 });
+    const longText = `const value = ${"idempotencyKey_".repeat(12)}end;`;
+    await panel.locator(".diff-row[data-kind='add'] .diff-code").first().evaluate((node, text) => { node.textContent = text; }, longText);
+    await page.goto(`/?review=demo-0&tab=findings`);
+    const snippetCode = page.locator(".finding-snippet .diff-row[data-kind='add'] .diff-code").first();
+    await expect(snippetCode).toBeVisible({ timeout: 15_000 });
+    await snippetCode.evaluate((node, text) => { node.textContent = text; }, longText);
+
+    for (const code of [snippetCode]) {
+      const box = await code.evaluate((node) => {
+        const row = node.parentElement!;
+        const gutter = row.querySelector(".diff-gutter")!.getBoundingClientRect();
+        const rect = node.getBoundingClientRect();
+        const pane = row.closest(".finding-snippet, .diff-body")!.getBoundingClientRect();
+        return { clipped: node.scrollWidth > node.clientWidth + 1, right: rect.right, paneRight: pane.right, lines: Math.round(rect.height / parseFloat(getComputedStyle(node).lineHeight)), gutterTop: gutter.top, codeTop: rect.top };
+      });
+      expect(box.clipped).toBe(false);
+      expect(box.right).toBeLessThanOrEqual(box.paneRight + 1);
+      expect(box.lines).toBeGreaterThan(1);
+      expect(Math.abs(box.gutterTop - box.codeTop)).toBeLessThan(6);
+    }
+
+    await page.goto(`/?review=demo-0&tab=diff`);
+    const diffCode = page.locator("#diff-panel-demo-0 .diff-row[data-kind='add'] .diff-code").first();
+    await expect(diffCode).toBeVisible({ timeout: 15_000 });
+    await diffCode.evaluate((node, text) => { node.textContent = text; }, longText);
+    const metrics = await diffCode.evaluate((node) => {
+      const row = node.parentElement!;
+      const gutter = row.querySelector(".diff-gutter")!.getBoundingClientRect();
+      const rect = node.getBoundingClientRect();
+      const body = row.closest(".diff-body")!;
+      return { clipped: node.scrollWidth > node.clientWidth + 1, bodyOverflow: body.scrollWidth > body.clientWidth + 1, right: rect.right, bodyRight: body.getBoundingClientRect().right, tall: rect.height > parseFloat(getComputedStyle(node).lineHeight) * 1.5, gutterTop: gutter.top, codeTop: rect.top };
+    });
+    expect(metrics.clipped).toBe(false);
+    expect(metrics.bodyOverflow).toBe(false);
+    expect(metrics.right).toBeLessThanOrEqual(metrics.bodyRight + 1);
+    expect(metrics.tall).toBe(true);
+    expect(Math.abs(metrics.gutterTop - metrics.codeTop)).toBeLessThan(6);
+    const page_ = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: window.innerWidth }));
+    expect(page_.scroll).toBe(page_.viewport);
+  });
+}
+
+test("the file tree shows each true path, at desktop and at 390px", async ({ page }) => {
+  for (const width of [1440, 390]) {
+    const panel = await diffTab(page, "demo-0", { width, height: 900 });
+    const paths = panel.locator(".diff-tree-path");
+    await expect(paths).toHaveText(["src/ledger/ledger.ts", "src/orders/reconcile.test.ts", "src/orders/reconcile.ts", "src/orders/record.ts", "src/orders/retry-queue.ts"]);
+    for (const node of await paths.all()) {
+      expect(await node.evaluate((el) => getComputedStyle(el).direction)).toBe("ltr");
+      expect(await node.evaluate((el) => getComputedStyle(el).textOverflow)).not.toBe("ellipsis");
+    }
+  }
+});
