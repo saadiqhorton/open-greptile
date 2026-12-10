@@ -44,6 +44,14 @@ compose_live=("${compose_demo[@]}" -f "$root/compose.live.yaml" -f "$work/no-env
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok: $*"; }
 
+wait_for_dashboard() {
+  for _ in $(seq 1 60); do
+    if curl -fsS -o /dev/null "$url/" 2>/dev/null; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+
 human_size() {
   awk -v bytes="$1" 'BEGIN { if (bytes >= 1e9) printf "%.2f GB", bytes / 1e9; else printf "%.0f MB", bytes / 1e6 }'
 }
@@ -92,10 +100,7 @@ fi
 echo "1/2 dashboard-only demo run: compose.yaml, no .env and no credentials (compose project $project)"
 "${compose_demo[@]}" up -d --build worker
 
-for _ in $(seq 1 60); do
-  if curl -fsS -o /dev/null "$url/" 2>/dev/null; then break; fi
-  sleep 1
-done
+wait_for_dashboard || fail "the demo dashboard did not answer on $url"
 curl -fsS -o "$work/index.html" "$url/" || fail "dashboard did not answer on $url"
 grep -qi '<html' "$work/index.html" || fail "dashboard at $url did not serve HTML"
 pass "dashboard answers on $url with no .env and no credentials"
@@ -118,6 +123,7 @@ pass "container and worker process run as node"
 echo "2/2 live override: compose.yaml + compose.live.yaml with a dummy key"
 "${compose_live[@]}" up -d worker
 
+wait_for_dashboard || fail "the live worker did not answer on $url"
 environment="$(curl -fsS "$url/api/history")" || fail "the live worker did not answer on $url"
 grep -q '"demo":false' <<<"$environment" || fail "the live override is still in demo mode: $environment"
 pass "the live override drops demo mode and starts the real worker"
