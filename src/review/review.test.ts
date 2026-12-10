@@ -70,7 +70,7 @@ describe("review engine", () => {
     const changes = fixture();
     const valid = {
       path: "lib/rates.ts", line: 2, side: "RIGHT", severity: "P1", title: "Return numeric cents",
-      body: "Billing callers expect an integer.", evidence: "return '120';", suggestion: null, suggestionIsReplacement: null,
+      body: "Billing callers expect an integer.", evidence: "return '120';", category: "logic", nitpick: false, suggestion: null, suggestionIsReplacement: null,
     };
     const model = await ollama({
       summary: "Changed the rate return type.",
@@ -102,7 +102,7 @@ describe("review engine", () => {
     const changes = fixture();
     const valid = {
       path: "lib/rates.ts", line: 2, side: "RIGHT", severity: "P1", title: "Return numeric cents",
-      body: "Billing callers expect an integer.", evidence: "return '120';", suggestion: null, suggestionIsReplacement: null,
+      body: "Billing callers expect an integer.", evidence: "return '120';", category: "logic", nitpick: false, suggestion: null, suggestionIsReplacement: null,
     };
     const model = await ollama({
       summary: "Changed the rate return type.", findings: [valid], diagram: null, draftTests: null,
@@ -204,7 +204,7 @@ describe("review regression fixtures", () => {
     lines[4] = "export const item4 = 99;";
     repo.write("after.ts", lines.join("\n") + "\n");
     const head = repo.commit("rename and edit");
-    const good = { path: "after.ts", line: 5, side: "RIGHT", severity: "P1", title: "Wrong value", body: "Caller expects 4.", evidence: lines[4], suggestion: null, suggestionIsReplacement: null };
+    const good = { path: "after.ts", line: 5, side: "RIGHT", severity: "P1", title: "Wrong value", body: "Caller expects 4.", evidence: lines[4], category: "logic", nitpick: false, suggestion: null, suggestionIsReplacement: null };
     const model = await ollama({
       summary: "Renamed constants and changed one value.",
       findings: [good, { ...good, path: "before.ts" }, { ...good, path: "/", side: "OUTSIDE" }],
@@ -228,5 +228,92 @@ describe("review regression fixtures", () => {
     vi.stubGlobal("fetch", fetcher);
     await expect(modelReview({ kind: "anthropic", model: "fixture", apiKey: "fixture" }, "test"))
       .resolves.toMatchObject({ summary: "OK" });
+  });
+});
+
+describe("comment types and nitpicks (P2-05)", () => {
+  it("enforces the configured types and nitpick level after validating each citation", async () => {
+    const repo = localHistory();
+    repo.write(".greptile/config.json", JSON.stringify({ commentTypes: ["logic"], nitpickLevel: "low" }));
+    const lines = Array.from({ length: 8 }, (_, index) => `export const value${index} = ${index};`);
+    repo.write("lib/values.ts", lines.join("\n") + "\n");
+    const base = repo.commit("base");
+    lines[2] = "export const value2 = 20;";
+    lines[4] = "export const value4 = 40;";
+    lines[6] = "export const value6 = 60;";
+    repo.write("lib/values.ts", lines.join("\n") + "\n");
+    const head = repo.commit("change three values");
+
+    const finding = (overrides: Record<string, unknown>) => ({
+      path: "lib/values.ts", side: "RIGHT", severity: "P2", title: "Value", body: "Body",
+      category: "logic", nitpick: false, suggestion: null, suggestionIsReplacement: null, ...overrides,
+    });
+    const model = await ollama({
+      summary: "Changed three values.",
+      findings: [
+        finding({ line: 3, severity: "P1", title: "Logic finding", evidence: lines[2] }),
+        finding({ line: 5, category: "style", title: "Style finding", evidence: lines[4] }),
+        finding({ line: 7, nitpick: true, title: "First nitpick", evidence: lines[6] }),
+        finding({ line: 5, nitpick: true, title: "Second nitpick", evidence: lines[4] }),
+        // A disabled type with a citation that does not match the source is still
+        // rejected by validation first, so the review reports it as unverified.
+        finding({ line: 3, category: "style", title: "Unverified style finding", evidence: "not the source" }),
+      ],
+      diagram: null,
+      draftTests: null,
+    });
+    const result = await runReview({ repositoryPath: repo.directory, base, head, provider: model.provider });
+
+    expect(result.findings.map(({ title }) => title)).toEqual(["Logic finding", "First nitpick"]);
+    expect(result.summary).toContain("1 model finding(s) lacked verified source citations.");
+    // The disabled type and the over-limit nitpick never reach the stored review,
+    // which is what the dashboard and the published body read.
+    const stored = JSON.stringify(result);
+    for (const hidden of ["Style finding", "Second nitpick", "Unverified style finding", "not the source"]) {
+      expect(stored).not.toContain(hidden);
+    }
+    expect(result.findings.map(({ severity }) => severity)).toEqual(["P1", "P2"]);
+  });
+});
+
+describe("rule severity filters findings (P2-06)", () => {
+  it("drops a finding below the severity a structured rule sets for its scope", async () => {
+    const repo = localHistory();
+    repo.write(".greptile/config.json", JSON.stringify({
+      rules: [{ id: "money", rule: "Never use floating point for money.", scope: ["lib/**"], severity: "high" }],
+    }));
+    const lines = Array.from({ length: 6 }, (_, index) => `export const value${index} = ${index};`);
+    repo.write("lib/rates.ts", lines.join("\n") + "\n");
+    repo.write("docs/notes.md", "Notes.\n");
+    const base = repo.commit("base");
+    lines[1] = "export const value1 = 10;";
+    lines[3] = "export const value3 = 30;";
+    repo.write("lib/rates.ts", lines.join("\n") + "\n");
+    repo.write("docs/notes.md", "Notes and more notes.\n");
+    const head = repo.commit("change two values and a note");
+
+    const finding = (overrides: Record<string, unknown>) => ({
+      side: "RIGHT", title: "Value", body: "Body", category: "logic", nitpick: false,
+      suggestion: null, suggestionIsReplacement: null, ...overrides,
+    });
+    const model = await ollama({
+      summary: "Changed values.",
+      findings: [
+        // A P1 rule finding under the rule's scope is kept.
+        finding({ path: "lib/rates.ts", line: 4, severity: "P1", title: "Kept by the rule", evidence: lines[3] }),
+        // A P2 under the same scope is below the rule severity: dropped.
+        finding({ path: "lib/rates.ts", line: 2, severity: "P2", title: "Dropped by the rule", evidence: lines[1] }),
+        // The rule is scoped to lib/, so a P2 elsewhere is still posted.
+        finding({ path: "docs/notes.md", line: 1, severity: "P2", title: "Outside the rule scope", evidence: "Notes and more notes." }),
+      ],
+      diagram: null,
+      draftTests: null,
+    });
+    const result = await runReview({ repositoryPath: repo.directory, base, head, provider: model.provider });
+
+    expect(result.findings.map(({ title }) => title)).toEqual(["Kept by the rule", "Outside the rule scope"]);
+    // The rule still reaches the prompt, so the model knows the convention.
+    expect(JSON.stringify(model.input().rules)).toContain("Never use floating point for money.");
+    expect(JSON.stringify(result)).not.toContain("Dropped by the rule");
   });
 });

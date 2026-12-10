@@ -1,6 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { priorFindingTitle, publishReviewWith, syncSummaryDescriptionWith, type PublishClient } from "./github.ts";
+import {
+  priorFindingTitle, publishReviewWith, reviewCheckFacts, reviewCheckName, supersedeReviewCheck, syncSummaryDescriptionWith, upsertReviewCheck,
+  type PublishClient,
+} from "./github.ts";
 import { defaultSummarySettings } from "../review/summary.ts";
 import type { Job, StoredReview } from "./types.ts";
 
@@ -35,25 +38,56 @@ interface Stub {
   created: Array<Record<string, unknown> & { comments?: Array<{ body: string }> }>;
   updated: Array<{ body?: string }>;
   pull: { body: string };
+  /** Check runs the stub GitHub already knows about, and the calls made to it. */
+  checks: Array<{ id: number; name: string; head_sha: string; status: string; conclusion: string | null }>;
+  checkCreates: Array<Record<string, unknown>>;
+  checkUpdates: Array<Record<string, unknown>>;
 }
 
-function stub(options: { head: string; body?: string; prior?: Array<{ id: number; body: string; user: { login: string } }>; files?: Array<{ filename: string; patch?: string }> }): Stub {
+function stub(options: { head: string; body?: string; draft?: boolean; prior?: Array<{ id: number; body: string; user: { login: string } }>; files?: Array<{ filename: string; patch?: string }> }): Stub {
   const created: Stub["created"] = [];
   const updated: Stub["updated"] = [];
+  const checks: Stub["checks"] = [];
+  const checkCreates: Stub["checkCreates"] = [];
+  const checkUpdates: Stub["checkUpdates"] = [];
   const pull = { body: options.body ?? "" };
   let nextId = 1234;
+  let nextCheckId = 900;
   return {
     created,
     updated,
     pull,
+    checks,
+    checkCreates,
+    checkUpdates,
     client: {
+      checks: {
+        listCheckRuns: async () => ({ data: { check_runs: checks } }),
+        createCheckRun: async (payload) => {
+          checkCreates.push(payload as Record<string, unknown>);
+          const record = {
+            id: nextCheckId++, name: String((payload as { name: string }).name),
+            head_sha: String((payload as { head_sha: string }).head_sha), status: "completed",
+            conclusion: String((payload as { conclusion: string }).conclusion),
+          };
+          checks.push(record);
+          return { data: { id: record.id } };
+        },
+        updateCheckRun: async (payload) => {
+          checkUpdates.push(payload as Record<string, unknown>);
+          const id = Number((payload as { check_run_id: number }).check_run_id);
+          const record = checks.find((run) => run.id === id);
+          if (record) record.conclusion = (payload as { conclusion?: string }).conclusion ?? record.conclusion;
+          return { data: { id } };
+        },
+      },
       listReviews: async () => options.prior ?? [],
       listFiles: async function* () {
         yield { data: options.files ?? [{ filename: "src/app.ts", patch }] };
       },
       getPull: async () => ({
         data: {
-          head: { sha: options.head }, base: { sha: "b".repeat(40) }, state: "open", draft: false,
+          head: { sha: options.head }, base: { sha: "b".repeat(40) }, state: "open", draft: options.draft ?? false,
           body: pull.body, url: "https://github.com/acme/app/pull/7",
         },
       }),
@@ -133,6 +167,111 @@ describe("publishing the review body (P1-06, P1-09)", () => {
     expect(String(s.created[0].body)).toContain("`src/app.ts:9` (outside diff)");
     expect(String(s.created[0].body)).toContain("Not in the patch.");
     expect(String(s.created[0].body)).toContain("**Suggested fix:**   return 1;");
+  });
+});
+
+describe("the review status check (P2-02)", () => {
+  it("creates exactly one check run per head and never a second one", async () => {
+    const head = randomBytes(20).toString("hex");
+    const s = stub({ head });
+    const first = await upsertReviewCheck(s.client.checks!, job(head), review());
+    expect(first).toEqual({ id: 900, created: true });
+    expect(s.checkCreates).toEqual([{
+      owner: "acme", repo: "app", name: reviewCheckName, head_sha: head, status: "completed",
+      conclusion: "failure",
+      output: {
+        title: "Open Greptile: 1 finding to review",
+        summary: "1 finding needs attention before merge (highest severity P1). The details are in the review comments and on the dashboard.",
+      },
+    }]);
+    // Nothing from the review body, a path or a source line may reach a check run.
+    expect(JSON.stringify(s.checkCreates)).not.toMatch(/src\/app|Return type|expects a number|return 120/);
+
+    // A rerun of the same head updates that run instead of opening another.
+    const second = await upsertReviewCheck(s.client.checks!, job(head), review({ verdict: "clean", findings: [], confidence: 5 }));
+    expect(second).toEqual({ id: 900, created: false });
+    expect(s.checkCreates).toHaveLength(1);
+    expect(s.checkUpdates).toHaveLength(1);
+    expect(s.checkUpdates[0]).toMatchObject({ check_run_id: 900, conclusion: "success" });
+    expect(s.checkUpdates[0]).not.toHaveProperty("head_sha");
+    expect(s.checks).toEqual([expect.objectContaining({ conclusion: "success" })]);
+  });
+
+  it("maps the verdict onto the conclusion, with neutral for an incomplete review", () => {
+    const facts = (verdict: StoredReview["verdict"]) => reviewCheckFacts({ verdict, findings: [], outsideDiff: [] });
+    expect(facts("clean").conclusion).toBe("success");
+    expect(facts("findings").conclusion).toBe("failure");
+    expect(facts("incomplete").conclusion).toBe("neutral");
+    // A clean review has no findings and still gets a green check.
+    expect(facts("clean").title).toContain("no actionable findings");
+  });
+
+  it("closes the older head's run as superseded when a newer head arrives", async () => {
+    const oldHead = randomBytes(20).toString("hex");
+    const s = stub({ head: oldHead });
+    await upsertReviewCheck(s.client.checks!, job(oldHead), review());
+    expect(s.checks).toHaveLength(1);
+
+    expect(await supersedeReviewCheck(s.client.checks!, job(oldHead))).toBe(true);
+    expect(s.checkUpdates.at(-1)).toMatchObject({
+      check_run_id: 900, status: "completed", conclusion: "neutral",
+      output: { title: "Open Greptile: superseded" },
+    });
+    expect(s.checkCreates).toHaveLength(1);
+
+    // The new head gets its own single run.
+    const newHead = randomBytes(20).toString("hex");
+    await upsertReviewCheck(s.client.checks!, job(newHead), review({ summary: "Second review." }));
+    expect(s.checkCreates).toHaveLength(2);
+    expect(s.checkCreates[1]).toMatchObject({ head_sha: newHead, conclusion: "failure" });
+  });
+
+  it("reports the check for every publish path, including one that was already posted", async () => {
+    const head = randomBytes(20).toString("hex");
+    const s = stub({ head });
+    await publishReviewWith(s.client, job(head), review(), async () => {});
+    expect(s.checkCreates).toHaveLength(1);
+    // A repeated publish finds the saved review and still refreshes the check.
+    await publishReviewWith(s.client, job(head), review(), async () => {});
+    expect(s.checkCreates).toHaveLength(1);
+    expect(s.checkUpdates).toHaveLength(1);
+  });
+
+  it("does not fail a publish that already succeeded when the checks API is down", async () => {
+    const head = randomBytes(20).toString("hex");
+    const s = stub({ head });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    s.client.checks!.createCheckRun = async () => {
+      throw Object.assign(new Error("checks unavailable"), { status: 502 });
+    };
+    await expect(publishReviewWith(s.client, job(head), review(), async () => {})).resolves.toBe(1234);
+    expect(s.created).toHaveLength(1);
+    expect(String(warn.mock.calls[0][0])).toContain("acme/app#7");
+    warn.mockRestore();
+  });
+});
+
+describe("draft reviews (P2-04)", () => {
+  it("publishes a draft review as a comment, never as an approval", async () => {
+    const head = randomBytes(20).toString("hex");
+    const s = stub({ head, draft: true });
+    const draftJob = { ...job(head), draft: true };
+    await expect(publishReviewWith(s.client, draftJob, review(), async () => {})).resolves.toBe(1234);
+    expect(s.created).toHaveLength(1);
+    expect(s.created[0].event).toBe("COMMENT");
+    // Nothing in the publish payload can approve a draft, whatever the verdict.
+    expect(JSON.stringify(s.created)).not.toContain("APPROVE");
+    expect(JSON.stringify(s.created)).not.toContain("REQUEST_CHANGES");
+    // The status check reports the verdict; it is not an approval either.
+    expect(s.checkCreates[0]).toMatchObject({ conclusion: "failure", head_sha: head });
+  });
+
+  it("refuses to publish a job that was not opened from a draft against a draft revision", async () => {
+    const head = randomBytes(20).toString("hex");
+    const s = stub({ head, draft: true });
+    await expect(publishReviewWith(s.client, job(head), review(), async () => {}))
+      .rejects.toMatchObject({ code: "stale_revision" });
+    expect(s.created).toEqual([]);
   });
 });
 

@@ -1,4 +1,6 @@
+import { performance } from "node:perf_hooks";
 import { Repository, type Patch } from "./git.ts";
+import { filterReason, type PullRequestFacts } from "./filters.ts";
 import {
   diffQuery, questionTerms, repositoryKnowledge, retrieveContext, rulesFor, searchTerms, snapshotKey, sourceAllowed,
   SourceIndex, type ContextSnippet, type SemanticSearch,
@@ -13,6 +15,8 @@ import type { Finding, InlineFinding, ReviewOptions, ReviewResult } from "./type
 export { answerReviewQuestion } from "./providers.ts";
 export { ReviewEngineError } from "./types.ts";
 export type { Finding, InlineFinding, Provider, ReviewOptions, ReviewResult } from "./types.ts";
+export type { PullRequestFacts } from "./filters.ts";
+export { filterReason } from "./filters.ts";
 export type { ReviewDiff, ReviewDiffFile } from "./diff.ts";
 export type { SemanticSearch } from "./context.ts";
 
@@ -25,6 +29,31 @@ const SNIPPETS_PER_FILE = 4;
 const MAX_CHAT_SNIPPETS = 6;
 const MAX_CHAT_CONTEXT_CHARS = 4000;
 const MAX_DIAGRAM_SOURCE = 8_000;
+
+/**
+ * Decides, before any index or model work, whether this pull request should be
+ * reviewed at all (P2-03, P2-04). Returns the reason it was skipped, formatted
+ * for the dashboard, or undefined when the review should run.
+ *
+ * The policy is read from the pull request's base commit, like the review's own
+ * rules, so a pull request cannot change the filters that judge it.
+ */
+export async function reviewPreflight(options: {
+  repositoryPath: string;
+  head: string;
+  policyRef?: string;
+  facts?: PullRequestFacts;
+  draft?: boolean;
+  signal?: AbortSignal;
+}): Promise<string | undefined> {
+  const repository = new Repository(options.repositoryPath, options.signal);
+  const policy = new ReviewPolicy();
+  const ref = options.policyRef ?? options.head;
+  await policy.load(repository, await repository.tree(ref));
+  if (options.draft && !policy.reviewDrafts()) return "draft";
+  const match = policy.filter(options.facts ?? {});
+  return match && filterReason(match);
+}
 
 export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
   const repository = new Repository(options.repositoryPath, options.signal);
@@ -84,6 +113,9 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
   let snippets: ContextSnippet[];
   const related: Array<{ label: string; snippets: ContextSnippet[] }> = [];
   const terms = [...new Set(patches.flatMap(searchTerms))].slice(0, 32);
+  // The index stage covers building this snapshot's retrieval indexes and the
+  // context search itself, which is what the three-minute budget spends on disk.
+  const indexStarted = performance.now();
   const index = new SourceIndex(options.indexPath, snapshotKey(head));
   try {
     await index.update(repository, headTree, (path) => policy.allowed(path));
@@ -113,6 +145,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
       relatedIndex.close();
     }
   }
+  options.record?.("index", performance.now() - indexStarted);
 
   const reviewedPaths = patches.map(({ file }) => file.path);
   const rules = [...await rulesFor(repository, rulesTree, reviewedPaths), ...policy.rules(reviewedPaths)];
@@ -122,6 +155,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
     ...await repositoryKnowledge(repository, rulesTree, (path) => policy.allowed(path)),
   ].slice(0, 6).map(({ title, content }) => ({ title: title.slice(0, 120), content: content.slice(0, 2000) }));
   const summarySettings = policy.summary(patches.map(({ file }) => file.path));
+  const modelStarted = performance.now();
   const result = await modelReview(options.provider, JSON.stringify({
     patches: patches.map(({ file, text }) => ({ path: file.path, diff: text })),
     context: snippets,
@@ -132,6 +166,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
     diagramRequested: summarySettings.sections.diagram.enabled && patches.length > 1,
     extrasRequested: options.extras === true,
   }), options.signal);
+  options.record?.("model", performance.now() - modelStarted);
 
   return {
     ...verifyResult(patches, snippets, result, policy, skipped, options.extras === true, summarySettings),
@@ -259,6 +294,7 @@ function verifyResult(
   const outsideDiff: Finding[] = [];
   const seen = new Set<string>();
   let rejected = 0;
+  let nitpicks = 0;
   const sorted = response.findings.slice(0, 100).sort((a, b) => severityRank[a.severity] - severityRank[b.severity]);
 
   for (const finding of sorted) {
@@ -285,6 +321,15 @@ function verifyResult(
       continue;
     }
     if (severityRank[finding.severity] > severityRank[policy.minimumSeverity(finding.path)]) continue;
+    // Comment types and nitpicks are applied after the citation and severity
+    // checks, so a disabled type never reaches the store, the dashboard or the
+    // published body (P2-05). A finding that fails validation is still counted
+    // as unverified rather than hidden by a comment setting.
+    if (!policy.commentTypes(finding.path).has(finding.category)) continue;
+    if (finding.nitpick) {
+      if (nitpicks >= policy.nitpickLimit(finding.path)) continue;
+      nitpicks++;
+    }
     const key = JSON.stringify([finding.path, finding.side, finding.line]);
     if (seen.has(key)) continue;
     seen.add(key);

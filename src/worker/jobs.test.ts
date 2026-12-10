@@ -4,11 +4,18 @@ import type { Job } from './types.ts';
 const mocks = vi.hoisted(() => ({
   request: vi.fn(),
   publish: vi.fn(),
+  reportCheck: vi.fn(),
+  supersedeCheck: vi.fn(),
   syncDescription: vi.fn(),
   answerThread: vi.fn(),
   save: vi.fn(),
   saveBadge: vi.fn(),
+  timings: vi.fn(),
   review: vi.fn(),
+  preflight: vi.fn(),
+  filterReason: vi.fn(),
+  clearReason: vi.fn(),
+  facts: vi.fn(),
   settings: vi.fn(),
   fetch: vi.fn(),
 }));
@@ -18,9 +25,19 @@ vi.mock('./remote.ts', () => ({ request: mocks.request }));
 vi.mock('./github.ts', () => ({
   publishReview: mocks.publish,
   syncSummaryDescription: mocks.syncDescription,
+  reportReviewCheck: mocks.reportCheck,
+  supersedeReviewCheckFor: mocks.supersedeCheck,
   answerThread: mocks.answerThread,
   fetchRepository: mocks.fetch,
-  WorkerError: class extends Error {},
+  WorkerError: class extends Error {
+    code: string;
+    retry: boolean;
+    constructor(code: string, retry = false) {
+      super(code);
+      this.code = code;
+      this.retry = retry;
+    }
+  },
 }));
 vi.mock('./store.ts', () => ({
   getKnowledge: () => 'Private repo rule',
@@ -28,10 +45,15 @@ vi.mock('./store.ts', () => ({
   settingsFor: mocks.settings,
   saveReview: mocks.save,
   saveBadge: mocks.saveBadge,
+  saveTimings: mocks.timings,
   saveOverview: vi.fn(),
+  loadPullFacts: mocks.facts,
+  saveFilterReason: mocks.filterReason,
+  clearFilterReason: mocks.clearReason,
 }));
 vi.mock('../review/index.ts', () => ({
   runReview: mocks.review,
+  reviewPreflight: mocks.preflight,
   ReviewEngineError: class extends Error {},
 }));
 
@@ -59,6 +81,8 @@ beforeEach(() => {
   });
   mocks.request.mockResolvedValue({ ok: true });
   mocks.publish.mockResolvedValue(12);
+  mocks.preflight.mockResolvedValue(undefined);
+  mocks.facts.mockReturnValue({ labels: ['wip'], author: 'octocat', baseBranch: 'main', title: 'Fix the total', description: 'Body' });
 });
 
 describe('worker and coordinator boundary', () => {
@@ -103,6 +127,65 @@ describe('worker and coordinator boundary', () => {
     expect(mocks.publish).not.toHaveBeenCalled();
     expect(mocks.syncDescription).toHaveBeenCalledWith(job, expect.objectContaining({ summary: 'Clean' }), expect.any(Function));
     expect(mocks.request).toHaveBeenLastCalledWith('finish', expect.objectContaining({ status: 'completed', findingCount: 0 }));
+  });
+
+  it('records fetch, index, model and publish stage timings on the worker', async () => {
+    mocks.settings.mockReturnValue({ provider: 'ollama', mode: 'automatic' });
+    // The review engine reports its own stages through `record`; the worker wraps fetch and publish.
+    mocks.review.mockImplementation(async (options: { record?: (stage: string, ms: number) => void }) => {
+      options.record?.('index', 4_200);
+      options.record?.('model', 51_000);
+      return { summary: 'Private summary', verdict: 'findings', findings: [finding], outsideDiff: [] };
+    });
+    await processJob(job);
+    expect(mocks.timings).toHaveBeenCalledOnce();
+    const [id, recordedJob, timings] = mocks.timings.mock.calls[0] as [string, Job, Record<string, number>];
+    expect(id).toBe('job:1');
+    expect(recordedJob).toEqual(job);
+    expect(timings).toMatchObject({ index: 4_200, model: 51_000, publish: expect.any(Number) });
+    expect(timings.fetch).toBeGreaterThanOrEqual(0);
+    // Percentiles are computed from these numbers; Convex still sees counts and codes only.
+    expect(JSON.stringify(mocks.request.mock.calls)).not.toMatch(/index|model|publish/);
+  });
+
+  it('reports a check run for a clean automatic review and closes it when the head is superseded', async () => {
+    mocks.settings.mockReturnValue({ provider: 'ollama', mode: 'automatic' });
+    mocks.review.mockResolvedValue({ summary: 'Clean', verdict: 'clean', findings: [], outsideDiff: [] });
+    await processJob(job);
+    expect(mocks.reportCheck).toHaveBeenCalledWith(job, expect.objectContaining({ verdict: 'clean' }));
+
+    // A stale job finds a newer head when it re-reads the pull request.
+    const { WorkerError } = await import('./github.ts');
+    mocks.fetch.mockRejectedValue(new WorkerError('stale_revision'));
+    await processJob({ ...job, generation: 2 });
+    expect(mocks.supersedeCheck).toHaveBeenCalledWith(expect.objectContaining({ generation: 2 }));
+    expect(mocks.request).toHaveBeenLastCalledWith('finish', expect.objectContaining({ status: 'superseded' }));
+  });
+
+  it('finishes a filtered pull request without indexing, calling the model or publishing', async () => {
+    mocks.settings.mockReturnValue({ provider: 'ollama', mode: 'automatic' });
+    mocks.preflight.mockResolvedValue('label: wip');
+    await processJob(job);
+
+    // The decision is made from the worker-held PR facts and the base-branch policy.
+    expect(mocks.preflight).toHaveBeenCalledWith(expect.objectContaining({
+      head: job.head, draft: false, facts: expect.objectContaining({ labels: ['wip'] }),
+    }));
+    expect(mocks.filterReason).toHaveBeenCalledWith('job', 'label: wip');
+    expect(mocks.review).not.toHaveBeenCalled();
+    expect(mocks.publish).not.toHaveBeenCalled();
+    expect(mocks.timings).not.toHaveBeenCalled();
+    // The preflight skips the lease renew as well: finishing with the live lease is enough.
+    expect(mocks.request.mock.calls).toEqual([
+      ['finish', { id: 'job', lease: 'lease', status: 'filtered', draft: false }],
+    ]);
+    // The matched pattern stays on the worker; the coordinator only learns the outcome.
+    expect(JSON.stringify(mocks.request.mock.calls)).not.toContain('wip');
+  });
+
+  it('clears an old filter reason when a rerun is no longer filtered', async () => {
+    await processJob(job);
+    expect(mocks.clearReason).toHaveBeenCalledWith('job');
   });
 
   it('publishes directly to GitHub only in automatic mode', async () => {

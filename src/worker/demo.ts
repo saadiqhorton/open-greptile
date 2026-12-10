@@ -1,5 +1,8 @@
 import type { Job } from './types.ts';
 import type { ReviewDiff, ReviewResult } from '../review/index.ts';
+import type { StageTimings } from './timings.ts';
+import type { Repository } from '../review/git.ts';
+import { ReviewPolicy } from '../review/policy.ts';
 
 const now = Date.now();
 export const demoJobs: Job[] = [
@@ -8,7 +11,7 @@ export const demoJobs: Job[] = [
   ['billing', 139, 'completed', 0, undefined, 'Add ledger export for monthly close', 'jules-kim', 3],
   ['web-console', 91, 'queued', undefined, undefined, 'Improve keyboard navigation in command menu', 'sam-rivera', 2],
   ['web-console', 80, 'failed', undefined, undefined, 'Retry failed image uploads', 'alex-owens', 5],
-  ['billing', 137, 'superseded', undefined, undefined, 'Add refund event reconciliation', 'maria-chen', 4],
+  ['billing', 137, 'filtered', undefined, undefined, 'Bump the lockfile and reformat generated fixtures', 'dependabot[bot]', 4],
   // Older reviews: they push the history past one 20-job inbox page so "Load more" and deep links to page two can be exercised.
   ['web-console', 79, 'completed', 0, 4102, 'Debounce saved search requests', 'alex-owens', 2],
   ['billing', 78, 'completed', 1, 4101, 'Round tax totals per line item', 'jules-kim', 3],
@@ -36,7 +39,53 @@ export const demoJobs: Job[] = [
   findingCount: typeof findingCount === 'number' ? findingCount : undefined, reviewId: typeof reviewId === 'number' ? reviewId : undefined,
   title: String(title), author: String(author), changedFiles: Number(changedFiles), baseBranch: 'main',
   errorCode: status === 'failed' ? 'provider_unavailable' : undefined,
+  // One demo job finished as `filtered`, so the inbox has a row that explains a filter (P2-03).
+  filterReason: status === 'filtered' ? 'author: dependabot[bot]' : undefined,
 }));
+
+/**
+ * Demo stage timings (P2-01). Demo mode runs no model, so these rows are a
+ * fixture rather than a measurement: they mirror a measured run of the real
+ * pipeline on a fixture repository (git fetch, SQLite index, fake provider) so
+ * `GET /api/stats` and the report have the same shape as a live worker.
+ */
+export const demoTimings: StageTimings[] = [
+  { fetch: 4210, index: 1840, model: 61_200, publish: 1310 },
+  { fetch: 2860, index: 940, model: 42_800, publish: 980 },
+  { fetch: 7320, index: 3110, model: 96_400, publish: 2240 },
+  { fetch: 1980, index: 620, model: 28_400, publish: 760 },
+  { fetch: 3540, index: 1220, model: 51_900, publish: 1180 },
+  { fetch: 6120, index: 2480, model: 88_700, publish: 1910 },
+  { fetch: 2410, index: 780, model: 35_600, publish: 890 },
+  { fetch: 5080, index: 1560, model: 72_300, publish: 1470 },
+  { fetch: 3120, index: 1010, model: 47_100, publish: 1050 },
+  { fetch: 4470, index: 2130, model: 64_800, publish: 1620 },
+  { fetch: 2640, index: 850, model: 39_200, publish: 940 },
+  { fetch: 5890, index: 2740, model: 82_500, publish: 2030 },
+];
+
+/**
+ * The policy the demo rule tester reads (P2-06). A live worker reads
+ * `.greptile/config.json` from the repository's own clone; demo mode has no
+ * checkout, so it loads this fixture through the same ReviewPolicy loader.
+ */
+const demoPolicyConfig = {
+  commentTypes: ['logic', 'syntax'],
+  nitpickLevel: 'low',
+  rules: [
+    { id: 'money', rule: 'Never use floating point arithmetic for money.', scope: ['src/**'], severity: 'high' },
+    { id: 'docs', rule: 'Document every exported symbol.', scope: ['docs/**'], severity: 'low' },
+  ],
+};
+
+export async function demoPolicy(): Promise<ReviewPolicy> {
+  const path = '.greptile/config.json';
+  const tree = new Map([[path, { path, oid: 'demo', size: JSON.stringify(demoPolicyConfig).length }]]);
+  const repository = { blob: async () => JSON.stringify(demoPolicyConfig) } as unknown as Repository;
+  const policy = new ReviewPolicy();
+  await policy.load(repository, tree);
+  return policy;
+}
 
 export function demoReview(job: Job): ReviewResult {
   const findings: ReviewResult['findings'] = [

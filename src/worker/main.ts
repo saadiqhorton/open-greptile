@@ -2,18 +2,22 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFile, stat } from 'node:fs/promises';
 import { resolve, extname, sep } from 'node:path';
 import { z } from 'zod';
-import { coordinator, defaultProvider, github, mode as defaultMode, providers } from './config.ts';
-import { demoJobs, demoReview } from './demo.ts';
+import { coordinator, dataDir, defaultProvider, github, mode as defaultMode, providers } from './config.ts';
+import { demoJobs, demoPolicy, demoReview, demoTimings } from './demo.ts';
 import { badgeFacts, BadgeCache, renderBadge, reviewJobFor } from './badge.ts';
 import { installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, WorkerError } from './github.ts';
 import { runKey, runWorker } from './jobs.ts';
 import { listJobs, request } from './remote.ts';
 import { answerForReview } from './chat.ts';
-import { getKnowledge, getOverview, loadBadge, loadReview, saveSettings, setKnowledge, settingsFor } from './store.ts';
+import { getKnowledge, getOverview, loadBadge, loadFilterReason, loadReview, saveSettings, setKnowledge, settingsFor } from './store.ts';
 import { reviewFiles } from './review-files.ts';
 import { receiveWebhook } from './webhook.ts';
 import { configuredEmbedder } from './semantic.ts';
+import { slowReviewMs, summarizeTimings, timingStats } from './timings.ts';
 import { repoKey, type Job } from './types.ts';
+import { Repository } from '../review/git.ts';
+import { ReviewPolicy } from '../review/policy.ts';
+import { policyPreview } from '../review/preview.ts';
 
 const demo = process.argv.includes('--demo');
 const host = process.env.DASHBOARD_HOST ?? '127.0.0.1';
@@ -39,6 +43,7 @@ const idSchema = z.object({ id: z.string().regex(/^[\w-]{1,100}$/) });
 const repoSchema = z.object({ owner: z.string(), repo: z.string() });
 const settingsSchema = repoSchema.extend({ mode: z.enum(['preview', 'automatic']).nullish(), provider: z.enum(['ollama', 'openai', 'anthropic', 'codex-agent', 'claude-code']).nullish() });
 const knowledgeSchema = repoSchema.extend({ content: z.string().max(30_000) });
+const previewSchema = repoSchema.extend({ diff: z.string().trim().min(1).max(40_000) });
 const chatSchema = z.object({
   question: z.string().trim().min(1).max(1500),
   findingIndex: z.number().int().min(0).max(11).optional(),
@@ -67,7 +72,15 @@ async function parseBody<T>(req: IncomingMessage, schema: z.ZodType<T>) {
 }
 
 async function history() {
-  return demo ? demoJobs : configured ? await listJobs() : [];
+  if (demo) return demoJobs;
+  if (!configured) return [];
+  const jobs = await listJobs();
+  // The reason a job was filtered is worker data: the coordinator stores the
+  // outcome, not the rule that produced it (P2-03).
+  return jobs.map((job) => {
+    const filterReason = loadFilterReason(job.id);
+    return filterReason ? { ...job, filterReason } : job;
+  });
 }
 
 const historyPageSize = 20;
@@ -78,6 +91,27 @@ function historyLimit(value: string | null) {
   const parsed = Number(value);
   if (value === null || !Number.isInteger(parsed) || parsed < 1) return historyPageSize;
   return Math.min(parsed, historyMaxLimit);
+}
+
+/**
+ * The policy in force for a repository, read from the head of its newest review.
+ * The worker keeps a bare clone per repository, so the tester sees the same
+ * config a review would (P2-06).
+ */
+async function repositoryPolicy(owner: string, repo: string) {
+  if (!/^[\w-]+$/.test(owner) || !/^[\w.-]+$/.test(repo) || ['.', '..'].includes(repo)) return undefined;
+  const jobs = (await history()).filter((job) => repoKey(job.owner, job.repo) === repoKey(owner, repo));
+  const job = jobs.find((item) => item.status === 'completed') ?? jobs[0];
+  if (!job) return undefined;
+  try {
+    const repository = new Repository(resolve(dataDir, 'git', owner.toLowerCase(), repo.toLowerCase()));
+    const head = await repository.resolve(job.head);
+    const policy = new ReviewPolicy();
+    await policy.load(repository, await repository.tree(head));
+    return policy;
+  } catch {
+    return undefined;
+  }
 }
 
 async function dashboardRepos() {
@@ -105,6 +139,19 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
       try { return { ...job, ...await pullRequestSummary(job, index < historyPageSize ? 60_000 : 600_000) }; } catch { return job; }
     }));
     return respond(res, 200, { jobs: enriched, hasMore: jobs.length > limit, worker: { mode: defaultMode, provider: defaultProvider, active: demo || configured, configured, demo } });
+  }
+  if (method === 'GET' && path === '/api/stats') {
+    // Stage timings are measured and stored on this worker (P2-01). Percentiles
+    // are nearest-rank, so every number is one review's real measurement.
+    const summary = demo ? summarizeTimings(demoTimings) : timingStats();
+    return respond(res, 200, { ...summary, slowMs: slowReviewMs, window: demo ? demoTimings.length : 200, demo });
+  }
+  if (method === 'POST' && path === '/api/policy/preview') {
+    // The rule tester answers from the policy alone, with no model call (P2-06).
+    const { owner, repo, diff } = await parseBody(req, previewSchema);
+    const policy = demo ? await demoPolicy() : await repositoryPolicy(owner, repo);
+    if (!policy) return respond(res, 409, { error: 'preview_unavailable' });
+    return respond(res, 200, policyPreview(policy, diff));
   }
   if (method === 'GET' && path === '/api/settings') {
     const repos = new Map((await dashboardRepos()).map(({ owner, repo }) => [repoKey(owner, repo), settingsFor(owner, repo)]));

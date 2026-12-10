@@ -14,6 +14,10 @@ export interface Job {
   author?: string;
   changedFiles?: number;
   baseBranch?: string;
+  /** True when the review was opened from a draft pull request. */
+  draft?: boolean;
+  /** The filter that skipped this pull request, from the worker. */
+  filterReason?: string;
 }
 
 export interface Worker {
@@ -86,6 +90,25 @@ export interface Review {
   draftTests?: string;
 }
 
+/** One row of the rule tester: would this finding be posted, and why not (P2-06). */
+export interface PolicySample {
+  severity: string;
+  category: string;
+  nitpick: boolean;
+  posted: boolean;
+  reason?: string;
+  comment?: string;
+}
+
+export interface PolicyPreview {
+  files: string[];
+  rules: Array<{ path: string; content: string; appliesTo: string[] }>;
+  minimumSeverity: Record<string, string>;
+  commentTypes: string[];
+  nitpickLimit: number | "unlimited";
+  samples: PolicySample[];
+}
+
 export interface Provider {
   id: string;
   label: string;
@@ -116,6 +139,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
       chat_unavailable: "The PR chat could not reach the review provider. Check provider credentials and retry.",
       tour_unavailable: "The code tour could not be generated. Check provider credentials and retry.",
       stale_revision: "This pull request has new commits. Rerun the review before using its chat or tour.",
+      preview_unavailable: "The rule tester needs a reviewed repository on this worker. Review a pull request first.",
     };
     throw new Error(messages[body.error ?? ""] ?? `The worker returned HTTP ${response.status}.`);
   }

@@ -48,6 +48,7 @@ function setup() {
         number: event === "pull_request_review_comment" ? pull?.number : data.number,
         head: head?.sha,
         sourceAt: Date.parse(String(pull?.updated_at)),
+        ...(pull?.draft === true ? { draft: true } : {}),
         ...(event === "pull_request_review_comment" ? { commentId: comment?.id, parentCommentId: comment?.in_reply_to_id } : {}),
       });
       return t.fetch("/worker/enqueue", {
@@ -97,6 +98,44 @@ describe("GitHub delivery and worker leases", () => {
       pulls: await ctx.db.query("pullRequests").take(10),
     })));
     expect(stored).not.toContain("privacy-sentinel");
+  });
+
+  test("keeps one job for a draft and re-queues it when the pull request is ready for review", async () => {
+    const { deliver, worker } = setup();
+    const draft = { ...payload, pull_request: { ...payload.pull_request, draft: true } };
+    expect((await deliver(draft)).status).toBe(200);
+    const draftJob = await (await worker("claim")).json();
+    expect(draftJob).toMatchObject({ draft: true, generation: 1 });
+
+    // The worker's draft preflight finishes the job as filtered (P2-03, P2-04).
+    expect((await worker("finish", { id: draftJob.id, lease: draftJob.lease, status: "filtered", draft: true })).status).toBe(200);
+    let history = await (await worker("history")).json();
+    expect(history).toHaveLength(1);
+    expect(history[0]).toMatchObject({ id: draftJob.id, status: "filtered", draft: true });
+
+    // ready_for_review promotes the same row: one job, one new generation.
+    expect((await deliver({ ...payload, action: "ready_for_review" })).status).toBe(200);
+    history = await (await worker("history")).json();
+    expect(history).toHaveLength(1);
+    expect(history[0]).toMatchObject({ id: draftJob.id, status: "queued", generation: 2 });
+    expect(history[0]).not.toHaveProperty("draft");
+
+    const promoted = await (await worker("claim")).json();
+    expect(promoted).toMatchObject({ id: draftJob.id, attempts: 1, generation: 2 });
+    expect(await (await worker("claim")).json()).toBe(null);
+  });
+
+  test("a draft promotion that lands during the draft preflight keeps the job queued", async () => {
+    const { deliver, worker } = setup();
+    const draft = { ...payload, pull_request: { ...payload.pull_request, draft: true } };
+    await deliver(draft);
+    const job = await (await worker("claim")).json();
+    // The promotion clears the draft flag while the worker is finishing `filtered`.
+    await deliver({ ...payload, action: "ready_for_review" });
+    expect((await worker("finish", { id: job.id, lease: job.lease, status: "filtered", draft: true })).status).toBe(200);
+    const [stored] = await (await worker("history")).json();
+    expect(stored).toMatchObject({ id: job.id, status: "queued" });
+    expect(stored).not.toHaveProperty("findingCount");
   });
 
   test("recovers an expired lease and rejects the old worker's completion", async () => {

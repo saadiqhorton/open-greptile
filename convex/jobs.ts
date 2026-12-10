@@ -13,11 +13,12 @@ function jobView(job: Job, leased = false) {
   const {
     _id, owner, repo, number, head, installationId, status, createdAt, updatedAt,
     attempts, generation, findingCount, severityCounts, reviewId, errorCode, lease, repositoryId,
-    commentId, parentCommentId,
+    commentId, parentCommentId, draft,
   } = job;
   return {
     id: _id, owner, repo, number, head, installationId, status, createdAt, updatedAt,
     attempts, generation, repositoryId,
+    ...(draft === true ? { draft: true } : {}),
     ...(findingCount === undefined ? {} : { findingCount }),
     ...(severityCounts === undefined ? {} : { severityCounts: normalizeSeverityCounts(severityCounts) }),
     ...(commentId === undefined ? {} : { commentId, parentCommentId }),
@@ -53,6 +54,7 @@ export const enqueue = internalMutation({
     repo: v.string(),
     head: v.string(),
     sourceAt: v.number(),
+    draft: v.optional(v.boolean()),
     commentId: v.optional(v.number()),
     parentCommentId: v.optional(v.number()),
   },
@@ -74,6 +76,28 @@ export const enqueue = internalMutation({
 
     const now = Date.now();
     if (existing) {
+      // A draft promoted to ready-for-review keeps its job: the same row is
+      // re-queued instead of a second job being created for the same head (P2-04).
+      if (existing.draft === true && args.draft !== true) {
+        if (existing.status === "filtered" || existing.status === "superseded" || existing.status === "queued") {
+          await ctx.db.patch("reviewJobs", existing._id, {
+            draft: false,
+            status: "queued",
+            availableAt: now,
+            updatedAt: now,
+            generation: existing.generation + 1,
+            attempts: 0,
+            findingCount: undefined,
+            severityCounts: undefined,
+            reviewId: undefined,
+            errorCode: undefined,
+          });
+        } else {
+          // Running or completed: only the flag changes.
+          await ctx.db.patch("reviewJobs", existing._id, { draft: false, updatedAt: Date.now() });
+        }
+        return;
+      }
       // A PR can return to a previously superseded commit after a force push.
       // Require a newer upstream event before reactivating it.
       if (existing.status === "superseded" && existing.sourceAt < sourceAt) {
@@ -168,6 +192,8 @@ export const finish = internalMutation({
   args: {
     ...leaseArgs,
     status: finishStatus,
+    /** The worker's own draft flag, so a promotion during the preflight is not lost. */
+    draft: v.optional(v.boolean()),
     findingCount: v.optional(v.number()),
     severityCounts: v.optional(severityCounts),
     reviewId: v.optional(v.number()),
@@ -177,6 +203,15 @@ export const finish = internalMutation({
     const now = Date.now();
     const job = await activeLease(ctx, args, now);
     if (!job) return false;
+
+    // A promotion that arrived while the draft preflight ran must not lose the
+    // review: the job stays queued instead of finishing as filtered (P2-04).
+    if (args.status === "filtered" && args.draft === true && job.draft !== true) {
+      await ctx.db.patch("reviewJobs", job._id, {
+        status: "queued", lease: undefined, availableAt: now, updatedAt: now,
+      });
+      return true;
+    }
 
     const retry = args.status === "retry" && job.attempts < maxAttempts;
     const status = retry ? "queued" : args.status === "retry" ? "failed" : args.status;
@@ -204,7 +239,7 @@ export const rerun = internalMutation({
   args: { id: v.string() },
   handler: async (ctx, { id }) => {
     const job = await getJob(ctx, id);
-    if (!job || (job.status !== "completed" && job.status !== "failed")) return false;
+    if (!job || !["completed", "failed", "filtered"].includes(job.status)) return false;
     if (await isOlderRevision(ctx, job)) return false;
 
     const now = Date.now();

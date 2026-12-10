@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { request } from './remote.ts';
+import { savePullFacts, type StoredPullFacts } from './store.ts';
 
 const maxWebhookBytes = 1_048_576;
 const githubName = /^[A-Za-z0-9_.-]{1,100}$/;
@@ -15,6 +16,8 @@ type Projection = {
   number: number;
   head: string;
   sourceAt: number;
+  /** True when the pull request is a draft. The worker decides whether to review it (P2-04). */
+  draft?: true;
   commentId?: number;
   parentCommentId?: number;
 };
@@ -57,11 +60,16 @@ export function projectEvent(raw: unknown, allowedInstallationId: number, reply 
     typeof owner !== 'string' || !githubName.test(owner) ||
     typeof repo !== 'string' || !githubName.test(repo) || repo === '.' || repo === '..' ||
     typeof head !== 'string' || !validSha.test(head) || !Number.isFinite(sourceAt) ||
-    pull?.state !== 'open' || pull.draft !== false) {
+    pull?.state !== 'open') {
     return null;
   }
 
-  const metadata = { installationId, repositoryId, owner, repo, number, head, sourceAt };
+  // A draft is enqueued so the worker can decide from the repository policy
+  // (P2-04). Without `reviewDrafts` it finishes as `filtered` without a review.
+  const metadata: Projection = {
+    installationId, repositoryId, owner, repo, number, head, sourceAt,
+    ...(pull.draft === true ? { draft: true as const } : {}),
+  };
   if (!reply) return metadata;
 
   const comment = object(payload.comment);
@@ -72,6 +80,34 @@ export function projectEvent(raw: unknown, allowedInstallationId: number, reply 
     typeof association !== 'string' || !trustedAssociations.has(association) ||
     object(comment?.user)?.type !== 'User') return null;
   return { ...metadata, commentId, parentCommentId };
+}
+
+/**
+ * The pull-request facts the filters need: labels, author, base branch, title
+ * and description. They are read from the same payload that is projected into
+ * the enqueue request, and stay on the worker (P2-03).
+ */
+export function projectFacts(raw: unknown, projection: Projection): StoredPullFacts | undefined {
+  const pull = object(object(raw)?.pull_request);
+  if (!pull) return undefined;
+  const text = (value: unknown, max: number) => (typeof value === 'string' ? value.slice(0, max) : undefined);
+  const labels = Array.isArray(pull.labels)
+    ? pull.labels.map((label) => object(label)?.name).filter((name): name is string => typeof name === 'string')
+      .slice(0, 50).map((name) => name.slice(0, 100))
+    : [];
+  return {
+    owner: projection.owner,
+    repo: projection.repo,
+    number: projection.number,
+    head: projection.head,
+    draft: pull.draft === true,
+    labels,
+    author: text(object(pull.user)?.login, 100),
+    baseBranch: text(object(pull.base)?.ref, 200),
+    title: text(pull.title, 300),
+    description: text(pull.body, 4_000),
+    receivedAt: Date.now(),
+  };
 }
 
 export async function receiveWebhook(input: {
@@ -93,6 +129,13 @@ export async function receiveWebhook(input: {
     return { status: 400 as const };
   }
   const projection = projectEvent(raw, input.allowedInstallationId, input.event === 'pull_request_review_comment');
-  if (projection) await request('enqueue', projection);
+  if (projection) {
+    // A follow-up comment needs no pull-request facts; a review does (P2-03).
+    if (input.event === 'pull_request') {
+      const facts = projectFacts(raw, projection);
+      if (facts) savePullFacts(facts);
+    }
+    await request('enqueue', projection);
+  }
   return { status: 204 as const };
 }
