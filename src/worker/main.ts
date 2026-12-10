@@ -10,6 +10,7 @@ import { runKey, runWorker } from './jobs.ts';
 import { listJobs, request } from './remote.ts';
 import { answerForReview } from './chat.ts';
 import { getKnowledge, getOverview, loadBadge, loadReview, saveSettings, setKnowledge, settingsFor } from './store.ts';
+import { reviewFiles } from './review-files.ts';
 import { receiveWebhook } from './webhook.ts';
 import { configuredEmbedder } from './semantic.ts';
 import { repoKey, type Job } from './types.ts';
@@ -129,12 +130,23 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     setKnowledge(owner, repo, payload.content);
     return respond(res, 200, { ok: true });
   }
+  if (method === 'GET' && path.startsWith('/api/reviews/') && path.endsWith('/files')) {
+    // The reviewed diff is persisted on this worker and served here, never from Convex (P1-01).
+    const id = path.slice('/api/reviews/'.length, -'/files'.length);
+    const job = (await history()).find((item) => item.id === id);
+    if (!job) return respond(res, 404, { error: 'job_not_found' });
+    const result = demo && job.status === 'completed' ? demoReview(job) : loadReview(runKey(job));
+    if (!result) return respond(res, 404, { error: 'review_not_found' });
+    return respond(res, 200, reviewFiles(result));
+  }
   if (method === 'GET' && path.startsWith('/api/reviews/')) {
     const job = (await history()).find(({ id }) => path === '/api/reviews/' + id);
     const result = job && (demo && job.status === 'completed' ? demoReview(job) : loadReview(runKey(job)));
     if (!result) return respond(res, 404, { error: 'review_not_found' });
+    // The diff can be tens of kilobytes, so the review detail leaves it out and the viewer asks /files.
+    const { diff: _diff, ...detail } = result;
     return respond(res, 200, {
-      ...result, findings: result.findings.map((item) => ({ ...item, detail: item.body })),
+      ...detail, findings: result.findings.map((item) => ({ ...item, detail: item.body })),
       outsideDiff: result.outsideDiff.map((item) => ({ ...item, detail: item.body })),
     });
   }

@@ -1,3 +1,4 @@
+import type { ReviewDiff } from "./diff.ts";
 import type { Severity } from "./severity.ts";
 import type { SummarySettings } from "./summary.ts";
 
@@ -36,6 +37,8 @@ export interface ReviewResult {
   knowledgeOverview?: string;
   /** The summary configuration in effect for this review (P1-07, P1-09). */
   summarySettings?: SummarySettings;
+  /** The reviewed diff, persisted by the worker for the dashboard (P1-01). Never sent to Convex. */
+  diff?: ReviewDiff;
 }
 
 export interface RelatedRepository {

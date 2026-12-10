@@ -13,7 +13,8 @@ test("the badge endpoint returns a cached SVG with the verdict and no source", a
   const svg = await response.text();
   expect(svg).toContain("<svg");
   expect(svg).toContain("greptile");
-  expect(svg).toContain("P1 · 2 findings");
+  // The flagship demo review has three findings: two inline and one outside the diff (P1-03).
+  expect(svg).toContain("P1 · 3 findings");
   expect(svg).not.toContain("reconcile");
   expect(svg).not.toContain("src/");
   expect(svg).not.toContain("orders");

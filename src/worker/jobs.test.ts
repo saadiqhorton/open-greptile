@@ -53,7 +53,10 @@ beforeEach(() => {
     repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
     previousDiscussion: { unresolved: [], feedback: [] },
   });
-  mocks.review.mockResolvedValue({ summary: 'Private summary', verdict: 'findings', findings: [finding], outsideDiff: [] });
+  mocks.review.mockResolvedValue({
+    summary: 'Private summary', verdict: 'findings', findings: [finding], outsideDiff: [],
+    diff: { files: [{ path: 'src/private.ts', status: 'M', additions: 1, deletions: 1, patch: 'diff --git a/src/private.ts b/src/private.ts\n+private diff line that must stay local' }], skipped: 0 },
+  });
   mocks.request.mockResolvedValue({ ok: true });
   mocks.publish.mockResolvedValue(12);
 });
@@ -61,7 +64,11 @@ beforeEach(() => {
 describe('worker and coordinator boundary', () => {
   it('stores review content on the worker and reports only counts to Convex', async () => {
     await processJob(job);
-    expect(mocks.save).toHaveBeenCalledWith('job:1', expect.objectContaining({ findings: [finding] }));
+    expect(mocks.save).toHaveBeenCalledWith('job:1', expect.objectContaining({
+      findings: [finding],
+      // The reviewed diff is stored on the worker so the dashboard can show it (P1-01).
+      diff: expect.objectContaining({ files: [expect.objectContaining({ path: 'src/private.ts', status: 'M' })] }),
+    }));
     expect(mocks.saveBadge).toHaveBeenCalledWith('acme', 'app', 42, { verdict: 'findings', findings: 1, highest: 'P1' });
     expect(mocks.publish).not.toHaveBeenCalled();
     expect(mocks.request.mock.calls).toEqual([
@@ -71,6 +78,11 @@ describe('worker and coordinator boundary', () => {
         severityCounts: { p0: 0, p1: 1, p2: 0 }, reviewId: undefined,
       }],
     ]);
+    // No patch, source line or finding text crosses to the coordinator, not even inside a summary.
+    const coordinatorTraffic = JSON.stringify(mocks.request.mock.calls);
+    expect(coordinatorTraffic).not.toContain('private diff line');
+    expect(coordinatorTraffic).not.toContain('diff --git');
+    expect(coordinatorTraffic).not.toContain('src/private.ts');
   });
 
   it('keeps clean automatic PRs quiet and reports a completed job', async () => {

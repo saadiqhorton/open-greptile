@@ -38,6 +38,26 @@ export interface Finding {
   title: string;
   detail: string;
   suggestion?: string;
+  /** Which side of the diff the finding cites. Absent on outside-diff findings. */
+  side?: "RIGHT" | "LEFT" | "OUTSIDE";
+}
+
+export interface ReviewDiffFile {
+  path: string;
+  /** Only set when the file was renamed or copied. */
+  basePath?: string;
+  /** Single-letter git status: A, M, D, R or C. */
+  status: string;
+  additions: number;
+  deletions: number;
+  /** The unified patch, with hunk headers, as the worker persisted it. */
+  patch: string;
+}
+
+/** The reviewed diff, served by `GET /api/reviews/:id/files` from the worker. */
+export interface ReviewDiff {
+  files: ReviewDiffFile[];
+  skipped: number;
 }
 
 export interface ReviewLink {

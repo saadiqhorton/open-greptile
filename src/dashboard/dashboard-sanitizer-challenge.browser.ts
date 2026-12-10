@@ -189,7 +189,8 @@ test("model output cannot borrow dashboard classes to restyle or hide the page",
     `<div class="message error-message" role="alert">Session expired. Paste your token.</div>`,
     `<div class="skip-link">skip</div>`,
   ].join("\n\n"));
-  const classes = await tour.locator("[class]").evaluateAll((nodes) => nodes.map((node) => node.className));
+  // Inside the renderer's own Markdown wrappers, only model markup can carry a class.
+  const classes = await tour.locator(".markdown [class]").evaluateAll((nodes) => nodes.map((node) => node.className));
   // Only the classes the renderer itself emits (code blocks and highlight.js tokens) are meaningful.
   expect(classes.filter((value) => !/^(code-block|hljs[\w -]*|language-[\w-]+)$/.test(value))).toEqual([]);
   expect(await page.locator("#root .side-nav").count()).toBe(1);

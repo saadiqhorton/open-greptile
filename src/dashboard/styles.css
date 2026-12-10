@@ -401,3 +401,68 @@ input::placeholder, textarea::placeholder { color: var(--quiet); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
 }
+
+/* Full diff (P1-02 to P1-04). Structure only: every colour is a token, so a design pass can
+   re-skin the viewer without touching the components. */
+.diff-panel { padding-top: 16px; }
+.diff-note { margin: 0 0 10px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.diff-layout { display: grid; grid-template-columns: minmax(0, 190px) minmax(0, 1fr); gap: 14px; align-items: start; }
+.diff-tree { position: sticky; top: 44px; display: grid; gap: 6px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-soft); }
+.diff-tree-label { color: var(--muted); font-size: 11px; font-weight: 500; }
+.diff-tree ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.diff-tree-item { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 4px 6px; width: 100%; padding: 5px 6px; border: 0; border-radius: 4px; color: var(--text-secondary); background: transparent; font-size: 12px; text-align: left; }
+.diff-tree-item:hover { background: var(--surface-hover); }
+.diff-tree-item[aria-selected="true"] { box-shadow: inset 2px 0 var(--forest); color: var(--text); background: var(--surface-selected); }
+.diff-tree-path { overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 11px; }
+.diff-tree-stats { grid-column: 2; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.diff-tree-outside { width: max-content; color: var(--accent-ink); font-size: 12px; text-decoration: underline; text-underline-offset: 2px; }
+.diff-file { overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); }
+.diff-file + .diff-file { margin-top: 10px; }
+.diff-file-head { margin: 0; font-size: inherit; }
+.diff-file-toggle { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px; padding: 6px 10px; border: 0; color: var(--text-secondary); background: var(--surface-soft); font-size: 12px; text-align: left; }
+.diff-file-toggle:hover { background: var(--surface-hover); }
+.diff-file-chevron { color: var(--muted); font-size: 10px; }
+.diff-file-path { flex: 1 1 auto; min-width: 0; color: var(--text); font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; }
+.diff-file-stats { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.diff-additions { color: var(--green-ink); }
+.diff-deletions { color: var(--red-ink); }
+.diff-file-status { display: inline-grid; place-items: center; min-width: 16px; height: 16px; padding: 0 3px; border-radius: 4px; color: var(--neutral-ink); background: var(--neutral-soft); font-family: var(--font-mono); font-size: 10px; font-weight: 600; }
+.diff-file-status[data-status="A"] { color: var(--green-ink); background: var(--green-soft); }
+.diff-file-status[data-status="D"] { color: var(--red-ink); background: var(--red-soft); }
+.diff-file-status[data-status="R"] { color: var(--amber-ink); background: var(--amber-soft); }
+.diff-body { overflow-x: auto; }
+.diff-lines { width: max-content; min-width: 100%; margin: 0; padding: 4px 0; list-style: none; font-family: var(--font-mono); font-size: 12px; line-height: 1.6; }
+.diff-row { display: grid; grid-template-columns: 38px 38px 14px minmax(0, 1fr); align-items: start; }
+.diff-row[data-kind="add"] { background: var(--green-soft); }
+.diff-row[data-kind="delete"] { background: var(--red-soft); }
+.diff-row[data-kind="hunk"] { grid-template-columns: minmax(0, 1fr); border-block: 1px solid var(--code-border); background: var(--surface-soft); }
+.diff-row[data-kind="hunk"] .diff-code { color: var(--muted); }
+.diff-row[data-kind="note"] { grid-template-columns: minmax(0, 1fr); }
+.diff-row[data-kind="note"] .diff-code { color: var(--muted); font-style: italic; }
+.diff-row[data-target="line"] { outline: 2px solid var(--focus); outline-offset: -2px; }
+.diff-gutter { padding-right: 6px; color: var(--quiet); font-variant-numeric: tabular-nums; text-align: right; user-select: none; }
+.diff-sign { padding: 0 6px; color: var(--muted); user-select: none; }
+.diff-row[data-kind="add"] .diff-sign { color: var(--green-ink); }
+.diff-row[data-kind="delete"] .diff-sign { color: var(--red-ink); }
+.diff-code { padding-right: 12px; color: var(--code-text); white-space: pre; }
+.diff-lines > .finding-card { margin: 10px 12px 12px 52px; padding: 12px 14px; border: 1px solid var(--border); border-left: 3px solid var(--amber-ink); border-radius: var(--radius-sm); background: var(--surface-soft); }
+.diff-lines > .finding-card[data-severity="P0"], .diff-lines > .finding-card[data-severity="P1"],
+.diff-lines > .finding-card[data-severity="critical"], .diff-lines > .finding-card[data-severity="high"] { border-left-color: var(--red-ink); }
+.diff-lines > .finding-card[data-severity="low"] { border-left-color: var(--green-ink); }
+.diff-lines > .finding-card[data-severity="P2"] { border-left-color: var(--amber-ink); }
+.diff-lines > .finding-card[data-target] { border-color: var(--focus); box-shadow: inset 2px 0 var(--focus); }
+.diff-outside { margin-top: 20px; padding-top: 12px; border-top: 1px solid var(--border); }
+.diff-empty-file { padding: 10px 12px; color: var(--muted); font-size: 12px; }
+.tour-section + .tour-section { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
+.tour-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 4px; }
+.tour-section-head code { color: var(--text); font-family: var(--font-mono); font-size: 13px; }
+.chat-finding-links { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+.chat-finding-label { color: var(--muted); font-size: 11px; font-weight: 500; }
+.chat-finding-link { padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; color: var(--text-secondary); background: var(--neutral-soft); font-family: var(--font-mono); font-size: 11px; }
+.chat-finding-link:hover { background: var(--surface-hover); }
+
+@media (max-width: 640px) {
+  .diff-layout { grid-template-columns: minmax(0, 1fr); }
+  .diff-tree { position: static; }
+  .diff-lines > .finding-card { max-width: calc(100vw - 56px); margin-left: 12px; }
+}

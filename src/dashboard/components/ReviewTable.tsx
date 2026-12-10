@@ -11,8 +11,12 @@ interface ReviewTableProps {
   /** The review named in the URL. */
   selectedId?: string;
   tab: ReviewTab;
+  /** The file and line a deep link asks the diff tab to open. */
+  file?: string;
+  line?: number;
   onSelect: (id: string, mode?: "push" | "replace") => void;
   onTabChange: (tab: ReviewTab) => void;
+  onOpenFinding: (review: string, file: string, line?: number) => void;
   /** True while older pages are loaded to find a deep-linked review. */
   resolving: boolean;
   hasMore: boolean;
@@ -41,7 +45,7 @@ export function BoardSkeleton() {
   );
 }
 
-export function ReviewTable({ jobs, refresh, selectedId, tab, onSelect, onTabChange, resolving, hasMore, loadingMore, onLoadMore, windowLimit, onConnect }: ReviewTableProps) {
+export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSelect, onTabChange, onOpenFinding, resolving, hasMore, loadingMore, onLoadMore, windowLimit, onConnect }: ReviewTableProps) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "attention" | "active" | "clean">("all");
   const listRef = useRef<HTMLDivElement>(null);
@@ -141,7 +145,7 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, onSelect, onTabCha
         {atWindow && <p className="inbox-window-note">Only the newest {windowLimit} reviews are shown. This inbox is limited to the {windowLimit} newest jobs Convex keeps, so older reviews are not listed here.</p>}
       </aside>
       <div className="review-pane" ref={paneRef} role="region" aria-label="Selected pull request">
-        {selected ? <ReviewDetail key={selected.id} job={selected} refresh={refresh} tab={tab} onTabChange={onTabChange} /> : <div className="review-select-state"><h3>Select a pull request</h3><p>Choose a review from the list to see its readiness, findings, code tour and chat.</p></div>}
+        {selected ? <ReviewDetail key={selected.id} job={selected} refresh={refresh} tab={tab} onTabChange={onTabChange} file={file} line={line} onOpenFinding={onOpenFinding} /> : <div className="review-select-state"><h3>Select a pull request</h3><p>Choose a review from the list to see its readiness, findings, code tour and chat.</p></div>}
       </div>
     </section>
   );

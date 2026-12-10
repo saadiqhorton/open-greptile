@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { errorMessage, update } from "../api";
 import type { Finding, Job } from "../api";
+import { findingReferences } from "../diff";
 import { Markdown } from "./Markdown";
 
-export function PRChat({ job, findings, findingIndex, initialPrompt, hidden, id, labelledBy }: { job: Job; findings: Finding[]; findingIndex?: number; initialPrompt?: string; hidden: boolean; id: string; labelledBy: string }) {
+export function PRChat({ job, findings, findingIndex, initialPrompt, onOpenFinding, hidden, id, labelledBy }: { job: Job; findings: Finding[]; findingIndex?: number; initialPrompt?: string; onOpenFinding?: (file: string, line: number) => void; hidden: boolean; id: string; labelledBy: string }) {
   const [messages, setMessages] = useState<Array<{ role: "user" | "assistant"; content: string; demo?: boolean }>>([]);
   const [question, setQuestion] = useState("");
   const [sending, setSending] = useState(false);
@@ -45,7 +46,17 @@ export function PRChat({ job, findings, findingIndex, initialPrompt, hidden, id,
       {findingIndex !== undefined && findings[findingIndex] && <div className="chat-context"><strong>{findings[findingIndex].title}</strong><code>{findings[findingIndex].path}:{findings[findingIndex].line}</code></div>}
       <div className="chat-transcript" aria-live="polite">
         {!messages.length && <div className="chat-welcome"><span className="select-state-mark" aria-hidden="true">AI</span><strong>Ask a question about this change</strong><p>Answers use this PR’s diff, review, and repository context.</p></div>}
-        {messages.map((message, index) => <article className={`chat-message ${message.role}`} key={`${message.role}-${index}`}><span>{message.role === "user" ? "You" : "Review agent"}{message.demo ? " · demo fixture" : ""}</span>{message.role === "assistant" ? <Markdown className="chat-answer" source={message.content} /> : <p>{message.content}</p>}</article>)}
+        {messages.map((message, index) => {
+          const references = message.role === "assistant" ? findingReferences(message.content, findings) : [];
+          return <article className={`chat-message ${message.role}`} key={`${message.role}-${index}`}>
+            <span>{message.role === "user" ? "You" : "Review agent"}{message.demo ? " · demo fixture" : ""}</span>
+            {message.role === "assistant" ? <Markdown className="chat-answer" source={message.content} /> : <p>{message.content}</p>}
+            {references.length > 0 && onOpenFinding && <div className="chat-finding-links">
+              <span className="chat-finding-label">Jump to the diff</span>
+              {references.map((reference) => <button className="chat-finding-link" key={reference.index} type="button" onClick={() => onOpenFinding(reference.path, reference.line)}>{reference.path}:{reference.line}</button>)}
+            </div>}
+          </article>;
+        })}
         {sending && <div className="chat-message assistant"><span>Review agent</span><p className="subtle">Reading the PR context…</p></div>}
       </div>
       {error && <p className="message error-message" role="alert">{error}</p>}

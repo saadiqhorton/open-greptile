@@ -51,6 +51,39 @@ describe("readLocation", () => {
     expect(readLocation("?__proto__=x&constructor=y&review=a1").review).toBe("a1");
   });
 
+  it("reads a diff deep link with a file and a line", () => {
+    expect(readLocation("?review=demo-1&tab=diff&file=src/orders/reconcile.ts&line=74")).toEqual({
+      page: "reviews", review: "demo-1", tab: "diff", file: "src/orders/reconcile.ts", line: 74,
+    });
+    expect(readLocation("?review=demo-1&tab=diff&file=src%2Forders%2Frecord.ts")).toEqual({
+      page: "reviews", review: "demo-1", tab: "diff", file: "src/orders/record.ts",
+    });
+  });
+
+  it("ignores the file and line unless the diff tab is open", () => {
+    expect(readLocation("?review=demo-1&tab=tour&file=src/a.ts&line=4")).toEqual({ page: "reviews", review: "demo-1", tab: "tour" });
+    expect(readLocation("?review=demo-1&file=src/a.ts")).toEqual({ page: "reviews", review: "demo-1", tab: "review" });
+    // A tab, and so a file, needs a review to belong to.
+    expect(readLocation("?tab=diff&file=src/a.ts")).toEqual({ page: "reviews", review: undefined, tab: "review" });
+  });
+
+  it("keeps legitimate repository file names in a deep link", () => {
+    for (const file of ["app/users/[id]/page.tsx", "app/(auth)/login/page.tsx", "docs/one pager.md", "src/@scope/pkg/file.test.ts"]) {
+      expect(readLocation(`?review=a1&tab=diff&file=${encodeURIComponent(file)}`).file, file).toBe(file);
+    }
+  });
+
+  it("rejects a file path that could leave the repository or a line out of range", () => {
+    for (const file of ["/etc/passwd", "..%2Fsecrets%2F.env", "src%2F..%2F..%2Fb", "%00", "src%2Fa.ts%0A", "..", "src%2F..%2Fb"]) {
+      expect(readLocation(`?review=a1&tab=diff&file=${file}`).file, file).toBeUndefined();
+    }
+    expect(readLocation(`?review=a1&tab=diff&file=${"a".repeat(401)}`).file).toBeUndefined();
+    expect(readLocation("?review=a1&tab=diff&file=src%2Fa.ts&line=0").line).toBeUndefined();
+    expect(readLocation("?review=a1&tab=diff&file=src%2Fa.ts&line=-4").line).toBeUndefined();
+    expect(readLocation("?review=a1&tab=diff&file=src%2Fa.ts&line=1.5").line).toBeUndefined();
+    expect(readLocation("?review=a1&tab=diff&file=src%2Fa.ts&line=9999999").line).toBeUndefined();
+  });
+
   it("tolerates a missing question mark and unrelated params", () => {
     expect(readLocation("review=a1&tab=tour&utm_source=x")).toEqual({ page: "reviews", review: "a1", tab: "tour" });
   });
@@ -66,6 +99,21 @@ describe("locationSearch", () => {
 
   it("does not write a tab without a review", () => {
     expect(locationSearch({ page: "reviews", tab: "chat" })).toBe("");
+  });
+
+  it("writes the file and line only on the diff tab", () => {
+    expect(locationSearch({ page: "reviews", review: "a1", tab: "diff", file: "src/a.ts", line: 12 }))
+      .toBe("?review=a1&tab=diff&file=src%2Fa.ts&line=12");
+    expect(locationSearch({ page: "reviews", review: "a1", tab: "diff", file: "src/a.ts" }))
+      .toBe("?review=a1&tab=diff&file=src%2Fa.ts");
+    expect(locationSearch({ page: "reviews", review: "a1", tab: "tour", file: "src/a.ts", line: 12 }))
+      .toBe("?review=a1&tab=tour");
+    expect(locationSearch({ page: "reviews", tab: "diff", file: "src/a.ts" })).toBe("");
+  });
+
+  it("round-trips the diff deep link", () => {
+    const location = { page: "reviews", review: "demo-1", tab: "diff", file: "src/orders/reconcile.ts", line: 74 } as const;
+    expect(readLocation(locationSearch(location))).toEqual(location);
   });
 
   it("round-trips through readLocation", () => {

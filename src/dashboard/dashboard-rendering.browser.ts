@@ -64,8 +64,11 @@ test("the code tour renders headings and lists", async ({ page }) => {
   await page.getByRole("button", { name: "Generate code tour" }).click();
   const tour = page.locator(".tour-content");
   await expect(tour.getByRole("heading", { level: 2 })).toHaveText("PR #88 · northstar/web-console");
-  await expect(tour.getByRole("heading", { level: 3 })).toHaveText("src/orders/reconcile.ts");
-  await expect(tour.locator("h3 + ul > li")).toContainText("A retried order can be charged twice (P1, line 74)");
+  // A file heading the diff also has becomes an anchor row that links into the diff (P1-04).
+  const section = tour.locator(".tour-section[data-path='src/orders/reconcile.ts']");
+  await expect(section.locator(".tour-section-head code")).toHaveText("src/orders/reconcile.ts");
+  await expect(section.getByRole("button", { name: /View in diff/ })).toBeVisible();
+  await expect(section.locator("ul > li")).toContainText("A retried order can be charged twice (P1, line 74)");
   expect(await tour.evaluate((node) => node.textContent)).not.toContain("##");
 });
 

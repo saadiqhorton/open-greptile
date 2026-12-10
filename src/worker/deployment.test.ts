@@ -199,13 +199,20 @@ describe('README deployment checks', () => {
     expect(publishedJob).toMatchObject({ id: job!.id, head });
     expect(published.findings).toEqual([expect.objectContaining({ path: 'lib/rates.ts', line: 2, title: 'Rate is now a string' })]);
     expect(loadReview(runKey(job!))?.findings).toHaveLength(1);
+    // The reviewed diff is stored with the review on the worker, and Convex never sees a hunk.
+    const storedReview = loadReview(runKey(job!));
+    expect(storedReview?.diff?.files).toEqual([
+      expect.objectContaining({ path: 'lib/rates.ts', status: 'M', additions: 1, deletions: 1 }),
+    ]);
+    expect(storedReview?.diff?.files[0].patch).toContain("return '120';");
 
     const [stored] = await history();
     expect(stored).toMatchObject({ status: 'completed', findingCount: 1, reviewId: 9001 });
     expect(stored.severityCounts).toEqual({ p0: 0, p1: 1, p2: 0 });
     // Convex holds job metadata only.
-    expect(JSON.stringify(await convex.run((ctx) => ctx.db.query('reviewJobs').collect())))
-      .not.toMatch(/calculateFinalRate|Rate is now a string|billing\.ts/);
+    const convexMetadata = JSON.stringify(await convex.run((ctx) => ctx.db.query('reviewJobs').collect()));
+    expect(convexMetadata).not.toMatch(/calculateFinalRate|Rate is now a string|billing\.ts/);
+    expect(convexMetadata).not.toMatch(/diff --git|@@ -|return '120'/);
   });
 
   it('publishes nothing for a clean PR', async () => {

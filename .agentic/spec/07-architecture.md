@@ -26,6 +26,7 @@
 
 - Dashboard → worker `/api/*` → Convex HTTP `/worker/<route>` → internal functions. The UI never calls Convex directly, and there is no Convex React client.
 - Convex stores metadata only, and errors are a fixed list of 13 codes. Do not add source, diff or finding text to Convex.
+- The reviewed diff is worker data (P1-01). `runReview` keeps the patches it already read as a capped `ReviewDiff` (60 files / 400 KB, secret paths filtered) on `ReviewResult.diff`, which `jobs.ts` stores in the worker's `reviews` row; `GET /api/reviews/:id/files` serves it and `GET /api/reviews/:id` omits it. Convex never sees a hunk: `finish` still carries counts and severity counts only.
 - Leases last 90 s; retries back off exponentially; a job fails after 5 attempts. There are no crons: expired leases are reclaimed inside `claim`.
 
 ### Commands
