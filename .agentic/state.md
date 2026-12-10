@@ -71,6 +71,10 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 - `npm test` run from the main checkout also picks up test files inside `.claude/worktrees/`. Run `npx vitest run --exclude '.claude/**'`, or remove finished worktrees.
 - The main JS bundle is 387 kB after T07 (it was 251 kB). Mermaid adds lazy chunks of about 5.7 MB in all, and Vite warns about chunk size for those chunks only.
 - GitHub review-thread replies (`answerThread` in `github.ts`) still answer from the diff hunk only; they don't use the T05 retriever.
+- A draft pull request now creates one job per head that finishes `filtered` (P2-04), because the intake cannot read `reviewDrafts` from the repository config. Nothing is indexed, modelled or published for it, but the row exists.
+- Per-PR filter patterns are case-sensitive, like `.gitignore` on Linux, and `commentTypes`/`nitpickLevel` changes do not rewrite an already-stored review.
+- The rule tester (`POST /api/policy/preview`) reads the policy from the newest reviewed job's head in live mode, so a repository that has never been reviewed answers `409 preview_unavailable`.
+- Convex `pullRequests` does not track the current head's draft flag; the draft→ready promotion is a field on the job row, and the promotion-during-preflight race is closed in `finish` rather than by a second lookup.
 
 ## Baseline review
 
@@ -112,6 +116,12 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 | P1-08 | Sequence-diagram summary | done 2026-12-10 (Stream B PR #6, pending review) | P1-07 | 07 | backend + frontend |
 | P1-09 | Summary target | done 2026-12-10 (Stream B PR #6, pending review) | P1-07 | 00, 07 | backend |
 | P1-10 | Badge image | done 2026-12-10 (Stream B PR #6, pending review) | P1-05, P1-07 | 00, 07 | backend |
+| P2-01 | Stage timing instrumentation | done 2026-12-21 (Phase 2 PR); review pending | baseline review | 07 | backend |
+| P2-02 | Review status check | done 2026-12-21 (Phase 2 PR); review pending | baseline review | 07 | backend |
+| P2-03 | Per-PR filters | done 2026-12-21 (Phase 2 PR); review pending | baseline review | 07 | backend + frontend |
+| P2-04 | Draft opt-in | done 2026-12-21 (Phase 2 PR); review pending | baseline review | 07 | backend |
+| P2-05 | Comment types and nitpicks | done 2026-12-21 (Phase 2 PR); review pending | baseline review | 07 | backend |
+| P2-06 | Enforce rule severity | done 2026-12-21 (Phase 2 PR); review pending | baseline review | 07 | backend + frontend |
 
 ### T01 — CI workflow for check, test, build, browser
 
@@ -465,6 +475,81 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - Tests: `src/worker/badge.test.ts` (facts, highest P-level across outside-diff findings, clean/incomplete, no path/title/source, TTL cache), `src/worker/github.test.ts` (embed payload), `src/dashboard/dashboard-badge.browser.ts` (SVG content type, ETag 304, clean badge, unknown 404, no source substrings).
 - Note: the badge endpoint is intentionally unauthenticated so GitHub's image proxy can fetch it. It exposes only the verdict, the count and the highest P-level; keep that invariant if the badge is extended. The worker stores those facts per PR in a local `badges` table, so the badge does not depend on the coordinator's 100-job history window; the history lookup remains as a fallback for reviews written before this change (Codex review P2 on PR #6).
 
+### P2-01 — Stage timing instrumentation
+
+- Status: done 2026-12-21, Phase 2 pull request. Not yet reviewed.
+- Blockers: baseline review
+- Specs: `07-architecture.md`
+- Layer: backend
+- Acceptance criteria:
+  - [x] Each review records fetch / index / model / publish timings on the worker, never in Convex. `src/worker/timings.ts` (`stageTimer`, `recordReviewTimings`) persists a row per review in `worker.sqlite` (`timings`); `jobs.ts` wraps `fetchRepository` and the publish step, and `ReviewOptions.record` carries the engine's own `index` and `model` stages out of `runReview`. Evidence: `src/worker/timings.test.ts` (percentiles, summary, the over-budget warning, and a row with no diff, path or finding), `src/worker/jobs.test.ts` ("records fetch, index, model and publish stage timings on the worker": the saved row, and no stage name in the coordinator traffic), and `src/worker/deployment.test.ts`, which runs a real review through Convex and then asserts `timingStats()` has a fetch, model and total for it.
+  - [x] `GET /api/stats` reports p50 and p95. Nearest-rank percentiles over the newest 200 review rows (`summarizeTimings`), per stage and for the total, plus the review count, the slow count and `slowMs`. Evidence: `dashboard-automation.browser.ts` ("the stats endpoint reports p50 and p95 stage timings and no source": 12 demo reviews, `p95 >= p50 > 0` for every stage, total p95 under the budget, and no `src/` or diff text in the payload).
+  - [x] A review exceeding 3 minutes logs a warning. `slowReviewMs = 180_000`; the warning names the pull request and the stage breakdown and nothing else. Evidence: `timings.test.ts` ("records a review and warns past three minutes without any source in the line": no warning at 128 s, one warning at 193 s containing `acme/app#7` and `193s`, and `slowReviews` counted once).
+- Measured on the demo (`GET /api/stats` in demo mode, 12 fixture reviews): fetch p50 3.54 s / p95 7.32 s; index 1.22 s / 3.11 s; model 51.9 s / 96.4 s; publish 1.18 s / 2.24 s; total p50 57.8 s / p95 109.1 s. Demo mode runs no model, so those rows are a fixture shaped like a real review; the same summariser is what a live worker reports.
+- Measured on a real pipeline run instead (throwaway script, this repository at three commit pairs, the real git snapshot and FTS5 index, a fake Ollama provider, Node 22.23.5): fetch p50 210 ms / p95 234 ms; index 667 ms / 1226 ms; model 16 ms / 40 ms (fake provider); total p50 0.89 s / p95 1.39 s. The instrumentation is real; the model stage is the only one that needs a live provider before the three-minute claim can be verified.
+- Not covered: a publish stage against live GitHub; a review that fails mid-way records nothing (the finish path is unchanged).
+
+### P2-02 — Review status check
+
+- Status: done 2026-12-21, Phase 2 pull request. Not yet reviewed.
+- Blockers: baseline review
+- Specs: `07-architecture.md`
+- Layer: backend
+- Acceptance criteria:
+  - [x] Publishing creates or updates exactly one check run per head commit. `reviewCheckName` is a fixed name; `upsertReviewCheck` lists the ref's runs, takes the newest run with that name and head, updates it, and only creates when there is none. Every return path of `publishReviewWith` reports it (a saved publication and a found prior review included), and a clean automatic review reports one from `jobs.ts`. Evidence: `src/worker/github.test.ts` ("creates exactly one check run per head and never a second one": the exact create payload, then one update of id 900 and still one create; "reports the check for every publish path, including one that was already posted"). One check run, never a second.
+  - [x] Conclusion by verdict (success / neutral / failure, neutral for an incomplete review). `reviewCheckFacts` maps clean → success, findings → failure, incomplete → neutral. Evidence: "maps the verdict onto the conclusion, with neutral for an incomplete review".
+  - [x] Updated on rerun and when a newer head supersedes an older one. A rerun updates the existing run; `supersedeReviewCheckFor` closes the older head's run as neutral with "superseded" when `processJob` finds `stale_revision`. Evidence: the update-on-repeat test above, "closes the older head's run as superseded when a newer head arrives" (the old run neutral, the new head gets its own single run), and `jobs.test.ts` ("reports a check run for a clean automatic review and closes it when the head is superseded").
+- The check output carries the count and the highest P-level only; the test asserts no path, title or source line in the payload. A checks-API failure is logged and never fails a publication that already succeeded ("does not fail a publish that already succeeded when the checks API is down").
+- Not covered: a live check run on github.com, and a second run created by GitHub's own re-run button (the updater always picks the newest id so it is not stranded, but older duplicates are not deleted).
+
+### P2-03 — Per-PR filters
+
+- Status: done 2026-12-21, Phase 2 pull request. Not yet reviewed.
+- Blockers: baseline review
+- Specs: `07-architecture.md`
+- Layer: backend + frontend
+- Acceptance criteria:
+  - [x] Label, author, base-branch and title/description globs decide whether to review, with `.gitignore`-style patterns. `filters.{labels,authors,baseBranches,title,description}` in `.greptile/config.json`, matched by `src/review/filters.ts`: `*` and `?` wildcards, a leading `!` re-includes, the last matching pattern in a field decides, and a match means skip. Evidence: `src/review/filters.test.ts` (5 tests: the wildcard matrix, every field, negation and last-match-wins, field order, the reason format) and the three new `policy.test.ts` cases (root-only, malformed block ignored).
+  - [x] A skipped PR finishes with a distinct `filtered` outcome carrying which rule matched. The decision is `reviewPreflight` in `src/review/index.ts`, run after the fetch and before the index, the model or any publication; it reads the policy at the base commit and the PR facts the webhook stored on the worker. The job finishes with Convex status `filtered` and the rule is stored in the worker's `filter_reasons` table. Evidence: `jobs.test.ts` ("finishes a filtered pull request without indexing, calling the model or publishing": the finish payload is only `{ status: 'filtered', draft: false }`, no timings, no model, no publish, and `wip` nowhere in the coordinator traffic); `deployment.test.ts` ("skips a pull request that a filter matches, keeps the reason on the worker, and still reviews the next one") runs the real routes, asserts `filtered` in Convex, `label: wip` from the worker store, no model input, no publish, no check run, and reviews a control PR without the label.
+  - [x] The dashboard shows that reason on the row. `GET /api/history` merges the worker-held reason, `jobOutcome` labels the row `Filtered`, the byline reads `reason: label: wip`, and the detail pane explains the skip and offers a rerun. Evidence: `dashboard-automation.browser.ts` ("a filtered pull request shows the rule that skipped it").
+- Decision: the intake cannot read the repository config (there is no checkout and the PR title and body must not cross to Convex), so the job is still enqueued and the preflight decides before any review work. That is what makes the skip explainable on a row, which the ticket asks for.
+- Not covered: a filter change taking effect without a new review job; case-insensitive matching (patterns are case-sensitive, like `.gitignore` on Linux).
+
+### P2-04 — Draft opt-in
+
+- Status: done 2026-12-21, Phase 2 pull request. Not yet reviewed.
+- Blockers: baseline review
+- Specs: `07-architecture.md`
+- Layer: backend
+- Acceptance criteria:
+  - [x] `reviewDrafts: true` reviews drafts; the default still ignores them. The webhook now enqueues a draft with `draft: true` (metadata only, no title or body) instead of dropping it, and `reviewPreflight` finishes it as `filtered` with the reason `draft` unless the root config opts in. Evidence: `webhook.test.ts` ("enqueues a draft with the flag instead of dropping it"), `policy.test.ts` (the opt-in, root-only), and `deployment.test.ts` ("ignores a draft by default and reviews it when the base branch opts in": no model call and `filtered` in the default case, `completed` with a model call when the base commit sets `reviewDrafts`).
+  - [x] `ready_for_review` promotes an existing draft job rather than creating a second one. Convex `enqueue` re-queues the same row (generation + 1, attempts reset) when the draft flag clears, and `finish` keeps the job queued when a promotion lands during the draft preflight. Evidence: `convex/jobs.test.ts` ("keeps one job for a draft and re-queues it when the pull request is ready for review": one row before and after, generation 2, draft cleared, one claim; "a draft promotion that lands during the draft preflight keeps the job queued").
+  - [x] Drafts are never auto-approved. The publisher only ever posts `event: 'COMMENT'`, and a job that was not opened from a draft cannot publish against a draft revision. Evidence: `github.test.ts` ("publishes a draft review as a comment, never as an approval": `COMMENT`, no `APPROVE` or `REQUEST_CHANGES` anywhere in the payload, and the check run reports the verdict; "refuses to publish a job that was not opened from a draft against a draft revision").
+- Trade-off: every draft head now creates one cheap job that finishes `filtered` (no index, model, check run or comment). The alternative, reading `reviewDrafts` at intake, needs a cached policy and would make the decision invisible in the inbox.
+
+### P2-05 — Comment types and nitpicks
+
+- Status: done 2026-12-21, Phase 2 pull request. Not yet reviewed.
+- Blockers: baseline review
+- Specs: `07-architecture.md`
+- Layer: backend
+- Acceptance criteria:
+  - [x] `commentTypes: [logic, syntax, style]` plus a nitpick level, enforced **after** finding validation. The model schema gained `category` and `nitpick` plus the prompt instruction; `ReviewPolicy.commentTypes(path)` and `nitpickLimit(path)` cascade from the root to the nearest config (`off` = 0, `low` = 1, `high` = unlimited, the default); `verifyResult` applies them after the source-line, severity and dedupe checks. Evidence: `policy.test.ts` ("keeps every type and nitpick by default, and filters by the nearest config", "maps the nitpick level to a cap and ignores a malformed value") and `review.test.ts` ("enforces the configured types and nitpick level after validating each citation": only the logic P1 and the one allowed nitpick survive, and a disabled-type finding with a bad citation is still counted as unverified, proving the order).
+  - [x] A disabled type never appears in stored findings, the dashboard or the published body. There is one enforcement point, the stored review: `/api/reviews/:id` and `renderSummary` / `renderFindingComment` read exactly those findings. Evidence: the engine test asserts the hidden titles and text are absent from the whole stored result; `deployment.test.ts` ("stores and publishes only the comment types the base config allows") runs a real review through Convex with a base config of `commentTypes: ["logic"]` and asserts the stored review (what `/api/reviews/:id` serves and what the summary reads) and the `publishReview` argument contain only the logic finding.
+- Not covered: changing `commentTypes` never rewrites an already-stored review; only the model supplies `category`, so a provider that omits it fails schema validation as before.
+
+### P2-06 — Enforce rule severity
+
+- Status: done 2026-12-21, Phase 2 pull request. Not yet reviewed.
+- Blockers: baseline review
+- Specs: `07-architecture.md`
+- Layer: backend + frontend
+- Acceptance criteria:
+  - [x] A structured rule's `low`/`medium`/`high` filters findings instead of only being prefixed into the prompt. `ReviewPolicy.minimumSeverity(path)` now takes the strictest of the strictness setting and every active rule whose scope covers the path, mapping the rule label through `normalizeSeverity` in `src/review/severity.ts` (one mapping, not a second one); the `[high]` prefix stays in the prompt. Evidence: `policy.test.ts` ("raises the minimum severity for the paths a rule covers", "respects disabled rules and a nested override", including strictness P0 + a high rule) and `review.test.ts` ("drops a finding below the severity a structured rule sets for its scope": a P2 under a `high` rule is dropped, a P1 under it and a P2 outside its scope are kept, and the rule still reaches the prompt).
+  - [x] The dashboard gets a rule tester that shows what would be posted for a sample diff. `POST /api/policy/preview` runs `src/review/preview.ts` over the sample diff with the repository's policy (demo mode loads a fixture config through the same loader) and returns the changed files, the rules in force, the minimum severity per file, the comment settings, a verdict per severity × type sample plus one nitpick, and the rendered GitHub comment for a posted sample. The Settings page renders it as `PolicyTester` with new classes that reuse the existing tokens. Evidence: `src/review/preview.test.ts` (4 tests: changed paths and the cap, the rules and minimum severity, every decision reason including the disabled type and the spent nitpick budget, and an empty diff) and `dashboard-automation.browser.ts` ("the rule tester shows what would be posted for a sample diff": the rule text, `Minimum severity P1`, `Comment types logic, syntax`, the filtered reasons, and the posted `**P0 · Sample finding**` comment).
+- Consequence of the single mapping: `medium` and `low` both map to P2 (the P1-05 decision), so only `high` raises the bar to P1. Documented rather than adding a second severity scale.
+- Not covered: a live-mode preview for a repository that has never been reviewed (the endpoint answers 409 `preview_unavailable`; demo mode always works).
+
 ### P1 review fixes (Codex, 2026-12-10)
 
 Three P2s from the automated review on PR #5, each with a regression test that fails without the fix:
@@ -477,9 +562,10 @@ Both browser tests were run with the fixes reverted to confirm they fail.
 
 ## Handoff
 
-- Last agent: implement (dispatched worker), P1-01 to P1-04 (stream A, PR #5); implement (dispatched worker), P1-05 to P1-10 (Stream B, PR #6); implement (worker), T11; implement (worker), T10; implement (dispatched worker), T09. Before that: implement (Claude coordinator), T02, T03, T04, T05, T07, T08
-- Date: 2026-12-10
+- Last agent: implement (dispatched worker), P2-01 to P2-06 (Phase 2 automation, one pull request); before that: implement (dispatched worker), P1-01 to P1-04 (stream A, PR #5); implement (dispatched worker), P1-05 to P1-10 (Stream B, PR #6); implement (worker), T11; implement (worker), T10; implement (dispatched worker), T09. Before that: implement (Claude coordinator), T02, T03, T04, T05, T07, T08
+- Date: 2026-12-21
 - How it ran:
+  - P2-01 to P2-06 were implemented by one dispatched worker in the `ogr-p2-automation` worktree, branched from `main` at `6ea03d8`, as one pull request in ticket order: one implementation commit for all six tickets (the preflight, policy, timing and check-run changes share the same files, so splitting them per ticket would have been a patch-surgery exercise rather than a reviewable history) and one ledger and spec commit, kept separate so a rebase only has to resolve this file. They are one artefact: the preflight decides filters and drafts, the preflight path and the check run are what "decide and report like an automation" means, and the comment settings and rule severity are the same policy object the rule tester previews. `DiffViewer.tsx` and the diff CSS block were not touched (another worker owns them); `styles.css` gained one new block at the end for the rule tester. `.agentic/state.md` is the expected conflict with any branch that also edits this ledger.
   - P1-05 to P1-10 were implemented by one dispatched worker in the `ogr-p1-output` worktree, branched from `main` at `b1ae60f`, and landed as one pull request rather than six. The diff-view work (P1-01 to P1-04) runs in parallel in `ogr-p1-diff`; this branch keeps its edits to `src/review/index.ts`, `src/worker/main.ts` and `src/dashboard/components/ReviewDetail.tsx` surgical and does not rename their symbols.
   - The branch was rebased onto `a57a396` (PR #7, the dashboard design pass) before merge. The only conflict was `src/dashboard/styles.css`; main's restyle won, and this branch's severity work stayed semantic: the `P0`/`P1`/`P2` labels, the `data-severity`/`data-tone` attributes in `ReviewDetail.tsx`, and one mapping in `src/review/severity.ts`, with no colour or badge markup in the review output.
   - T10 was implemented by a dispatched worker in its own worktree (`ogr-t10-dashboard`), based on `main` after PR #1 merged (`db92026`). Its branch is `saadiqhorton/ogr-t10-dashboard`, PR #3 against `main`.
@@ -489,6 +575,16 @@ Both browser tests were run with the fixes reverted to confirm they fail.
   - The coordinator merged each branch into `docs/adopt-agentic-engineering` with `--no-ff`. The only conflict was in README (T02 vs T03), resolved by keeping both texts.
   - A usage-limit stop and a session restart interrupted the agents. They were resumed from their saved worktrees; see T05's status for how it was finished.
   - T09 was implemented in its own worktree (`ogr-t09-index`, branched from the PR #1 branch) and opened as https://github.com/saadiqhorton/open-greptile/pull/2 against `main`, because PR #1 was merged into `main` as `db92026` while T09 was in progress. Its base commit is in `main`, so the PR diff is only T09.
+- Verification for P2-01 to P2-06 on this worktree (`saadiqhorton/ogr-p2-automation`), on Node v22.23.5 (Linux; the repo asks for 24 and CI runs 24), with `npm ci` first:
+  - `npm run check`: exit 0
+  - `npm test`: 30 files, 259/259 passed (28 files, 219/219 before this phase; 40 new)
+  - `npm run build`: ok
+  - `rm -rf .data/browser-demo && npm run test:browser`: 104/104 passed (101 before, 3 new in `dashboard-automation.browser.ts`)
+  - `GET /api/stats` on the demo: 12 reviews, fetch p50 3.54 s / p95 7.32 s, index 1.22 s / 3.11 s, model 51.9 s / 96.4 s, publish 1.18 s / 2.24 s, total p50 57.8 s / p95 109.1 s. See P2-01 for the real (fake-provider) measurement of the same code path.
+- Not verified for this phase:
+  - live GitHub: the check-run payloads, the draft→ready promotion, and a draft review published as a comment are all stubbed precisely (`github.test.ts`, `convex/jobs.test.ts`) but never sent to api.github.com, which is still unverified.
+  - a real model's `category` and `nitpick` values; the prompt asks for them and the schema requires them, and every test uses a fake provider.
+  - the live-mode rule tester (it needs a reviewed repository on the worker); demo mode and `preview.test.ts` cover the logic.
 - Verification for P1-01 to P1-04 on this worktree (`saadiqhorton/ogr-p1-diff`), on Node v22.23.5 (Linux; CI runs 24), with `/usr/bin/chromium` in `DASHBOARD_CHROMIUM_PATH`, after the final rebase onto `64ab97a` (Stream B) and the design pass (`a57a396`):
   - `npm ci`, then `npm run check`: exit 0
   - `npm test`: 27 files, 219/219 passed (191 before this stream, 28 new)
@@ -543,11 +639,12 @@ Both browser tests were run with the fixes reverted to confirm they fail.
   - T11 is PR https://github.com/saadiqhorton/open-greptile/pull/4 (`saadiqhorton/ogr-t11-semantic` → `main`), based on `main` at `b3e4d60` (T09 merged).
   - P1-01 to P1-04 are one pull request, https://github.com/saadiqhorton/open-greptile/pull/5 (`saadiqhorton/ogr-p1-diff` → `main`), cut from `main` at `b1ae60f` (T11 merged). The four tickets are deliberately one PR because they are one artefact: the diff, its viewer, the anchored findings and the links into it. The branch also rebases over the concurrent GitHub-output-parity work if `main` moves; `.agentic/state.md` is the only expected conflict.
 - What remains:
+  - P2-01 to P2-06 are implemented and waiting for review (`/review-code`). They are the Phase 2 automation pull request against `main`; the ledger is the only expected conflict with a concurrent branch. Review tiers, the policy editor and auto-approve are deliberately not started: auto-approve in particular needs its own test matrix.
   - P1-01 to P1-04 (PR #5) are implemented and waiting for review (`/review-code`). The other stream of the Phase 1 successor plan (GitHub output parity, then P1-11 legibility and P1-12 screenshot baselines) owns its own tickets and PR; this branch deliberately touches `src/review/index.ts`, `src/review/types.ts`, `src/worker/github.ts` and `src/worker/main.ts` only additively.
   - T09, T10 and T11 are implemented and waiting for review (`/review-code`). T11 is the last ticket in that list.
   - P1-05 to P1-10 are implemented and waiting for review (`/review-code`). The Stream B pull request is https://github.com/saadiqhorton/open-greptile/pull/6 against `main`; watch its checks and reviews, then merge after the diff-view pull request if `state.md` conflicts.
   - T09, T10 and T11 are implemented and waiting for review (`/review-code`).  - Remove finished worktrees: `git worktree remove` for each one under `.claude/worktrees/` and `ogr-t10-dashboard` / `ogr-t09-index` once merged.
-- Review status: T01 and T06 reviewed 2026-11-29. T02–T05, T07 and T08 reviewed 2026-12-07 (see **Review 2026-12-07**). T09–T11 were filed by that review; T09, T10 and T11 were implemented 2026-12-07, 2026-12-10 and 2026-12-10 and are not yet reviewed.
+- Review status: Phase 2 (P2-01 to P2-06) is not yet reviewed. T01 and T06 reviewed 2026-11-29. T02–T05, T07 and T08 reviewed 2026-12-07 (see **Review 2026-12-07**). T09–T11 were filed by that review; T09, T10 and T11 were implemented 2026-12-07, 2026-12-10 and 2026-12-10 and are not yet reviewed.
 
 ### Dashboard design pass (2026-12-10)
 
