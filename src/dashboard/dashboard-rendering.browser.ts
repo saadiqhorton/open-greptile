@@ -51,6 +51,13 @@ test("the PR summary renders Markdown", async ({ page }) => {
   expect(await summary.evaluate((node) => node.tagName)).toBe("DIV");
 });
 
+test("finding cards use P-level severity badges", async ({ page }) => {
+  await openWebConsole88(page);
+  const card = page.locator(".finding-card").first();
+  await expect(card).toHaveAttribute("data-severity", "P1");
+  await expect(card.locator(".badge").first()).toHaveText("P1");
+});
+
 test("the code tour renders headings and lists", async ({ page }) => {
   await openWebConsole88(page);
   await page.getByRole("tab", { name: /Code tour/ }).click();
@@ -58,7 +65,7 @@ test("the code tour renders headings and lists", async ({ page }) => {
   const tour = page.locator(".tour-content");
   await expect(tour.getByRole("heading", { level: 2 })).toHaveText("PR #88 · northstar/web-console");
   await expect(tour.getByRole("heading", { level: 3 })).toHaveText("src/orders/reconcile.ts");
-  await expect(tour.locator("h3 + ul > li")).toContainText("A retried order can be charged twice (high, line 74)");
+  await expect(tour.locator("h3 + ul > li")).toContainText("A retried order can be charged twice (P1, line 74)");
   expect(await tour.evaluate((node) => node.textContent)).not.toContain("##");
 });
 
@@ -73,7 +80,7 @@ test("chat answers render Markdown and user messages stay plain text", async ({ 
   // Two summary bullets, then one bullet per finding.
   await expect(answer.locator("li")).toHaveCount(3);
   const finding = answer.locator("li").last();
-  await expect(finding.locator("strong")).toHaveText("HIGH");
+  await expect(finding.locator("strong")).toHaveText("P1");
   await expect(finding.locator("code")).toHaveText("src/orders/reconcile.ts:74");
 });
 
@@ -92,6 +99,8 @@ test("the diagram renders as an image, with the source available", async ({ page
   expect(svg).not.toContain("<foreignObject");
   await diagram.getByText("Diagram source").click();
   await expect(diagram.locator("details pre")).toContainText("Retry queue");
+  // The demo PR changes several files, so its summary diagram is a sequence diagram (P1-08).
+  await expect(diagram.locator("details pre")).toContainText("sequenceDiagram");
   // The rendered diagram adds no inline styles or stylesheets to the page.
   expect(await page.locator("#root [style]").count()).toBe(0);
   expect(await page.evaluate(() => document.querySelectorAll('link[rel="stylesheet"], style').length)).toBe(1);

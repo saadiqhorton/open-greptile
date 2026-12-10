@@ -17,8 +17,8 @@
 
 | Area | Path | Role |
 | --- | --- | --- |
-| Worker | `src/worker/` | `main.ts` (HTTP server, `/api/*` for the dashboard, serves `dist/`), `webhook.ts` (HMAC, event filtering, enqueue), `jobs.ts` (claim/renew/finish loop), `github.ts`, `remote.ts` (Convex `/worker/*` client), `store.ts` (SQLite: reviews, settings, knowledge), `config.ts`, `cli.ts`, `mcp.ts` (worker-side MCP), `demo.ts` (fixtures) |
-| Review engine | `src/review/` | `git.ts` (snapshots), `context.ts` (FTS5 `source_chunks`, `searchTerms`), `providers.ts` (Ollama/OpenAI/Anthropic), `subscription-agents.ts` (Codex/Claude CLIs), `policy.ts` (validating findings) |
+| Worker | `src/worker/` | `main.ts` (HTTP server, `/api/*` for the dashboard, `/badge/*`, serves `dist/`), `webhook.ts` (HMAC, event filtering, enqueue), `jobs.ts` (claim/renew/finish loop), `github.ts` (publish), `badge.ts` (SVG and cache), `remote.ts` (Convex `/worker/*` client), `store.ts` (SQLite: reviews, settings, knowledge), `config.ts`, `cli.ts`, `mcp.ts` (worker-side MCP), `demo.ts` (fixtures) |
+| Review engine | `src/review/` | `git.ts` (snapshots), `context.ts` (FTS5 `source_chunks`, `searchTerms`), `providers.ts` (Ollama/OpenAI/Anthropic), `subscription-agents.ts` (Codex/Claude CLIs), `policy.ts` (config and finding validation), `severity.ts` (P0/P1/P2 and migration), `summary.ts` (GitHub body, suggestions, description block, diagram safety) |
 | Dashboard | `src/dashboard/` | `main.tsx` (mount only), `App.tsx` (shell, no router), `components/` (one file per component, since T06), `format.ts`, `api.ts`, `styles.css`; Playwright spec `dashboard.browser.ts` |
 | Convex | `convex/` | `schema.ts` (`pullRequests`, `reviewJobs`), `jobs.ts` (enqueue/claim/renew/finish/history/rerun/published, all internal), `http.ts` (bearer `WORKER_TOKEN` routes, 4 KB body cap), `httpSecurity.ts`, `mcp.ts`, `mcpConsent.ts`, `reviewStatus.ts` |
 
@@ -57,6 +57,15 @@ Deploy uses Docker: the two-stage `Dockerfile` plus `compose.yaml`, which binds 
 - Both files run in WAL journal mode with `busy_timeout = 5000`, because review, chat and tour read them at the same time.
 - `SemanticIndex.update` treats `budgetMs` as a hard deadline: it cancels the embedding requests in flight (one request may otherwise take two minutes) and returns `incomplete` with the groups already committed. A snapshot is registered in `snapshot_meta` before any progress is written, so a build that fails half way is still evictable and cannot grow the file without limit.
 - Interfaces that changed in T09: `new SourceIndex(path, snapshot)`, `new SemanticIndex(path, embedder, snapshot)`, `indexSnapshot({ ..., snapshot })`, `searchSemantic(indexPath, embedder, query, k, { snapshot, ... })`, and on the worker `semanticRetriever(owner, repo, snapshot)`, `updateSemanticIndex(owner, repo, snapshot, { signal, embedder, budgetMs })` plus the `snapshotKey` re-export. `retrieveContext`, `RetrievalRequest` and `SemanticSearch` are unchanged. T11 exported `splitChunkText(text, limit)` and `cleartextEmbeddingHost(provider)` from `src/review/semantic.ts` and left the rest of the surface alone.
+
+### GitHub review output (P1-05 to P1-10)
+
+- Severity is `P0`/`P1`/`P2` in the model schema, stored reviews, dashboard badges, inline comments and the badge. `normalizeSeverity` and `migrateReviewSeverities` in `src/review/severity.ts` map the pre-change `critical`/`high`/`medium`/`low` labels on read (`store.loadReview` calls the migration). Convex `severityCounts` accepts both shapes and normalizes to `p0`/`p1`/`p2` on read and write.
+- `src/review/summary.ts` renders the published body. The text, findings table, confidence and diagram sections can each be disabled or collapsed from `summary.<section>` in `.greptile/config.json`; `summary.target` is `review`, `description` or `both`; `summary.badge` embeds the badge. `ReviewPolicy.summary(paths)` cascades from the repository root to the nearest config that applies to a changed file. The effective settings are stored on the review, so publishing and rerunning use the policy revision the review read.
+- An inline suggestion becomes a GitHub ```suggestion block only for a single-line suggestion on an added RIGHT line that is in the patch. A multi-line suggestion, a deletion or an outside-diff finding keeps plain text.
+- The PR description block is wrapped in `<!-- open-greptile:summary:start/end -->`. `mergeDescription` replaces the block and keeps every human line outside it, so a repeated review updates in place.
+- Diagram source is accepted as `sequenceDiagram`, `flowchart` or `graph`. `diagramBlock` refuses a directive (`%%{`), a click handler, HTML or a fence break, and renders a source over 4,000 characters as text. The dashboard keeps its own 4,000-character cap and Mermaid fallback.
+- `GET /badge/<owner>/<repo>/<pr>.svg` is public and unauthenticated. It returns a shields-style SVG built only from the verdict, the finding count and the highest P-level, with a 60-second cache and an ETag. `PUBLIC_URL` supplies the origin used in embeds and the host allowed through the dashboard host check. There is no source, path or title in the badge.
 
 ## Intended (approved 2026-11-29)
 

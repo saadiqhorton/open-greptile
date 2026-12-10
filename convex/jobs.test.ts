@@ -163,6 +163,7 @@ describe("GitHub delivery and worker leases", () => {
     const { deliver, worker, t } = setup();
     await deliver();
     const { id, lease } = await (await worker("claim")).json();
+    // The pre-P1-05 shape is still accepted and normalized on the way out.
     const severityCounts = { critical: 0, high: 1, medium: 0, low: 0 };
     expect((await worker("finish", {
       id, lease, status: "completed", findingCount: 1, severityCounts, reviewId: 50,
@@ -194,7 +195,7 @@ describe("GitHub delivery and worker leases", () => {
     const result = (await response.json()).result.structuredContent;
     expect(result.review).toMatchObject({
       repository: "example/repo", reviewUrl: "https://github.com/example/repo/pull/17#pullrequestreview-50",
-      severityCounts,
+      severityCounts: { p0: 0, p1: 1, p2: 0 },
     });
     expect(result.review).not.toHaveProperty("id");
     expect(result.review).not.toHaveProperty("installationId");

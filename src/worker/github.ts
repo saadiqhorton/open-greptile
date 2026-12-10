@@ -8,6 +8,10 @@ import { dataDir, github } from './config.ts';
 import { beginPublication, cancelPublication, publication, recordPublication } from './store.ts';
 import type { Job, StoredReview } from './types.ts';
 import { answerReviewQuestion, type Provider } from '../review/index.ts';
+import {
+  defaultSummarySettings, githubText, mergeDescription, publicBadgeUrl, renderDescriptionBlock,
+  renderFindingComment, renderSummary, type SummarySettings,
+} from '../review/summary.ts';
 
 const git = promisify(execFile);
 const fullSha = /^[a-f0-9]{40}$/i;
@@ -55,10 +59,35 @@ function params(job: Job) {
   return { owner: job.owner, repo: job.repo, pull_number: job.number };
 }
 
-async function currentPull(job: Job, octokit: Octokit) {
-  const { data } = await octokit.rest.pulls.get(params(job));
+type PullData = {
+  head: { sha: string; ref?: string };
+  base: { sha: string; ref?: string };
+  state: string;
+  draft: boolean;
+  body?: string | null;
+  url: string;
+  title?: string;
+  user?: { login?: string } | null;
+  additions?: number;
+  deletions?: number;
+  changed_files?: number;
+  mergeable?: boolean | null;
+  mergeable_state?: string;
+};
+
+async function freshPull(job: Job, get: (params: object) => Promise<{ data: PullData }>) {
+  const { data } = await get(params(job));
   if (data.head.sha !== job.head || data.state !== 'open' || data.draft) throw new WorkerError('stale_revision');
   return data;
+}
+
+async function currentPull(job: Job, octokit: Octokit) {
+  return freshPull(job, (query) => octokit.rest.pulls.get(query as never) as unknown as Promise<{ data: PullData }>);
+}
+
+/** Reads the title out of a bot comment written by either the P-level or the legacy header. */
+export function priorFindingTitle(body: string) {
+  return /^\*\*(?:P[0-2]|[A-Z]+) · (.+)\*\*/.exec(body)?.[1]?.slice(0, 180);
 }
 
 export async function fetchRepository(job: Job, signal?: AbortSignal) {
@@ -177,7 +206,7 @@ async function previousDiscussion(job: Job, octokit: Octokit) {
     for (const thread of repository.pullRequest.reviewThreads.nodes) {
       const comment = thread.comments.nodes[0];
       if (!comment?.author || comment.author.__typename !== 'Bot' || comment.author.login.toLowerCase().replace(/\[bot\]$/, '') !== bot.replace(/\[bot\]$/, '')) continue;
-      const title = /^\*\*[A-Z]+ · (.+)\*\*/.exec(comment.body)?.[1]?.slice(0, 180);
+      const title = priorFindingTitle(comment.body);
       if (!title || !comment.url.startsWith('https://github.com/')) continue;
       const count = (content: string) => comment.reactionGroups.find((group) => group.content === content)?.users.totalCount ?? 0;
       const entry = { url: comment.url, path: comment.path, title, up: count('THUMBS_UP'), down: count('THUMBS_DOWN') };
@@ -188,28 +217,6 @@ async function previousDiscussion(job: Job, octokit: Octokit) {
   } catch {
     return { unresolved: [], feedback: [] };
   }
-}
-
-function githubText(text: string) {
-  return text.replace(/[\\`*_{}\[\]<>~|]/g, '\\$&').replaceAll('@', '@\u200b');
-}
-
-function renderMarkdown(result: StoredReview, marker: string) {
-  const labels = { clean: 'No actionable findings', findings: 'Review findings', incomplete: 'Review incomplete' };
-  const lines = [marker, `### ${labels[result.verdict]}`, githubText(result.summary), `Files reviewed: ${result.filesReviewed} · Confidence: ${result.confidence}/5`];
-  if (result.outsideDiff.length) {
-    lines.push('### Outside the diff', ...result.outsideDiff.map((finding) =>
-      `- **${finding.severity.toUpperCase()}** · \`${githubText(finding.path)}:${finding.line}\` · ${githubText(finding.title)}\n  ${githubText(finding.body)}`));
-  }
-  if (result.unresolved?.length) {
-    lines.push('### Unresolved from earlier reviews', ...result.unresolved.map((item) =>
-      `- ${githubText(item.path)} · [${githubText(item.title)}](<${item.url}>)`));
-  }
-  if (result.checks?.length) {
-    lines.push('### CI at review time', ...result.checks.slice(0, 6).map((item) =>
-      `- [${githubText(item.name)}](<${item.url}>) · ${githubText(item.conclusion ?? item.status)}`));
-  }
-  return lines.join('\n\n').slice(0, 60_000);
 }
 
 function admitsAnchor(patch: string, side: 'LEFT' | 'RIGHT', line: number) {
@@ -230,11 +237,32 @@ function admitsAnchor(patch: string, side: 'LEFT' | 'RIGHT', line: number) {
   return false;
 }
 
-async function githubAnchors(octokit: Octokit, job: Job, result: StoredReview) {
-  if (!result.findings.length) return result;
+type FilePages = (query: object) => AsyncIterable<{ data: Array<{ filename: string; patch?: string }> }>;
+
+/** A client shape that a stubbed Octokit can satisfy in tests. */
+export interface PublishClient {
+  listReviews(query: object): Promise<Array<{ id: number; body?: string | null; user?: { login?: string } | null }>>;
+  listFiles(query: object): AsyncIterable<{ data: Array<{ filename: string; patch?: string }> }>;
+  getPull(query: object): Promise<{ data: PullData }>;
+  createReview(query: object): Promise<{ data: { id: number } }>;
+  updatePull(query: object): Promise<{ data: unknown }>;
+}
+
+function publishClient(octokit: Octokit): PublishClient {
+  return {
+    listReviews: (query) => octokit.paginate(octokit.rest.pulls.listReviews, query as never) as unknown as Promise<Array<{ id: number; body?: string | null; user?: { login?: string } | null }>>,
+    listFiles: (query) => octokit.paginate.iterator(octokit.rest.pulls.listFiles, query as never),
+    getPull: (query) => octokit.rest.pulls.get(query as never) as unknown as Promise<{ data: PullData }>,
+    createReview: (query) => octokit.rest.pulls.createReview(query as never),
+    updatePull: (query) => octokit.rest.pulls.update(query as never),
+  };
+}
+
+async function githubAnchors(pages: FilePages, job: Job, result: StoredReview) {
+  if (!result.findings.length) return { result, patches: new Map<string, string>() };
   const needed = new Set(result.findings.map(({ path }) => path));
   const files = new Map<string, string>();
-  for await (const page of octokit.paginate.iterator(octokit.rest.pulls.listFiles, { ...params(job), per_page: 100 })) {
+  for await (const page of pages({ ...params(job), per_page: 100 })) {
     for (const file of page.data) {
       if (needed.delete(file.filename) && file.patch) files.set(file.filename, file.patch);
     }
@@ -250,33 +278,108 @@ async function githubAnchors(octokit: Octokit, job: Job, result: StoredReview) {
       outsideDiff.push(unanchored);
     }
   }
-  return { ...result, findings, outsideDiff };
+  return { result: { ...result, findings, outsideDiff }, patches: files };
 }
 
 export async function publishReview(job: Job, result: StoredReview, beforePost: () => Promise<void>) {
   const { octokit } = await connection(job);
+  return publishReviewWith(publishClient(octokit), job, result, beforePost);
+}
+
+/**
+ * Updates the PR description block for a clean automatic review, which posts no
+ * inline review. Without this, a description summary would keep the findings of
+ * the last failing review after they are fixed.
+ */
+async function syncDescription(
+  client: PublishClient,
+  job: Job,
+  result: StoredReview,
+  beforePost?: () => Promise<void>,
+) {
+  const settings = result.summarySettings ?? defaultSummarySettings();
+  if (settings.target === 'review') return false;
+  const badgeUrl = settings.badge
+    ? publicBadgeUrl(process.env.PUBLIC_URL, job.owner, job.repo, job.number)
+    : undefined;
+  const block = renderDescriptionBlock(result, { settings, badgeUrl });
+  const pull = await freshPull(job, (query) => client.getPull(query));
+  const next = mergeDescription(pull.body, block);
+  if (next === pull.body) return false;
+  await beforePost?.();
+  await client.updatePull({ ...params(job), body: next });
+  return true;
+}
+
+export async function syncSummaryDescriptionWith(
+  client: PublishClient,
+  job: Job,
+  result: StoredReview,
+  beforePost?: () => Promise<void>,
+) {
+  return syncDescription(client, job, result, beforePost);
+}
+
+export async function syncSummaryDescription(job: Job, result: StoredReview, beforePost?: () => Promise<void>) {
+  const { octokit } = await connection(job);
+  return syncDescription(publishClient(octokit), job, result, beforePost);
+}
+
+/**
+ * The publish path with an injectable client, so a stub can assert the exact
+ * review and description payloads (P1-06, P1-09).
+ */
+export async function publishReviewWith(
+  client: PublishClient,
+  job: Job,
+  result: StoredReview,
+  beforePost: () => Promise<void>,
+) {
   const key = `${job.installationId}/${job.owner}/${job.repo}/${job.number}/${job.head}`.toLowerCase();
   const marker = `<!-- open-greptile:${job.head} -->`;
+  const settings: SummarySettings = result.summarySettings ?? defaultSummarySettings();
+  const badgeUrl = settings.badge
+    ? publicBadgeUrl(process.env.PUBLIC_URL, job.owner, job.repo, job.number)
+    : undefined;
+  let body = renderSummary(result, { marker, settings, badgeUrl });
+  // The table reflects where findings landed after anchoring, so the description
+  // is regenerated from the anchored result before it is written.
+  let syncTarget = result;
+  const sync = () => syncDescription(client, job, syncTarget, beforePost);
+
   const saved = publication(key);
-  if (typeof saved?.review_id === 'number') return saved.review_id;
-  const priorReviews = await octokit.paginate(octokit.rest.pulls.listReviews, { ...params(job), per_page: 100 });
+  if (typeof saved?.review_id === 'number') {
+    if (settings.target !== 'review') await sync();
+    return saved.review_id;
+  }
+  const priorReviews = await client.listReviews({ ...params(job), per_page: 100 });
   const expectedBot = process.env.GITHUB_BOT_LOGIN?.toLowerCase();
-  const previous = expectedBot && priorReviews.find((review) => review.user?.login.toLowerCase() === expectedBot && review.body?.startsWith(marker));
+  const previous = expectedBot && priorReviews.find((review) => review.user?.login?.toLowerCase() === expectedBot && review.body?.startsWith(marker));
   if (previous) {
     recordPublication(key, previous.id);
+    if (settings.target !== 'review') await sync();
     return previous.id;
   }
-  await currentPull(job, octokit);
-  result = await githubAnchors(octokit, job, result);
-  await currentPull(job, octokit);
+  await freshPull(job, (query) => client.getPull(query));
+  const anchored = await githubAnchors((query) => client.listFiles(query), job, result);
+  body = renderSummary(anchored.result, { marker, settings, badgeUrl });
+  syncTarget = anchored.result;
+  await freshPull(job, (query) => client.getPull(query));
+  // Sync the description before reserving the review. Its block is idempotent,
+  // and a failed GET or PATCH must not strand a publication reservation that
+  // would then block every retry for this head.
+  if (settings.target !== 'review') await sync();
   await beforePost();
   if (!beginPublication(key)) throw new WorkerError('publication_uncertain');
   try {
-    const { data } = await octokit.rest.pulls.createReview({
-      ...params(job), commit_id: job.head, event: 'COMMENT', body: renderMarkdown(result, marker),
-      comments: result.findings.map((finding) => ({
+    const reviewBody = settings.target === 'description'
+      ? [marker, `The review summary is in the [pull request description](https://github.com/${job.owner}/${job.repo}/pull/${job.number}).`].join('\n\n')
+      : body;
+    const { data } = await client.createReview({
+      ...params(job), commit_id: job.head, event: 'COMMENT', body: reviewBody,
+      comments: anchored.result.findings.map((finding) => ({
         path: finding.path, line: finding.line, side: finding.side,
-        body: `**${finding.severity.toUpperCase()} · ${githubText(finding.title)}**\n\n${githubText(finding.body)}${finding.suggestion ? `\n\nSuggested fix: ${githubText(finding.suggestion)}` : ''}`,
+        body: renderFindingComment(finding, anchored.patches.get(finding.path)),
       })),
     });
     recordPublication(key, data.id);

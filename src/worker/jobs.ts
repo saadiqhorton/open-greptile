@@ -1,10 +1,12 @@
 import { z } from 'zod';
 import { defaultProvider, getProvider, mode } from './config.ts';
-import { answerThread, fetchRepository, publishReview, WorkerError } from './github.ts';
+import { answerThread, fetchRepository, publishReview, syncSummaryDescription, WorkerError } from './github.ts';
 import { request } from './remote.ts';
-import { getKnowledge, reviewFeedback, saveOverview, saveReview, settingsFor } from './store.ts';
+import { getKnowledge, reviewFeedback, saveBadge, saveOverview, saveReview, settingsFor } from './store.ts';
+import { badgeFacts } from './badge.ts';
 import { keywordIndexPath, semanticRetriever, snapshotKey, updateSemanticIndex } from './semantic.ts';
 import { ReviewEngineError, runReview } from '../review/index.ts';
+import { severityCounts as countSeverities } from '../review/severity.ts';
 import { repoKey, type Job, type StoredReview } from './types.ts';
 
 const relatedSchema = z.record(z.string(), z.array(z.object({ label: z.string(), repositoryPath: z.string(), ref: z.string().optional() })).max(4));
@@ -72,14 +74,21 @@ export async function processJob(job: Job) {
     };
     await renew();
     saveReview(runKey(job), finalReview);
+    // Badge facts stay local and PR-scoped, so the badge does not depend on the
+    // 100-job coordinator history window (P1-10).
+    saveBadge(job.owner, job.repo, job.number, badgeFacts(finalReview));
     if (result.knowledgeOverview) saveOverview(job.owner, job.repo, result.knowledgeOverview);
     const allFindings = [...result.findings, ...result.outsideDiff];
     const findingCount = allFindings.length;
-    const severityCounts = { critical: 0, high: 0, medium: 0, low: 0 };
-    for (const finding of allFindings) severityCounts[finding.severity]++;
+    const severityCounts = countSeverities(allFindings);
     const reviewId = publicationMode === 'automatic' && findingCount
       ? await publishReview(job, finalReview, renew)
       : undefined;
+    // A clean review posts no inline review, but it still has to clear a summary
+    // that an earlier failing review wrote into the PR description (P1-09).
+    if (publicationMode === 'automatic' && !findingCount && finalReview.summarySettings && finalReview.summarySettings.target !== 'review') {
+      await syncSummaryDescription(job, finalReview, renew);
+    }
     await request('finish', { ...lease, status: 'completed', findingCount, severityCounts, reviewId });
   } catch (error) {
     if (controller.signal.aborted) return;

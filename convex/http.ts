@@ -4,7 +4,7 @@ import { env, httpAction } from "./_generated/server";
 import { mcp } from "./mcp";
 import { registerConsent } from "./mcpConsent";
 import { BodyTooLarge, constantTimeEqual, readBytes } from "./httpSecurity";
-import { errorCodes } from "./schema";
+import { errorCodes, normalizeSeverityCounts, type StoredSeverityCounts } from "./schema";
 
 const http = httpRouter();
 const { jobs } = internal;
@@ -37,10 +37,14 @@ function validCount(value: unknown): value is number {
 }
 
 function parseSeverityCounts(value: unknown) {
-  const { critical, high, medium, low } = object(value) ?? {};
-  return validCount(critical) && validCount(high) && validCount(medium) && validCount(low)
-    ? { critical, high, medium, low }
-    : null;
+  const counts = object(value);
+  if (!counts) return null;
+  const complete = (keys: string[]) => keys.every((key) => validCount(counts[key]));
+  if (complete(["p0", "p1", "p2"])) return { p0: counts.p0, p1: counts.p1, p2: counts.p2 } as { p0: number; p1: number; p2: number };
+  if (complete(["critical", "high", "medium", "low"])) {
+    return normalizeSeverityCounts(counts as StoredSeverityCounts) ?? null;
+  }
+  return null;
 }
 
 function isErrorCode(value: unknown): value is typeof errorCodes[number] {

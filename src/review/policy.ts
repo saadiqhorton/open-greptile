@@ -3,8 +3,22 @@ import ignore from "ignore";
 import { z } from "zod";
 import { sourceAllowed } from "./context.ts";
 import type { BlobEntry, Repository } from "./git.ts";
+import type { Severity } from "./severity.ts";
+import { defaultSummarySettings, summarySectionIds, type SummarySettings, type SummaryTarget } from "./summary.ts";
 
 const pathScopes = z.array(z.string().max(300)).max(64);
+const summarySection = z.union([
+  z.boolean(),
+  z.object({ enabled: z.boolean().optional(), collapsed: z.boolean().optional() }),
+]);
+const summarySettings = z.object({
+  text: summarySection.optional(),
+  findings: summarySection.optional(),
+  confidence: summarySection.optional(),
+  diagram: summarySection.optional(),
+  badge: z.boolean().optional(),
+  target: z.enum(["review", "description", "both"]).optional(),
+});
 const settings = z.object({
   ignorePatterns: z.string().max(10_000).optional(),
   strictness: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
@@ -17,6 +31,9 @@ const settings = z.object({
     severity: z.enum(["low", "medium", "high"]).optional(),
     enabled: z.boolean().optional(),
   })).max(64).optional(),
+  summary: summarySettings.optional(),
+  // The roadmap names this key `summaryTarget`; accept it at the top level too.
+  summaryTarget: z.enum(["review", "description", "both"]).optional(),
 });
 const references = z.object({
   files: z.array(z.object({
@@ -94,12 +111,50 @@ export class ReviewPolicy {
     return true;
   }
 
-  minimumSeverity(path: string): number {
+  /**
+   * Strictness 3 keeps only P0; strictness 2 (the default) and 1 keep every
+   * P-level. The old four-label scale had `low` below the default threshold, but
+   * with three levels `medium` and `low` both map to P2, so dropping P2 by
+   * default would hide the medium findings the default used to keep.
+   */
+  minimumSeverity(path: string): Severity {
     for (const dir of directories(path).reverse()) {
       const strictness = this.configs.get(dir)?.settings.strictness;
-      if (strictness) return strictness === 3 ? 4 : strictness;
+      if (strictness === 3) return "P0";
+      if (strictness) return "P2";
     }
-    return 2;
+    return "P2";
+  }
+
+  /**
+   * The PR-level summary settings, cascading from the repository root to the
+   * nearest config that applies to a reviewed file. A nested config therefore
+   * wins for a review that changes files beneath it.
+   */
+  summary(paths: string[]): SummarySettings {
+    const result = defaultSummarySettings();
+    // The root config always applies, including a review with no reviewable
+    // patches (only ignored or binary changes), which still needs its target.
+    const directoriesInOrder = [...new Set([...paths.flatMap((path) => directories(path)), "."])]
+      .sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b));
+    for (const dir of directoriesInOrder) {
+      const settings = this.configs.get(dir)?.settings;
+      const config = settings?.summary;
+      if (!settings) continue;
+      for (const id of summarySectionIds) {
+        const value = config?.[id];
+        if (value === undefined) continue;
+        const next = typeof value === "boolean" ? { enabled: value, collapsed: result.sections[id].collapsed } : value;
+        result.sections[id] = {
+          enabled: next.enabled ?? result.sections[id].enabled,
+          collapsed: next.collapsed ?? result.sections[id].collapsed,
+        };
+      }
+      if (config?.badge !== undefined) result.badge = config.badge;
+      const target = config?.target ?? settings.summaryTarget;
+      if (target !== undefined) result.target = target as SummaryTarget;
+    }
+    return result;
   }
 
   rules(paths: string[]): ScopedRule[] {
