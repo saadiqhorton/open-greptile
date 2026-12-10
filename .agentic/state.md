@@ -91,6 +91,7 @@ The first-run audit (`ogr-first-run/audit/first-run.md`) compared a clean checko
   - The two high-severity `ws`-via-`convex` advisories (GHSA-37g9-w4hg-h9qr) remain. The fix is a `convex` 1.51.2 lockfile bump, which needs its own test pass.
   - `ANTHROPIC_MODEL` is required by `config.ts` even though `.env.example` listed it as optional. The docs and `.env.example` now match the code; the code is unchanged.
   - Docker demo mode is selected by the Compose `command`, not by the worker: adding `.env` alone does not switch `compose.yaml` to live mode. That is documented rather than made automatic, so a half-configured worker cannot start by accident.
+- Verified on 2026-12-10 (Docker 29.10.1, Compose 5.8.1, Node 22.23.5) from a clean clone of the branch with no `.env` and no key: `docker compose up -d --build` 51 s (warm base layers; the audit measured 196.7 s cold), dashboard `200` 1.4 s after `up` returned, `/api/history` reports `"demo":true`, container and PID 1 run as `node`, no key mounted. `npm run test:docker` 22 s with the image cache warm, all checks pass, and it removed its 2.63 GB image; `docker images`, `docker volume ls` and `docker network ls` are clean afterwards. `npm run check` 2.6 s, `npm test` 259 tests in 9 s.
 
 ## Baseline review
 
