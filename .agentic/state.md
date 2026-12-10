@@ -102,12 +102,12 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 | T09 | Per-snapshot (or locked) keyword and semantic indexes | done 2026-12-07 (PR #2); `/review-code` pending | T05 | 07 | backend |
 | T10 | Cap rendered model output and explain the 100-review inbox limit | done (2026-12-10, awaiting review) | T07, T08 | 06 | frontend |
 | T11 | Semantic index follow-ups from the T04 review | done 2026-12-10 (PR #4); `/review-code` pending | T04 | 07 | backend |
-| P1-05 | P0/P1/P2 end to end | done 2026-12-10 (Stream B PR, pending) | baseline review | 00, 07 | backend + frontend |
-| P1-06 | One-click suggested fixes | done 2026-12-10 (Stream B PR, pending) | P1-05 | 00, 07 | backend |
-| P1-07 | Configurable summary sections | done 2026-12-10 (Stream B PR, pending) | P1-05 | 00, 07 | backend |
-| P1-08 | Sequence-diagram summary | done 2026-12-10 (Stream B PR, pending) | P1-07 | 07 | backend + frontend |
-| P1-09 | Summary target | done 2026-12-10 (Stream B PR, pending) | P1-07 | 00, 07 | backend |
-| P1-10 | Badge image | done 2026-12-10 (Stream B PR, pending) | P1-05, P1-07 | 00, 07 | backend |
+| P1-05 | P0/P1/P2 end to end | done 2026-12-10 (Stream B PR #6, pending review) | baseline review | 00, 07 | backend + frontend |
+| P1-06 | One-click suggested fixes | done 2026-12-10 (Stream B PR #6, pending review) | P1-05 | 00, 07 | backend |
+| P1-07 | Configurable summary sections | done 2026-12-10 (Stream B PR #6, pending review) | P1-05 | 00, 07 | backend |
+| P1-08 | Sequence-diagram summary | done 2026-12-10 (Stream B PR #6, pending review) | P1-07 | 07 | backend + frontend |
+| P1-09 | Summary target | done 2026-12-10 (Stream B PR #6, pending review) | P1-07 | 00, 07 | backend |
+| P1-10 | Badge image | done 2026-12-10 (Stream B PR #6, pending review) | P1-05, P1-07 | 00, 07 | backend |
 
 ### T01 — CI workflow for check, test, build, browser
 
@@ -317,7 +317,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ### P1-05 — P0/P1/P2 end to end
 
-- Status: done 2026-12-10. Part of the Stream B pull request (Phase 1 output parity), not yet reviewed.
+- Status: done 2026-12-10. Part of https://github.com/saadiqhorton/open-greptile/pull/6 (Phase 1 output parity), not yet reviewed.
 - Blockers: baseline review
 - Specs: `00-overview.md`, `07-architecture.md`
 - Acceptance criteria:
@@ -329,7 +329,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ### P1-06 — One-click suggested fixes
 
-- Status: done 2026-12-10 (Stream B PR, pending).
+- Status: done 2026-12-10 (Stream B PR #6, pending review).
 - Blockers: P1-05
 - Specs: `00-overview.md`, `07-architecture.md`
 - Acceptance criteria:
@@ -339,7 +339,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ### P1-07 — Configurable summary sections
 
-- Status: done 2026-12-10 (Stream B PR, pending).
+- Status: done 2026-12-10 (Stream B PR #6, pending review).
 - Blockers: P1-05
 - Specs: `00-overview.md`, `07-architecture.md`
 - Acceptance criteria:
@@ -349,7 +349,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ### P1-08 — Sequence-diagram summary
 
-- Status: done 2026-12-10 (Stream B PR, pending).
+- Status: done 2026-12-10 (Stream B PR #6, pending review).
 - Blockers: P1-07
 - Specs: `07-architecture.md`
 - Acceptance criteria:
@@ -361,7 +361,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ### P1-09 — Summary target
 
-- Status: done 2026-12-10 (Stream B PR, pending).
+- Status: done 2026-12-10 (Stream B PR #6, pending review).
 - Blockers: P1-07
 - Specs: `00-overview.md`, `07-architecture.md`
 - Acceptance criteria:
@@ -372,7 +372,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ### P1-10 — Badge image
 
-- Status: done 2026-12-10 (Stream B PR, pending).
+- Status: done 2026-12-10 (Stream B PR #6, pending review).
 - Blockers: P1-05, P1-07
 - Specs: `00-overview.md`, `07-architecture.md`
 - Acceptance criteria:
@@ -431,7 +431,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - T10 is PR https://github.com/saadiqhorton/open-greptile/pull/3 (`saadiqhorton/ogr-t10-dashboard` → `main`), merged 2026-12-10 as `e38e255`.
   - T11 is PR https://github.com/saadiqhorton/open-greptile/pull/4 (`saadiqhorton/ogr-t11-semantic` → `main`), based on `main` at `b3e4d60` (T09 merged).
 - What remains:
-  - P1-05 to P1-10 are implemented and waiting for review (`/review-code`). The Stream B pull request is open against `main`; watch its checks and reviews, then merge after the diff-view pull request if `state.md` conflicts.
+  - P1-05 to P1-10 are implemented and waiting for review (`/review-code`). The Stream B pull request is https://github.com/saadiqhorton/open-greptile/pull/6 against `main`; watch its checks and reviews, then merge after the diff-view pull request if `state.md` conflicts.
   - T09, T10 and T11 are implemented and waiting for review (`/review-code`).
   - Remove finished worktrees: `git worktree remove` for each one under `.claude/worktrees/` and `ogr-t10-dashboard` / `ogr-t09-index` once merged.
 - Review status: T01 and T06 reviewed 2026-11-29. T02–T05, T07 and T08 reviewed 2026-12-07 (see **Review 2026-12-07**). T09–T11 were filed by that review; T09, T10 and T11 were implemented 2026-12-07, 2026-12-10 and 2026-12-10 and are not yet reviewed.
