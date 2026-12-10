@@ -1,7 +1,7 @@
 import { defaultProvider, getProvider } from './config.ts';
 import { fetchRepository } from './github.ts';
 import { settingsFor } from './store.ts';
-import { keywordIndexPath, semanticRetriever } from './semantic.ts';
+import { keywordIndexPath, semanticRetriever, snapshotKey } from './semantic.ts';
 import { answerPullRequestQuestion } from '../review/index.ts';
 import type { Job, StoredReview } from './types.ts';
 
@@ -27,7 +27,7 @@ export async function answerForReview(
     question: ask.tour ? TOUR_QUESTION : ask.question ?? '',
     history: ask.history, selectedFinding: ask.selectedFinding,
     indexPath: keywordIndexPath(job.owner, job.repo),
-    semantic: semanticRetriever(job.owner, job.repo),
+    semantic: semanticRetriever(job.owner, job.repo, snapshotKey(snapshot.head, snapshot.policyRef)),
     searchFrom: ask.tour ? 'diff' : 'question',
     signal,
   });

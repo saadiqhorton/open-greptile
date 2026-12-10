@@ -3,7 +3,7 @@ import { defaultProvider, getProvider, mode } from './config.ts';
 import { answerThread, fetchRepository, publishReview, WorkerError } from './github.ts';
 import { request } from './remote.ts';
 import { getKnowledge, reviewFeedback, saveOverview, saveReview, settingsFor } from './store.ts';
-import { keywordIndexPath, semanticRetriever, updateSemanticIndex } from './semantic.ts';
+import { keywordIndexPath, semanticRetriever, snapshotKey, updateSemanticIndex } from './semantic.ts';
 import { ReviewEngineError, runReview } from '../review/index.ts';
 import { repoKey, type Job, type StoredReview } from './types.ts';
 
@@ -60,7 +60,7 @@ export async function processJob(job: Job) {
       ...snapshot, provider, signal: controller.signal,
       indexPath,
       // Hybrid retrieval when an embedding provider is configured; keyword search otherwise.
-      semantic: semanticRetriever(job.owner, job.repo),
+      semantic: semanticRetriever(job.owner, job.repo, snapshotKey(snapshot.head, snapshot.policyRef)),
       knowledge,
       relatedRepositories: relatedRepositories[repoKey(job.owner, job.repo)] ?? [],
       extras: process.env.REVIEW_EXTRAS === 'true',

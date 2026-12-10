@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { indexableFiles, sourceAllowed, type ContextSnippet } from "./context.ts";
+import { INDEX_SNAPSHOTS, indexableFiles, sourceAllowed, tableColumns, type ContextSnippet } from "./context.ts";
 import { Repository, type BlobEntry } from "./git.ts";
 import { ReviewPolicy } from "./policy.ts";
 import { ReviewEngineError } from "./types.ts";
@@ -177,17 +177,35 @@ function fromBlob(blob: Uint8Array): Float32Array {
 export class SemanticIndex {
   private readonly db: DatabaseSync;
   private readonly embedder: Embedder;
+  private readonly snapshot: string;
 
-  constructor(path: string, embedder: Embedder) {
+  constructor(path: string, embedder: Embedder, snapshot: string) {
     this.embedder = embedder;
+    this.snapshot = snapshot;
     this.db = new DatabaseSync(path);
+    // WAL (T09): review, chat and tour open this file at the same time, so a reader should not wait for a
+    // writer. The writes are short transactions and busy_timeout covers the rest.
     this.db.exec(
-      "PRAGMA busy_timeout = 5000;" +
+      "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;" +
       "CREATE TABLE IF NOT EXISTS semantic_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);" +
-      "CREATE TABLE IF NOT EXISTS semantic_files (path TEXT PRIMARY KEY, hash TEXT NOT NULL);" +
-      "CREATE TABLE IF NOT EXISTS semantic_chunks (" +
-      "id INTEGER PRIMARY KEY, path TEXT NOT NULL, start INTEGER NOT NULL, content TEXT NOT NULL, embedding BLOB NOT NULL);" +
-      "CREATE INDEX IF NOT EXISTS semantic_chunks_path ON semantic_chunks(path);",
+      // seq is a monotone use counter, not a timestamp, so pruning order is deterministic when two
+      // snapshots are touched in the same millisecond.
+      "CREATE TABLE IF NOT EXISTS snapshot_meta (snapshot TEXT PRIMARY KEY, seq INTEGER NOT NULL);",
+    );
+    if (!tableColumns(this.db, "semantic_files").has("oid")) {
+      // Before T09 the file held one chunk set per repository and a second head overwrote the first. An
+      // index is a cache, so drop it and let the next update rebuild it.
+      this.db.exec("DROP TABLE IF EXISTS semantic_files; DROP TABLE IF EXISTS semantic_chunks; DROP TABLE IF EXISTS snapshot_files;");
+    }
+    this.db.exec(
+      // Content-addressed cache: one set of vectors per (path, blob oid), reused by every snapshot that
+      // contains that file, so a new head of a pull request embeds only the files it changed.
+      "CREATE TABLE IF NOT EXISTS semantic_files (path TEXT NOT NULL, oid TEXT NOT NULL, PRIMARY KEY (path, oid));" +
+      "CREATE TABLE IF NOT EXISTS semantic_chunks (path TEXT NOT NULL, oid TEXT NOT NULL, start INTEGER NOT NULL, " +
+      "content TEXT NOT NULL, embedding BLOB NOT NULL, PRIMARY KEY (path, oid, start));" +
+      // Which files belong to which snapshot. Searches read only their own snapshot's rows.
+      "CREATE TABLE IF NOT EXISTS snapshot_files (snapshot TEXT NOT NULL, path TEXT NOT NULL, oid TEXT NOT NULL, PRIMARY KEY (snapshot, path));" +
+      "CREATE INDEX IF NOT EXISTS snapshot_files_chunk ON snapshot_files(path, oid);",
     );
   }
 
@@ -217,10 +235,10 @@ export class SemanticIndex {
   }
 
   /**
-   * Brings the index in line with `tree`. Unchanged files (same git blob hash)
-   * are skipped, changed files are re-embedded and files that left the
-   * snapshot are removed. Progress is committed per file group, so a failure
-   * or an exhausted `budgetMs` keeps what was already embedded.
+   * Brings this snapshot's part of the index in line with `tree`. Files whose (path, blob oid) already has
+   * vectors, from this snapshot or any other one still retained, are reused instead of embedded; the rest
+   * of the changed files are embedded. Files that left the snapshot lose their membership row. Progress is
+   * committed per file group, so a failure or an exhausted `budgetMs` keeps what was already embedded.
    */
   async update(
     repository: Repository,
@@ -230,7 +248,10 @@ export class SemanticIndex {
     const deadline = options.budgetMs === undefined ? Infinity : Date.now() + options.budgetMs;
     if (!this.matchesEmbedder()) {
       this.transaction(() => {
-        this.db.exec("DELETE FROM semantic_chunks; DELETE FROM semantic_files; DELETE FROM semantic_meta;");
+        this.db.exec(
+          "DELETE FROM semantic_chunks; DELETE FROM semantic_files; DELETE FROM snapshot_files;" +
+          "DELETE FROM snapshot_meta; DELETE FROM semantic_meta;",
+        );
         const setMeta = this.db.prepare("INSERT INTO semantic_meta(key, value) VALUES (?, ?)");
         setMeta.run("model", this.embedder.id);
         setMeta.run("chunker", CHUNKER_VERSION);
@@ -238,20 +259,21 @@ export class SemanticIndex {
     }
     const files = indexableFiles(tree, options.allowed ?? sourceAllowed);
     const selected = new Set(files.map((file) => file.path));
-    const previous = new Map(this.db.prepare("SELECT path, hash FROM semantic_files").all()
-      .map(({ path, hash }) => [String(path), String(hash)]));
+    const previous = new Map(this.db.prepare("SELECT path, oid FROM snapshot_files WHERE snapshot = ?").all(this.snapshot)
+      .map(({ path, oid }) => [String(path), String(oid)]));
+    const cached = new Set(this.db.prepare("SELECT path, oid FROM semantic_files").all()
+      .map(({ path, oid }) => JSON.stringify([String(path), String(oid)])));
     const stale = [...previous.keys()].filter((path) => !selected.has(path));
-    if (stale.length) {
+    const reuse = files.filter((file) => previous.get(file.path) !== file.oid && cached.has(JSON.stringify([file.path, file.oid])));
+    if (reuse.length || stale.length) {
       this.transaction(() => {
-        const deleteChunks = this.db.prepare("DELETE FROM semantic_chunks WHERE path = ?");
-        const deleteFile = this.db.prepare("DELETE FROM semantic_files WHERE path = ?");
-        for (const path of stale) {
-          deleteChunks.run(path);
-          deleteFile.run(path);
-        }
+        const remove = this.db.prepare("DELETE FROM snapshot_files WHERE snapshot = ? AND path = ?");
+        const upsert = this.db.prepare("INSERT OR REPLACE INTO snapshot_files(snapshot, path, oid) VALUES (?, ?, ?)");
+        for (const path of stale) remove.run(this.snapshot, path);
+        for (const file of reuse) upsert.run(this.snapshot, file.path, file.oid);
       });
     }
-    const modified = files.filter((file) => previous.get(file.path) !== file.oid);
+    const modified = files.filter((file) => previous.get(file.path) !== file.oid && !cached.has(JSON.stringify([file.path, file.oid])));
     const stats: SemanticUpdateStats = {
       files: files.length, embedded: 0, unchanged: files.length - modified.length,
       removed: stale.length, chunks: 0, incomplete: false,
@@ -285,31 +307,62 @@ export class SemanticIndex {
       if (stored !== undefined && vectors.length && Number(stored) !== dimensions) {
         // The model kept its name but changed size (for example a re-pulled Ollama model). Vectors of two sizes
         // cannot be compared, so start over instead of failing on every changed file from now on.
-        this.transaction(() => this.db.exec("DELETE FROM semantic_chunks; DELETE FROM semantic_files; DELETE FROM semantic_meta WHERE key = 'dimensions';"));
+        this.transaction(() => this.db.exec("DELETE FROM semantic_chunks; DELETE FROM semantic_files; DELETE FROM snapshot_files; DELETE FROM semantic_meta WHERE key = 'dimensions';"));
         return this.update(repository, tree, { ...options, budgetMs: options.budgetMs === undefined ? undefined : Math.max(0, deadline - Date.now()) });
       }
 
       this.transaction(() => {
         if (vectors.length) this.db.prepare("INSERT OR IGNORE INTO semantic_meta(key, value) VALUES ('dimensions', ?)").run(String(dimensions));
-        const deleteChunks = this.db.prepare("DELETE FROM semantic_chunks WHERE path = ?");
-        const insert = this.db.prepare("INSERT INTO semantic_chunks(path, start, content, embedding) VALUES (?, ?, ?, ?)");
-        const upsertFile = this.db.prepare("INSERT OR REPLACE INTO semantic_files(path, hash) VALUES (?, ?)");
+        const insert = this.db.prepare(
+          "INSERT OR REPLACE INTO semantic_chunks(path, oid, start, content, embedding) VALUES (?, ?, ?, ?, ?)",
+        );
+        const markFile = this.db.prepare("INSERT OR IGNORE INTO semantic_files(path, oid) VALUES (?, ?)");
+        const member = this.db.prepare("INSERT OR REPLACE INTO snapshot_files(snapshot, path, oid) VALUES (?, ?, ?)");
         let vector = 0;
         for (const { file, chunks: fileChunks } of updates) {
-          deleteChunks.run(file.path);
-          for (const chunk of fileChunks) insert.run(chunk.path, chunk.start, chunk.content, toBlob(vectors[vector++]));
-          upsertFile.run(file.path, file.oid);
+          markFile.run(file.path, file.oid);
+          for (const chunk of fileChunks) insert.run(chunk.path, file.oid, chunk.start, chunk.content, toBlob(vectors[vector++]));
+          member.run(this.snapshot, file.path, file.oid);
         }
       });
       stats.embedded += updates.length;
       stats.chunks += chunks.length;
     }
+    this.transaction(() => {
+      this.db.prepare(
+        "INSERT INTO snapshot_meta(snapshot, seq) VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM snapshot_meta)) " +
+        "ON CONFLICT(snapshot) DO UPDATE SET seq = (SELECT COALESCE(MAX(seq), 0) + 1 FROM snapshot_meta)",
+      ).run(this.snapshot);
+      this.retain();
+    });
     return stats;
   }
 
   /**
-   * Returns the `k` chunks most similar to `query` by cosine similarity.
-   * Returns nothing when the index is empty or was built by another embedder.
+   * Keeps this snapshot and the most recently used others, then deletes vectors no retained snapshot
+   * references, so the file's disk use stays bounded. A pruned snapshot is rebuilt on its next request.
+   */
+  private retain(): void {
+    const stale = this.db.prepare(
+      "SELECT snapshot FROM snapshot_meta WHERE snapshot <> ? ORDER BY seq DESC LIMIT -1 OFFSET ?",
+    ).all(this.snapshot, INDEX_SNAPSHOTS - 1).map((row) => String(row.snapshot));
+    const members = this.db.prepare("DELETE FROM snapshot_files WHERE snapshot = ?");
+    const forget = this.db.prepare("DELETE FROM snapshot_meta WHERE snapshot = ?");
+    for (const snapshot of stale) {
+      members.run(snapshot);
+      forget.run(snapshot);
+    }
+    this.db.exec(
+      "DELETE FROM semantic_chunks WHERE NOT EXISTS (" +
+      "SELECT 1 FROM snapshot_files f WHERE f.path = semantic_chunks.path AND f.oid = semantic_chunks.oid);" +
+      "DELETE FROM semantic_files WHERE NOT EXISTS (" +
+      "SELECT 1 FROM snapshot_files f WHERE f.path = semantic_files.path AND f.oid = semantic_files.oid);",
+    );
+  }
+
+  /**
+   * Returns the `k` chunks of this snapshot most similar to `query` by cosine similarity. Returns
+   * nothing when the snapshot has no chunks or the index was built by another embedder.
    */
   async search(
     query: string,
@@ -318,13 +371,17 @@ export class SemanticIndex {
   ): Promise<SemanticHit[]> {
     const text = query.trim().slice(0, MAX_QUERY_CHARS);
     if (!text || k <= 0 || !this.matchesEmbedder()) return [];
-    if (!this.db.prepare("SELECT 1 FROM semantic_chunks LIMIT 1").get()) return [];
+    if (!this.db.prepare("SELECT 1 FROM snapshot_files WHERE snapshot = ? LIMIT 1").get(this.snapshot)) return [];
     const [raw] = await this.embedder.embed([text], "query", options.signal);
     if (!raw) throw new ReviewEngineError("provider_response");
     const target = normalize(raw);
     const exclude = new Set(options.exclude ?? []);
     const best: Array<{ id: number; score: number }> = [];
-    for (const row of this.db.prepare("SELECT id, path, embedding FROM semantic_chunks").iterate()) {
+    const rows = this.db.prepare(
+      "SELECT c.rowid AS id, c.path AS path, c.embedding AS embedding" +
+      " FROM snapshot_files f JOIN semantic_chunks c ON c.path = f.path AND c.oid = f.oid WHERE f.snapshot = ?",
+    ).iterate(this.snapshot);
+    for (const row of rows) {
       if (exclude.has(String(row.path))) continue;
       const vector = fromBlob(row.embedding as Uint8Array);
       if (vector.length !== target.length) continue;
@@ -336,7 +393,7 @@ export class SemanticIndex {
         if (best.length > k) best.pop();
       }
     }
-    const select = this.db.prepare("SELECT path, start, content FROM semantic_chunks WHERE id = ?");
+    const select = this.db.prepare("SELECT path, start, content FROM semantic_chunks WHERE rowid = ?");
     return best.map(({ id, score }) => {
       const row = select.get(id)!;
       return { path: String(row.path), start: Number(row.start), content: String(row.content), score };
@@ -345,7 +402,7 @@ export class SemanticIndex {
 }
 
 /**
- * Indexes the snapshot at `head`, honoring the repository's review policy
+ * Indexes the snapshot at `head` under `snapshot`, honoring the repository's review policy
  * (ignore patterns) read from `policyRef` (or `base`, or `head`).
  */
 export async function indexSnapshot(options: {
@@ -354,6 +411,8 @@ export async function indexSnapshot(options: {
   base?: string;
   policyRef?: string;
   indexPath: string;
+  /** Snapshot identity, from `snapshotKey` in `context.ts`. Different heads must use different keys. */
+  snapshot: string;
   embedder: Embedder;
   signal?: AbortSignal;
   budgetMs?: number;
@@ -364,7 +423,7 @@ export async function indexSnapshot(options: {
   const [tree, policyTree] = await Promise.all([repository.tree(head), repository.tree(policyRef)]);
   const policy = new ReviewPolicy();
   await policy.load(repository, policyTree);
-  const index = new SemanticIndex(options.indexPath, options.embedder);
+  const index = new SemanticIndex(options.indexPath, options.embedder, options.snapshot);
   try {
     return await index.update(repository, tree, {
       allowed: (path) => policy.allowed(path), signal: options.signal, budgetMs: options.budgetMs,
@@ -374,15 +433,15 @@ export async function indexSnapshot(options: {
   }
 }
 
-/** Opens the index at `indexPath`, runs one query and closes it. */
+/** Opens the index at `indexPath`, runs one query against `snapshot` and closes it. */
 export async function searchSemantic(
   indexPath: string,
   embedder: Embedder,
   query: string,
   k = 8,
-  options: { exclude?: Iterable<string>; signal?: AbortSignal } = {},
+  options: { exclude?: Iterable<string>; signal?: AbortSignal; snapshot: string },
 ): Promise<SemanticHit[]> {
-  const index = new SemanticIndex(indexPath, embedder);
+  const index = new SemanticIndex(indexPath, embedder, options.snapshot);
   try {
     return await index.search(query, k, options);
   } finally {

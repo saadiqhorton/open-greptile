@@ -67,8 +67,10 @@ function stored(path: string) {
   } finally { db.close(); }
 }
 
+const SNAPSHOT = "snap";
+
 const run = (r: ReturnType<typeof repo>, embedder: Embedder, extra: object = {}) =>
-  indexSnapshot({ repositoryPath: r.directory, head: "HEAD", indexPath: r.index, embedder, ...extra });
+  indexSnapshot({ repositoryPath: r.directory, head: "HEAD", indexPath: r.index, snapshot: SNAPSHOT, embedder, ...extra });
 
 describe("semantic index challenges: content selection", () => {
   it("handles renames, duplicate content, binary, empty, huge, CRLF and unicode files", async () => {
@@ -160,7 +162,7 @@ describe("semantic index challenges: embedder misbehaviour", () => {
     const outcome = await run(r, changed.embedder).then(() => "ok", (error) => String(error.code));
     const again = await run(r, changed.embedder).then(() => "ok", (error) => String(error.code));
     expect(outcome === "ok" || again === "ok", `stuck: ${outcome} / ${again}`).toBe(true);
-    const hits = await searchSemantic(r.index, changed.embedder, "export const", 5);
+    const hits = await searchSemantic(r.index, changed.embedder, "export const", 5, { snapshot: SNAPSHOT });
     expect(hits.length).toBeGreaterThan(0);
   });
 
@@ -207,12 +209,12 @@ describe("semantic index challenges: embedder misbehaviour", () => {
     const r = repo({ "a.ts": "export const alpha = 1;\n" });
     const fake = words(16);
     await run(r, fake.embedder);
-    expect(await searchSemantic(r.index, fake.embedder, "   ")).toEqual([]);
-    expect(await searchSemantic(r.index, fake.embedder, "alpha", 0)).toEqual([]);
+    expect(await searchSemantic(r.index, fake.embedder, "   ", 8, { snapshot: SNAPSHOT })).toEqual([]);
+    expect(await searchSemantic(r.index, fake.embedder, "alpha", 0, { snapshot: SNAPSHOT })).toEqual([]);
     const narrow: Embedder = { ...fake.embedder, embed: async (texts) => texts.map(() => Float32Array.of(1, 0)) };
-    expect(await searchSemantic(r.index, narrow, "alpha")).toEqual([]);
+    expect(await searchSemantic(r.index, narrow, "alpha", 8, { snapshot: SNAPSHOT })).toEqual([]);
     const nan: Embedder = { ...fake.embedder, embed: async (texts) => texts.map(() => new Float32Array(16).fill(Number.NaN)) };
-    await expect(searchSemantic(r.index, nan, "alpha")).rejects.toMatchObject({ code: "provider_response" });
+    await expect(searchSemantic(r.index, nan, "alpha", 8, { snapshot: SNAPSHOT })).rejects.toMatchObject({ code: "provider_response" });
   });
 });
 

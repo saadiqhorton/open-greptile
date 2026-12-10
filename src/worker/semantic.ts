@@ -6,7 +6,7 @@ import {
   type Embedder, type SemanticHit,
 } from '../review/semantic.ts';
 import { ReviewEngineError } from '../review/types.ts';
-import type { SemanticSearch } from '../review/context.ts';
+import { snapshotKey, type SemanticSearch } from '../review/context.ts';
 
 // Worker side of the semantic index. Everything stays in the worker data
 // dir; these functions never call the coordinator.
@@ -38,13 +38,20 @@ export function keywordIndexPath(owner: string, repo: string): string {
 }
 
 /**
+ * Snapshot identity for both worker indexes: the head commit plus the ref the review policy came from.
+ * Review, chat and tour each pass their own, so concurrent heads of one repository stay apart.
+ */
+export { snapshotKey };
+
+/**
  * Semantic search for the shared retriever (review context, PR chat, code
  * tour), or undefined when no embedding provider is configured, which leaves
- * keyword search as the only retrieval.
+ * keyword search as the only retrieval. It reads the rows of one snapshot
+ * only, so two heads of one repository never share snippets.
  */
-export function semanticRetriever(owner: string, repo: string, embedder = configuredEmbedder()): SemanticSearch | undefined {
+export function semanticRetriever(owner: string, repo: string, snapshot: string, embedder = configuredEmbedder()): SemanticSearch | undefined {
   if (!embedder) return undefined;
-  return (query, k, options) => searchSemantic(owner, repo, query, k, { ...options, embedder });
+  return (query, k, options) => searchSemantic(owner, repo, query, k, { ...options, embedder, snapshot });
 }
 
 /**
@@ -64,7 +71,8 @@ export async function updateSemanticIndex(
     mkdirSync(join(dataDir, 'index'), { recursive: true, mode: 0o700 });
     const stats = await indexSnapshot({
       repositoryPath: snapshot.repositoryPath, head: snapshot.head, base: snapshot.base, policyRef: snapshot.policyRef,
-      indexPath: semanticIndexPath(owner, repo), embedder, signal, budgetMs: INDEX_BUDGET_MS,
+      indexPath: semanticIndexPath(owner, repo), snapshot: snapshotKey(snapshot.head, snapshot.policyRef),
+      embedder, signal, budgetMs: INDEX_BUDGET_MS,
     });
     if (stats.incomplete) console.info(`Semantic index for ${owner}/${repo} is partly built; the next review continues it.`);
   } catch (error) {
@@ -75,16 +83,15 @@ export async function updateSemanticIndex(
 }
 
 /**
- * Semantic search over a repository's index. Returns [] when no provider is
- * configured, the index is empty or was built with another model, or the
- * provider fails.
+ * Semantic search over one snapshot of a repository's index. Returns [] when no provider is configured,
+ * the snapshot has not been indexed, or the provider fails.
  */
 export async function searchSemantic(
   owner: string,
   repo: string,
   query: string,
   k = 8,
-  options: { exclude?: Iterable<string>; signal?: AbortSignal; embedder?: Embedder } = {},
+  options: { exclude?: Iterable<string>; signal?: AbortSignal; embedder?: Embedder; snapshot: string },
 ): Promise<SemanticHit[]> {
   const embedder = options.embedder ?? configuredEmbedder();
   if (!embedder) return [];
