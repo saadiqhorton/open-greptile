@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { shortcuts, useHotkeys } from "./hotkeys";
 import { errorMessage, request } from "./api";
 import type { History } from "./api";
 import { BoardSkeleton, ReviewTable } from "./components/ReviewTable";
@@ -69,48 +70,71 @@ export function App() {
     navigate(next === "settings" ? { page: "settings", tab: "review" } : { page: "reviews", review: lastReview.current, tab: "review" });
   };
 
+  const [navOpen, setNavOpen] = useState(() => {
+    try { return window.localStorage.getItem("ogr-nav") !== "closed"; } catch { return true; }
+  });
+  const [help, setHelp] = useState(false);
+  const toggleNav = useCallback(() => setNavOpen((open) => {
+    try { window.localStorage.setItem("ogr-nav", open ? "closed" : "open"); } catch { /* the preference is optional */ }
+    return !open;
+  }), []);
+  useHotkeys((key) => {
+    if (key === "mod+b") { toggleNav(); return true; }
+    if (key === "?") { setHelp((open) => !open); return true; }
+    if (key === "Escape" && help) { setHelp(false); return true; }
+  });
+  const current = page === "reviews" ? jobs.find((job) => job.id === location.review) : undefined;
+  const nav = (
+    <>
+      <button type="button" aria-current={page === "reviews" ? "page" : undefined} onClick={() => showPage("reviews")}>Reviews</button>
+      <button type="button" aria-current={page === "settings" ? "page" : undefined} onClick={() => showPage("settings")}>Settings</button>
+    </>
+  );
+
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-nav={navOpen ? "open" : "closed"}>
       <a className="skip-link" href="#main">Skip to content</a>
       <aside className="side-nav">
-        <div className="brand">
-          <span aria-hidden="true" className="brand-mark"><span /><span /><span /></span>
-          <div>Open Greptile <small>PR review</small></div>
-        </div>
-        <nav className="side-nav-links" aria-label="Dashboard">
-          <button type="button" aria-current={page === "reviews" ? "page" : undefined} onClick={() => showPage("reviews")}>Reviews</button>
-          <button type="button" aria-current={page === "settings" ? "page" : undefined} onClick={() => showPage("settings")}>Settings</button>
-        </nav>
-        <div className="side-nav-footer"><WorkerStatus worker={history?.worker} connectionProblem={Boolean(error)} /><span className="privacy-note">Review data stays with this instance.</span></div>
+        <div className="brand"><span aria-hidden="true" className="brand-mark" />Open Greptile</div>
+        <nav className="side-nav-links" aria-label="Dashboard">{nav}</nav>
+        <div className="side-nav-footer"><WorkerStatus worker={history?.worker} connectionProblem={Boolean(error)} /><span className="nav-hint"><span>Hide sidebar</span><kbd>⌘B</kbd></span><span className="privacy-note">Review data stays with this instance.</span></div>
       </aside>
       <main className="workspace" id="main" data-page={page}>
-        <header className="workspace-header">
-          <div>
-            <h1>{page === "reviews" ? "Review inbox" : "Settings"}</h1>
-            {page === "settings" && <p>Manage review providers and publication settings.</p>}
+        <header className="top-bar">
+          <h1 className="top-title">{page === "reviews" ? "Review inbox" : "Settings"}</h1>
+          {current && <><span className="crumb-sep" aria-hidden="true">/</span><span className="crumb-current"><span className="mono">{current.owner}/{current.repo} #{current.number}</span></span></>}
+          <nav className="top-links" aria-label="Dashboard">{nav}</nav>
+          <div className="sp">
+            {history?.worker.demo && <span className="mode">Demo mode</span>}
+            {page === "reviews" && <button className="button refresh" type="button" onClick={() => void refresh()} aria-label="Refresh reviews">Refresh</button>}
+            <button className="icon-button" type="button" aria-label="Keyboard shortcuts" aria-expanded={help} aria-controls="shortcut-list" onClick={() => setHelp((open) => !open)}>
+              <svg className="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="4" width="13" height="8" rx="1.5" /><path d="M4 7h.01M6.5 7h.01M9 7h.01M11.5 7h.01M5 9.6h6" /></svg>
+            </button>
           </div>
-          {page === "reviews" && <div className="workspace-actions"><button className="button secondary refresh" type="button" onClick={() => void refresh()} aria-label="Refresh reviews">Refresh</button></div>}
         </header>
-        {error && <p className="message error-message" role="alert">{error}</p>}
-        {page === "reviews" ? (
-          history ? <ReviewTable
-            jobs={jobs}
-            refresh={refresh}
-            selectedId={location.review}
-            tab={location.tab}
-            file={location.file}
-            line={location.line}
-            onSelect={selectReview}
-            onTabChange={selectTab}
-            onOpenFinding={openFinding}
-            resolving={resolvingReview}
-            hasMore={hasMore}
-            loadingMore={loadingMore}
-            onLoadMore={loadMore}
-            windowLimit={maxLimit}
-            onConnect={() => showPage("settings")}
-          /> : !error && <BoardSkeleton />
-        ) : <WorkerSettings worker={history?.worker} refresh={refresh} />}
+        {help && <div className="shortcuts" id="shortcut-list" role="region" aria-label="Keyboard shortcuts"><h2>Keyboard shortcuts</h2><dl>{shortcuts.map((item) => <div key={item.keys} className="shortcut-row"><dt>{item.keys}</dt><dd>{item.label}</dd></div>)}</dl></div>}
+        <div className="workspace-body">
+          {error && <p className="message error-message" role="alert">{error}</p>}
+          {page === "reviews" ? (
+            history ? <ReviewTable
+              jobs={jobs}
+              refresh={refresh}
+              selectedId={location.review}
+              tab={location.tab}
+              file={location.file}
+              line={location.line}
+              onSelect={selectReview}
+              onTabChange={selectTab}
+              onOpenFinding={openFinding}
+              resolving={resolvingReview}
+              hasMore={hasMore}
+              loadingMore={loadingMore}
+              onLoadMore={loadMore}
+              windowLimit={maxLimit}
+              onConnect={() => showPage("settings")}
+            /> : !error && <BoardSkeleton />
+          ) : <WorkerSettings worker={history?.worker} refresh={refresh} />}
+        </div>
       </main>
     </div>
   );

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { showInbox } from "./browser-helpers";
 import type { Page, Route } from "@playwright/test";
 
 // T08 review challenge: hostile URL params, history `limit` edge cases, paging
@@ -74,7 +75,7 @@ test.describe("hostile URL params", () => {
       if (finalParams.page) expect(finalParams.page).toBe("settings");
       // Garbage ids never reach the review API.
       const reviewCalls = requested.filter((path) => path.startsWith("/api/reviews/"));
-      for (const path of reviewCalls) expect(path).toMatch(/^\/api\/reviews\/[\w-]{1,100}(\/(tour|chat))?$/);
+      for (const path of reviewCalls) expect(path).toMatch(/^\/api\/reviews\/[\w-]{1,100}(\/(tour|chat|files))?$/);
       expect(await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined();
       expect(errors).toEqual([]);
       // A reload of the normalized URL is stable.
@@ -89,7 +90,7 @@ test.describe("hostile URL params", () => {
   test("an encoded valid id selects that review and the hash is preserved", async ({ page }) => {
     await page.goto("/?review=demo%2D1&tab=tour#section");
     await expect(page.locator(".pr-title")).toHaveText("Preserve query state across navigation");
-    await expect(page.getByRole("tab", { name: /Code tour/ })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("tab", { name: "Tour" })).toHaveAttribute("aria-selected", "true");
     await page.getByRole("tab", { name: "Chat" }).click();
     await expect.poll(() => new URL(page.url()).hash).toBe("#section");
     expect(params(page)).toEqual({ review: "demo-1", tab: "chat" });
@@ -341,6 +342,7 @@ for (const width of [375, 900, 1440]) {
     expect(overflow.pane, "review pane horizontal overflow").toBeLessThanOrEqual(0);
     await page.screenshot({ path: `${process.env.CHALLENGE_SHOTS ?? "test-results"}/tour-${width}.png` });
     await page.goto("/");
+    await showInbox(page);
     await page.getByRole("button", { name: "Load more reviews" }).scrollIntoViewIfNeeded();
     const button = page.getByRole("button", { name: "Load more reviews" });
     await expect(button).toBeVisible();

@@ -1,5 +1,21 @@
 # 06 — UI design
 
+> **Superseded (2026-12-10).** The dashboard now follows the dark, 4 px system below; it is the only theme. The "Observed" sections after it describe the earlier forest/lime/warm-grey surface and are kept as history. Tokens live in `src/dashboard/styles.css`; DM Sans and Space Mono are self-hosted in `src/dashboard/fonts/`.
+
+## Intended: Greptile-parity design system (dark, 4 px)
+
+Palette (roles): canvas #0a0a0b; panel #0f0f11 (sidebar, list, code); raised #151518 (hover, selected row, inputs); line #222226 (every separator), line-strong #333339 (inputs, cards); text #ededef, text-2 #a1a1aa, text-3 #7e7e88 (>=4.6:1 on canvas). Accent mint #28e99f, used for exactly one primary action per screen and for focus rings; text on it #03140d. Severity as coloured text, not badges: P0 #ff5c5c, P1 #ff9d42, P2 #e8c547. State text: ok #3dd68c, err #ff6b6b, running #7aa2ff. Diff: added bg rgba(61,214,140,.11) + 2px bar #2fb577, removed bg rgba(255,92,92,.12) + 2px bar #e04f4f.
+
+Type: DM Sans for UI, Space Mono for code, identifiers, PR numbers, paths, counts. Scale 11 (labels, kbd, column heads) / 12 (meta, mono rows) / 13 (body, table titles) / 14 (summary, section heads) / 15 (finding title) / 20 (PR title) / 32 (confidence, empty-state heading). Weights 400/500/600 (700 only for mono severity and the score).
+
+Density: 4 px spacing unit; list rows 52 px (two lines, 13/11.5); sidebar items 28 px; controls 28 px (inputs 32 px); tabs 36 px; top bar 40 px; diff lines 20-21 px.
+
+Shapes: radius 4 px on everything (inputs, buttons, cards, chips, segmented control, checkboxes 3 px). 1 px hairlines, no shadows, no gradients, no nested cards. Selection is a raised fill plus a 2 px white bar; the only coloured fill on a screen is the one mint button.
+
+Code surface: the diff sits on the canvas, mono 12-12.5 px, two number columns, +/- gutter, tinted line bars, syntax colours muted (purple keywords, amber strings, orange numbers) and flattened inside add/remove lines. Findings are cards that contain their own mini diff (path:line header, diff, title, explanation, fix line) and are anchored again inline under the line in the full diff.
+
+---
+
 There are no reference images. Everything under **Observed** was extracted on 2026-11-29 from the shipped dashboard (`src/dashboard/styles.css`, the components in `src/dashboard/`). It is the design language to keep. Do not replace it with a generic SaaS look. **Intended** lists only changes that a ticket has approved.
 
 ## Observed

@@ -51,16 +51,17 @@ test("the PR summary renders Markdown", async ({ page }) => {
   expect(await summary.evaluate((node) => node.tagName)).toBe("DIV");
 });
 
-test("finding cards use P-level severity badges", async ({ page }) => {
+test("finding cards show P-level severity as coloured text", async ({ page }) => {
   await openWebConsole88(page);
   const card = page.locator(".finding-card").first();
   await expect(card).toHaveAttribute("data-severity", "P1");
-  await expect(card.locator(".badge").first()).toHaveText("P1");
+  await expect(card.locator(".sev")).toHaveText("P1 high");
+  await expect(card.locator(".sev")).toHaveCSS("color", "rgb(255, 157, 66)");
 });
 
 test("the code tour renders headings and lists", async ({ page }) => {
   await openWebConsole88(page);
-  await page.getByRole("tab", { name: /Code tour/ }).click();
+  await page.getByRole("tab", { name: "Tour" }).click();
   await page.getByRole("button", { name: "Generate code tour" }).click();
   const tour = page.locator(".tour-content");
   await expect(tour.getByRole("heading", { level: 2 })).toHaveText("PR #88 · northstar/web-console");
@@ -162,7 +163,7 @@ test("malicious Markdown in chat, tour and summary is neutralized", async ({ pag
 
   await expectNeutralized(page, page.locator(".review-summary"));
 
-  await page.getByRole("tab", { name: /Code tour/ }).click();
+  await page.getByRole("tab", { name: "Tour" }).click();
   await page.getByRole("button", { name: "Generate code tour" }).click();
   await expectNeutralized(page, page.locator(".tour-content"));
 
