@@ -101,7 +101,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 | T08 | Deep links and inbox pagination | done (reviewed 2026-12-07) | T06 | 06, 07, 08 | frontend |
 | T09 | Per-snapshot (or locked) keyword and semantic indexes | done 2026-12-07 (PR #2); `/review-code` pending | T05 | 07 | backend |
 | T10 | Cap rendered model output and explain the 100-review inbox limit | done (2026-12-10, awaiting review) | T07, T08 | 06 | frontend |
-| T11 | Semantic index follow-ups from the T04 review | todo | T04 | 07 | backend |
+| T11 | Semantic index follow-ups from the T04 review | done 2026-12-10 (PR #4); `/review-code` pending | T04 | 07 | backend |
 
 ### T01 — CI workflow for check, test, build, browser
 
@@ -257,7 +257,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - The chat budget was advisory: `SemanticIndex.update` only checked the deadline between file groups, so one embedding request (allowed two minutes) could outlive the 120 s dashboard request. `update` now derives an abort signal from `budgetMs`, cancels the request in flight, and returns `incomplete` with the groups already committed. A caller's abort still throws.
   - `snapshot_meta` was written only at the end of `update`, so a snapshot that failed half way had membership rows but was invisible to retention, which meant intermittent provider failures across new heads could grow the file without limit. The snapshot is now registered (and the file pruned) before any progress is committed.
   - Tests: `snapshot-index.test.ts` gains "stops at the budget while an embedding request is in flight" (a hanging embedder, budget 50 ms, resolves `incomplete` in well under a second, and a caller abort still throws) and "registers a snapshot before it can fail" (ten failing builds leave exactly `INDEX_SNAPSHOTS` rows). Removing the budget handling or the early registration fails them.
-- Left for T11: the vector cache is keyed by (path, blob oid), so a pure rename is still re-embedded, which is exactly T11's second criterion. The key would have to drop the path to fix it.
+- Left for T11 (done there): the vector cache was keyed by (path, blob oid), so a pure rename was still re-embedded, which is exactly T11's second criterion. The key had to drop the path.
 
 ### T10 — Cap rendered model output and explain the 100-review inbox limit
 
@@ -282,27 +282,51 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ### T11 — Semantic index follow-ups from the T04 review
 
-- Status: todo (from the T04 review). These are small, separate fixes.
+- Status: done 2026-12-10 (commit `62f4632`, PR #4). Not yet reviewed.
 - Blockers: T04
 - Specs: `07-architecture.md`
 - Layer: backend
 - Acceptance criteria:
-  - [ ] Lines over 3000 characters (minified files) are split, not silently truncated per chunk.
-  - [ ] A pure rename (same blob oid) moves chunks instead of re-embedding them. The T09 cache keys vectors by (path, blob oid), so a rename still re-embeds; the key needs to be path-independent.
-  - [ ] A non-local `http://` base URL with an API key set logs a warning.
-  - [ ] The shared secret-path filter also excludes `service-account*.json`-style credential files, for both indexes.
+  - [x] Lines over 3000 characters (minified files) are split, not silently truncated per chunk. `splitChunkText` in `src/review/semantic.ts`; tests `src/review/semantic.test.ts` ("splits over-long chunk text on line boundaries and never drops characters", "embeds the whole of a minified line, including the text past the character cap").
+  - [x] A pure rename (same blob oid) moves chunks instead of re-embedding them. The vector cache is now keyed by blob oid alone and `semantic_chunks` by `(oid, piece)`, with the path on the snapshot's membership row; test `src/review/snapshot-index.test.ts` ("moves the vectors of a pure rename instead of embedding it again") and the rename case in `semantic.challenge.test.ts`.
+  - [x] A non-local `http://` base URL with an API key set logs a warning. `cleartextEmbeddingHost` in `src/review/semantic.ts`, warned once by `configuredEmbedder` and read at startup by `main.ts`; tests in `src/review/semantic.test.ts` (the host matrix) and `src/worker/semantic.test.ts` ("warns once when an embedding key would be sent over cleartext http to a non-local host").
+  - [x] The shared secret-path filter also excludes `service-account*.json`-style credential files, for both indexes. `SECRET_PATH` in `src/review/context.ts`; test `semantic.challenge.test.ts` ("treats service-account json files as secrets in both indexes") covers `sourceAllowed`, the semantic index and the FTS5 index, plus the secret-file matrix in the test above it.
+- What changed:
+  - Chunking: a window over `MAX_CHUNK_CHARS` goes through `splitChunkText`, which ends a piece on a line break when that break keeps at least half the budget (`MIN_CHUNK_PIECE`), otherwise cuts the long line at the cap, and never separates a surrogate pair. Each piece keeps its start line, and `semantic_chunks` gained a `piece` ordinal because all pieces of one minified line start on the same line number. `CHUNKER_VERSION` is now `2`, so stored vectors rebuild on the next update.
+  - Rename: `semantic_files(oid)` and `semantic_chunks(oid, piece, start, content, embedding)` are a content-addressed cache; `snapshot_files(snapshot, path, oid)` is the only place a path lives. A file whose oid is cached gets a membership row and no provider call, so a rename, a new head that keeps a file, and two files with identical content all cost one embed or none. A search joins through `snapshot_files` and reports the snapshot's own path, and a hit's text comes from the shared cache. Retention deletes vectors no retained snapshot references, by oid.
+  - The embedded text is now the chunk content alone. That is what makes the vector independent of the path: keeping the path in the text would have meant either a path-dependent key or a vector that disagrees with the text it was made from. The cost is that path words are no longer an embedding hint; the diff query still carries every changed path, and paths are still shown with each hit.
+  - Cleartext warning: `cleartextEmbeddingHost(provider)` returns `host:port` when a key would go over `http://` to a host that is not `localhost`, `127.*` or `::1`. `configuredEmbedder` warns once per host and never includes the key, and `main.ts` calls it in its `listen` callback, so the message appears at startup. It still warns on the first request if the settings change while the worker runs.
+  - Secrets: `SECRET_PATH` gained `[^/]*service[-_]?accounts?[^/]*\.json`, which matches `service-account.json`, `gcp-service-account.json`, `service_account.json` and `serviceaccounts.json`, but not `src/service-account.ts`.
+  - Migration: an index file whose vector cache still has a `path` column is dropped and rebuilt on open, like the pre-T09 file. Nothing else about T09 changed: snapshot scoping, the eight-snapshot retention, the use counter, the chat rebuild budget and the WAL settings are untouched, and their tests pass unchanged.
+- Evidence the tests can fail (each mutation applied, the named tests run, then the file restored):
+  - `splitChunkText` reduced to the old `slice(0, limit)` truncation: both new chunking tests fail, including the missing `tailMarker`.
+  - The oid cache replaced with an empty set (pre-T11 behaviour, nothing reused): "moves the vectors of a pure rename", "keeps two heads apart while reusing the vectors of files both heads share" and the rename case in `semantic.challenge.test.ts` fail.
+  - The warning disabled in `configuredEmbedder`: the worker warning test fails (the `cleartextEmbeddingHost` matrix is a unit test of the helper and still passes, which is why both exist).
+  - The `service-account` alternative removed from `SECRET_PATH`: both secret tests fail.
+- Not covered:
+  - A real embedding provider and a real rename on a live repository; every test uses a fake embedder.
+  - The keyword (FTS5) chunker is unchanged: it has no character cap, so it never truncated. A whole minified line still becomes one FTS5 chunk, which is large but complete, and it is skipped by the snippet budget rather than retrieved. Splitting it would be a behaviour change to keyword chunking that no criterion asked for.
+  - The model providers (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `OLLAMA_URL`) have the same cleartext-with-key shape as the embedding provider, and only the embedding path warns. That is what T11 asked for; filing the general case would be a new ticket.
+  - The 3000-character cap is not configurable.
 
 ## Handoff
 
-- Last agent: implement (worker), T10; implement (dispatched worker), T09. Before that: implement (Claude coordinator), T02, T03, T04, T05, T07, T08
+- Last agent: implement (worker), T11; implement (worker), T10; implement (dispatched worker), T09. Before that: implement (Claude coordinator), T02, T03, T04, T05, T07, T08
 - Date: 2026-12-10
 - How it ran:
   - T10 was implemented by a dispatched worker in its own worktree (`ogr-t10-dashboard`), based on `main` after PR #1 merged (`db92026`). Its branch is `saadiqhorton/ogr-t10-dashboard`, PR #3 against `main`.
+  - T11 was implemented by a dispatched worker in its own worktree (`ogr-t11-semantic`), branched from `main` after T09 (`b3e4d60`) and T10 (`e38e255`) merged. Its branch is `saadiqhorton/ogr-t11-semantic`.
   - Earlier tickets each had their own sub-agent worktree under `.claude/worktrees/`.
   - T02, T03, T04, T07 and T08 ran in parallel. T05 ran after T04 merged.
   - The coordinator merged each branch into `docs/adopt-agentic-engineering` with `--no-ff`. The only conflict was in README (T02 vs T03), resolved by keeping both texts.
   - A usage-limit stop and a session restart interrupted the agents. They were resumed from their saved worktrees; see T05's status for how it was finished.
   - T09 was implemented in its own worktree (`ogr-t09-index`, branched from the PR #1 branch) and opened as https://github.com/saadiqhorton/open-greptile/pull/2 against `main`, because PR #1 was merged into `main` as `db92026` while T09 was in progress. Its base commit is in `main`, so the PR diff is only T09.
+- Verification for T11 on this worktree, on Node v22.23.5 (Linux; the repo's `engines` asks for 24 and CI runs 24):
+  - `npm ci`, then `npm run check`: exit 0
+  - `npm test`: 17 files, 136/136 passed (130 before this ticket, 6 new)
+  - `npm run build`: ok
+  - `rm -rf .data/browser-demo && npm run test:browser`: 80/80 passed. No dashboard source changed, but `main.ts` (which `demo:free` starts) now reads the embedding settings at startup, so the demo path is covered too.
+  - The pre-change baseline on the same machine was 17 files, 130/130.
 - Verification for T10 on this worktree, on Node v26.7.0 (Linux, Playwright's bundled Chromium):
   - `npm ci`, then `npm run check`: exit 0
   - `npm test`: 15 files, 116/116 passed
@@ -327,10 +351,11 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - Pushed 2026-12-07 with `gh` (signed in as the repo owner) as a one-off credential helper. The repo is public. PR #1 (`docs/adopt-agentic-engineering` → `main`) merged 2026-12-10 as `db92026`. New ticket branches should be cut from `main`.
   - T09 is PR https://github.com/saadiqhorton/open-greptile/pull/2 (`saadiqhorton/ogr-t09-index` → `main`): implementation and tests, ledger records, and the Codex review fixes. The branch was rebased onto `main` after T10 merged (`e38e255`), so the PR merges cleanly; `verify` and `docker-smoke` passed before the rebase and are rerun on the rebased head. Individual commit hashes are in the pull request rather than here, because a rebase rewrites them.
   - T10 is PR https://github.com/saadiqhorton/open-greptile/pull/3 (`saadiqhorton/ogr-t10-dashboard` → `main`), merged 2026-12-10 as `e38e255`.
+  - T11 is PR https://github.com/saadiqhorton/open-greptile/pull/4 (`saadiqhorton/ogr-t11-semantic` → `main`), based on `main` at `b3e4d60` (T09 merged).
 - What remains:
-  - T11. T09 and T10 are implemented and waiting for review (`/review-code`).
+  - T09, T10 and T11 are implemented and waiting for review (`/review-code`). T11 is the last ticket in the list.
   - Remove finished worktrees: `git worktree remove` for each one under `.claude/worktrees/` and `ogr-t10-dashboard` / `ogr-t09-index` once merged.
-- Review status: T01 and T06 reviewed 2026-11-29. T02–T05, T07 and T08 reviewed 2026-12-07 (see **Review 2026-12-07**). T09–T11 were filed by that review; T09 and T10 were implemented 2026-12-07 and 2026-12-10 and are not yet reviewed.
+- Review status: T01 and T06 reviewed 2026-11-29. T02–T05, T07 and T08 reviewed 2026-12-07 (see **Review 2026-12-07**). T09–T11 were filed by that review; T09, T10 and T11 were implemented 2026-12-07, 2026-12-10 and 2026-12-10 and are not yet reviewed.
 
 ## T01 review
 
