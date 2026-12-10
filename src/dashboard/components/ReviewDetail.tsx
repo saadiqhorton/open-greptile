@@ -181,6 +181,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
             {!mergeStatus && <time dateTime={new Date(job.createdAt).toISOString()}>{dateFormat.format(job.createdAt)}</time>}
           </p>
           {job.errorCode && <p className="message error-message" role="alert">Review could not complete · {job.errorCode.replaceAll("_", " ")}</p>}
+          {job.status === "failed" && job.failureReason && <p className="message error-message" role="alert">{job.failureReason}. Fix the configuration and rerun; <code>npm run doctor</code> checks every setting this worker needs.</p>}
           {job.status === "filtered" && <p className="message" role="status"><span className="badge" data-tone="neutral">Filtered</span>{" "}Not reviewed · {job.filterReason ?? "a review filter matched"}. Change <code>.greptile/config.json</code> and rerun to review this pull request.</p>}
         </div>
         <div className="detail-actions">

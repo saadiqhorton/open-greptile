@@ -70,10 +70,17 @@ export interface ReviewOptions {
 
 export class ReviewEngineError extends Error {
   readonly code: "git" | "provider_credentials" | "provider_unavailable" | "provider_response" | "provider_quota";
+  /**
+   * The provider's own words, or the field that failed validation. It is shown
+   * to the operator (log and dashboard) and never leaves the worker for Convex.
+   * It never contains a credential.
+   */
+  readonly detail?: string;
 
-  constructor(code: ReviewEngineError["code"]) {
-    super(code);
+  constructor(code: ReviewEngineError["code"], detail?: string) {
+    super(detail ? `${code}: ${detail}` : code);
     this.code = code;
+    this.detail = detail;
     this.name = "ReviewEngineError";
   }
 }

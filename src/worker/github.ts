@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { Octokit } from '@octokit/rest';
 import { createAppAuth } from '@octokit/auth-app';
 import { dataDir, github } from './config.ts';
+import { errorDetail, redact } from './redact.ts';
 import { beginPublication, cancelPublication, publication, recordPublication } from './store.ts';
 import { severityRank } from '../review/severity.ts';
 import type { Job, StoredReview } from './types.ts';
@@ -20,10 +21,13 @@ const fullSha = /^[a-f0-9]{40}$/i;
 export class WorkerError extends Error {
   code: string;
   retry: boolean;
-  constructor(code: string, retry = false) {
-    super(code);
+  /** The operator-facing reason: the API message, the field, the failing call. Never a secret. */
+  detail?: string;
+  constructor(code: string, retry = false, detail?: string) {
+    super(detail ? `${code}: ${detail}` : code);
     this.code = code;
     this.retry = retry;
+    this.detail = detail;
   }
 }
 
@@ -35,13 +39,71 @@ function connection(job: Job) {
 }
 
 async function installationClient(installationId: number) {
-  if (!github.success || installationId !== github.data.installationId) throw new WorkerError('github_installation_mismatch');
-  const auth = createAppAuth({
-    appId: github.data.appId,
-    privateKey: readFileSync(github.data.privateKeyFile, 'utf8'),
-    installationId: github.data.installationId,
-  });
-  return auth({ type: 'installation' }).then(({ token }) => ({ token, octokit: new Octokit({ auth: token }) }));
+  if (!github.success) {
+    throw new WorkerError(
+      'github_installation_mismatch',
+      false,
+      'the GitHub App settings are incomplete; set GITHUB_APP_ID, GITHUB_INSTALLATION_ID and GITHUB_PRIVATE_KEY_FILE, then run `npm run doctor`',
+    );
+  }
+  if (installationId !== github.data.installationId) {
+    throw new WorkerError(
+      'github_installation_mismatch',
+      false,
+      `the job belongs to installation ${installationId}, but this worker is configured for GITHUB_INSTALLATION_ID ${github.data.installationId}`,
+    );
+  }
+  const privateKey = readPrivateKey(github.data.privateKeyFile);
+  let token: string;
+  try {
+    token = (await createAppAuth({
+      appId: github.data.appId,
+      privateKey,
+      installationId: github.data.installationId,
+    })({ type: 'installation' })).token;
+  } catch (error) {
+    // A wrong App ID, a rotated key, an uninstalled App or a wrong installation
+    // ID all land here. Those are permanent, so retrying cannot help; a 5xx or a
+    // network error from GitHub is worth the coordinator's retry.
+    const status = (error as { status?: number }).status;
+    throw new WorkerError(
+      'github_auth_failed',
+      status === undefined || status >= 500,
+      `the GitHub App could not get an installation token for GITHUB_INSTALLATION_ID ${github.data.installationId} ` +
+      `as GITHUB_APP_ID ${github.data.appId}: ${redact(errorDetail(error))}. ` +
+      'Check the App ID, the installation ID, that the App is installed on this repository, and that the key belongs to the App; `npm run doctor` verifies all four.',
+    );
+  }
+  return { token, octokit: new Octokit({ auth: token }) };
+}
+
+const privateKeyPattern = /-----BEGIN (?:RSA )?PRIVATE KEY-----[\s\S]+-----END (?:RSA )?PRIVATE KEY-----/;
+
+function readPrivateKey(path: string) {
+  let key: string;
+  try {
+    key = readFileSync(path, 'utf8');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? 'unreadable';
+    const hint = code === 'EACCES' || code === 'EPERM'
+      ? 'The running user cannot read it; in Docker the key must be readable by the container\'s `node` user (uid 1000).'
+      : code === 'ENOENT'
+        ? 'The path does not exist on the worker.'
+        : 'The key could not be read.';
+    throw new WorkerError(
+      'github_private_key',
+      false,
+      `${path} (${code}). ${hint} GITHUB_PRIVATE_KEY_FILE must point at the App's downloaded .pem; \`npm run doctor\` checks it.`,
+    );
+  }
+  if (!privateKeyPattern.test(key)) {
+    throw new WorkerError(
+      'github_private_key',
+      false,
+      `${path} is not a PEM private key (it must start with -----BEGIN RSA PRIVATE KEY----- or -----BEGIN PRIVATE KEY-----). Download the key from the GitHub App settings again.`,
+    );
+  }
+  return key;
 }
 
 let installedCache: { expiresAt: number; entries: Array<{ owner: string; repo: string }> } | undefined;
@@ -107,14 +169,17 @@ export function priorFindingTitle(body: string) {
   return /^\*\*(?:P[0-2]|[A-Z]+) · (.+)\*\*/.exec(body)?.[1]?.slice(0, 180);
 }
 
-export async function fetchRepository(job: Job, signal?: AbortSignal) {
-  const { octokit, token } = await connection(job);
-  const pull = await currentPull(job, octokit);
-  const repoPath = join(dataDir, 'git', job.owner.toLowerCase(), job.repo.toLowerCase());
-  mkdirSync(repoPath, { recursive: true, mode: 0o700 });
-  if (!existsSync(join(repoPath, 'HEAD'))) await git('git', ['init', '--bare', repoPath], { signal });
+function bareRepositoryPath(owner: string, repo: string) {
+  return join(dataDir, 'git', owner.toLowerCase(), repo.toLowerCase());
+}
+
+/**
+ * The authenticated git environment for a fetch. The token travels in a config
+ * entry, not in the URL, so it cannot reach a git error message or a log line.
+ */
+function gitAuthEnv(token: string) {
   const authorization = Buffer.from(`x-access-token:${token}`).toString('base64');
-  const env = {
+  return {
     PATH: process.env.PATH,
     LANG: 'C',
     GIT_TERMINAL_PROMPT: '0',
@@ -126,12 +191,72 @@ export async function fetchRepository(job: Job, signal?: AbortSignal) {
     GIT_CONFIG_KEY_1: 'http.followRedirects',
     GIT_CONFIG_VALUE_1: 'false',
   };
-  const remote = `https://github.com/${job.owner}/${job.repo}.git`;
+}
+
+/** Creates the bare clone for a repository if this worker does not have one yet. */
+async function bareRepository(owner: string, repo: string, signal?: AbortSignal) {
+  const repoPath = bareRepositoryPath(owner, repo);
+  mkdirSync(repoPath, { recursive: true, mode: 0o700 });
+  if (!existsSync(join(repoPath, 'HEAD'))) await git('git', ['init', '--bare', repoPath], { signal });
+  return repoPath;
+}
+
+/** Fetches objects from GitHub into the bare clone. The token is never in the remote URL. */
+async function fetchObjects(
+  repoPath: string, owner: string, repo: string, token: string, refs: string[], signal?: AbortSignal,
+) {
+  const env = gitAuthEnv(token);
+  const remote = `https://github.com/${owner}/${repo}.git`;
   try {
-    await git('git', ['-C', repoPath, 'fetch', '--no-tags', '--no-write-fetch-head', '--', remote, pull.base.sha, job.head], { env, signal, timeout: 180_000 });
-  } catch {
-    throw new WorkerError('git_fetch_failed', true);
+    await git('git', ['-C', repoPath, 'fetch', '--no-tags', '--no-write-fetch-head', '--', remote, ...refs], { env, signal, timeout: 180_000 });
+  } catch (error) {
+    const message = redact((error as { stderr?: string }).stderr?.trim() || errorDetail(error));
+    throw new WorkerError(
+      'git_fetch_failed',
+      true,
+      `the worker could not fetch ${owner}/${repo} from GitHub: ${message}. Check the App's Contents permission and that the installation can see this repository.`,
+    );
   }
+  return repoPath;
+}
+
+/**
+ * The default branch head of a repository, fetched into the worker's bare clone.
+ * The rule tester uses it to read a repository's configuration before its first
+ * review ever ran (P2-06).
+ */
+export async function defaultBranchHead(owner: string, repo: string, signal?: AbortSignal) {
+  if (!github.success) {
+    throw new WorkerError(
+      'github_installation_mismatch',
+      false,
+      'the GitHub App settings are incomplete, so the repository configuration cannot be read; run `npm run doctor`',
+    );
+  }
+  const { octokit, token } = await installationClient(github.data.installationId);
+  try {
+    const { data: repository } = await octokit.rest.repos.get({ owner, repo });
+    const { data: branch } = await octokit.rest.repos.getBranch({ owner, repo, branch: repository.default_branch });
+    const sha = branch.commit.sha;
+    const repoPath = await bareRepository(owner, repo, signal);
+    await fetchObjects(repoPath, owner, repo, token, [sha], signal);
+    return { repositoryPath: repoPath, ref: sha, branch: repository.default_branch };
+  } catch (error) {
+    if (error instanceof WorkerError) throw error;
+    throw new WorkerError(
+      'github_failed',
+      false,
+      `the GitHub API could not read ${owner}/${repo} on the default branch: ${redact(errorDetail(error))}. Check that the App is installed on this repository and has Contents read access.`,
+    );
+  }
+}
+
+export async function fetchRepository(job: Job, signal?: AbortSignal) {
+  const { octokit, token } = await connection(job);
+  const pull = await currentPull(job, octokit);
+  const repoPath = await bareRepository(job.owner, job.repo, signal);
+  await fetchObjects(repoPath, job.owner, job.repo, token, [pull.base.sha, job.head], signal);
+  const env = gitAuthEnv(token);
   const { stdout } = await git('git', ['-C', repoPath, 'merge-base', pull.base.sha, job.head], { env, signal });
   const [checks, discussion] = await Promise.all([
     octokit.rest.checks.listForRef({ owner: job.owner, repo: job.repo, ref: job.head, per_page: 30 })
@@ -234,7 +359,13 @@ async function previousDiscussion(job: Job, octokit: Octokit) {
       feedback.push(entry);
     }
     return { unresolved, feedback };
-  } catch {
+  } catch (error) {
+    // Best effort, but a permission error or a bot-login typo disables prior
+    // finding reconciliation; say so once per review instead of silently.
+    console.warn(
+      `The prior findings of ${job.owner}/${job.repo}#${job.number} could not be read from GitHub (${redact(errorDetail(error))}). ` +
+      'Check GITHUB_BOT_LOGIN (it must match the App\'s bot login exactly) and that the App can read pull requests.',
+    );
     return { unresolved: [], feedback: [] };
   }
 }
@@ -459,8 +590,12 @@ export async function reportReviewCheck(job: Job, review: Pick<StoredReview, 've
     const { octokit } = await connection(job);
     const { checks } = publishClient(octokit);
     return checks ? await upsertReviewCheck(checks, job, review) : undefined;
-  } catch {
-    console.warn(`The review check run for ${job.owner}/${job.repo}#${job.number} could not be updated.`);
+  } catch (error) {
+    // A missing checks:write permission lands here. The review itself must not fail.
+    console.warn(
+      `The review check run for ${job.owner}/${job.repo}#${job.number} could not be updated ` +
+      `(${redact(errorDetail(error))}). Checks read/write is optional; the review still posts.`,
+    );
     return undefined;
   }
 }
@@ -471,8 +606,11 @@ export async function supersedeReviewCheckFor(job: Job) {
     const { octokit } = await connection(job);
     const { checks } = publishClient(octokit);
     return checks ? await supersedeReviewCheck(checks, job) : false;
-  } catch {
-    console.warn(`The superseded review check for ${job.owner}/${job.repo}#${job.number} could not be updated.`);
+  } catch (error) {
+    console.warn(
+      `The superseded review check for ${job.owner}/${job.repo}#${job.number} could not be updated ` +
+      `(${redact(errorDetail(error))}).`,
+    );
     return false;
   }
 }

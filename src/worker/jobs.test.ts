@@ -15,6 +15,8 @@ const mocks = vi.hoisted(() => ({
   preflight: vi.fn(),
   filterReason: vi.fn(),
   clearReason: vi.fn(),
+  failureReason: vi.fn(),
+  clearFailureReason: vi.fn(),
   settings: vi.fn(),
   fetch: vi.fn(),
 }));
@@ -48,6 +50,8 @@ vi.mock('./store.ts', () => ({
   saveOverview: vi.fn(),
   saveFilterReason: mocks.filterReason,
   clearFilterReason: mocks.clearReason,
+  saveFailureReason: mocks.failureReason,
+  clearFailureReason: mocks.clearFailureReason,
 }));
 vi.mock('../review/index.ts', () => ({
   runReview: mocks.review,

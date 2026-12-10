@@ -35,6 +35,9 @@ vi.mock('./store.ts', () => ({
   saveTimings: vi.fn(),
   saveFilterReason: vi.fn(),
   clearFilterReason: vi.fn(),
+  saveFailureReason: vi.fn(),
+  clearFailureReason: vi.fn(),
+  loadFailureReason: () => undefined,
 }));
 vi.mock('../review/index.ts', () => ({
   runReview: mocks.review,

@@ -71,10 +71,32 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 - `npm test` run from the main checkout also picks up test files inside `.claude/worktrees/`. Run `npx vitest run --exclude '.claude/**'`, or remove finished worktrees.
 - The main JS bundle is 387 kB after T07 (it was 251 kB). Mermaid adds lazy chunks of about 5.7 MB in all, and Vite warns about chunk size for those chunks only.
 - GitHub review-thread replies (`answerThread` in `github.ts`) still answer from the diff hunk only; they don't use the T05 retriever.
-- A draft pull request now creates one job per head that finishes `filtered` (P2-04), because the intake cannot read `reviewDrafts` from the repository config. Nothing is indexed, modelled or published for it, but the row exists.
+- A draft pull request creates one job per head. Without `reviewDrafts` it finishes `filtered` after the preflight (nothing is indexed, modelled or published), and the row stays as evidence in the inbox. The preflight reads `reviewDrafts` from the base commit and falls back to the intake's draft flag when the live pull omits it.
 - Per-PR filter patterns are case-sensitive, like `.gitignore` on Linux, and `commentTypes`/`nitpickLevel` changes do not rewrite an already-stored review.
-- The rule tester (`POST /api/policy/preview`) reads the policy from the newest reviewed job's head in live mode, so a repository that has never been reviewed answers `409 preview_unavailable`.
+- The rule tester reads the policy from the newest reviewed job's head, and fetches the default branch head into the worker's bare clone when the repository has never been reviewed. It still answers `409 preview_unavailable`, now with a worker-side reason, when the default branch cannot be fetched (App not installed, no Contents read).
 - Convex `pullRequests` does not track the current head's draft flag; the draft→ready promotion is a field on the job row, and the promotion-during-preflight race is closed in `finish` rather than by a second lookup.
+
+## First-run doctor and diagnostics (2026-12-21)
+
+- Status: done, first-run pull request. Not yet reviewed.
+- What changed:
+  - `npm run doctor` (`src/worker/doctor.ts` + `src/worker/doctor-checks.ts`) checks, in order: the config and every variable the chosen provider needs (including `ANTHROPIC_MODEL`), the private key (exists, PEM RSA, readable by this uid — the Docker `node` uid trap), the App end to end (JWT -> installation token -> installation account -> a real token call), `GITHUB_BOT_LOGIN` against the App slug, the webhook secret, the Convex deployment on `/worker/history` and the `WORKER_TOKEN` it accepts, a real model review of a tiny fixture diff, `DATA_DIR`, the dashboard port and `dist/`. Each line names the exact fix, no secret is printed, and the exit code is 1 when any check fails.
+  - Diagnostics: `WorkerError`/`ReviewEngineError` carry a `detail`, every log and stored reason goes through `redact`, `processJob` names the failing stage and the provider/API message, permanent GitHub failures (401/403/404) are not retried five times, and the specific reason is stored on the worker and merged into `/api/history` as `failureReason` (shown in the review detail).
+  - A schema-invalid model response is re-asked once with the validation errors and the failing field; a second failure reports the field (`provider_invalid_response` + detail).
+  - `MODEL_PROVIDER` with an unknown value is a plain `Error` naming the valid values (`parseProviderName`), not a raw ZodError at import.
+  - The draft preflight falls back to the intake's `draft` flag when the live pull omits the field.
+  - The rule tester reads the default branch when the repository has never been reviewed, and a 409 carries the reason.
+  - `store.ts` opens sqlite on first use with `busy_timeout`, so importing `WorkerError` no longer locks the database (test flakiness).
+- Evidence:
+  - `src/worker/doctor-checks.test.ts` (36 tests: each check against a fake, fixes named, no secrets printed)
+  - `src/worker/config-schema.test.ts` (5: the friendly `MODEL_PROVIDER` error, including a real import in a subprocess that must not print a ZodError)
+  - `src/review/providers.test.ts` (8: one repair with the field, a second failure, a fenced answer, no repair for an HTTP refusal, an unreachable provider)
+  - `src/worker/policy-source.test.ts` (6: first review, rule tester output, reviewed head preferred, fallback, reasoned 409, bad names)
+  - `src/worker/deployment.test.ts` (3 new: draft intake with no live draft field both ways, a GitHub auth failure logged once and not retried with `failureReason`, a provider 401 at the model stage)
+  - `src/worker/redact.test.ts` (6)
+- The docs/Compose pass that landed first already points at `npm run doctor` (README "First-run traps", `compose.live.yaml`); this branch is the script it names.
+- Measured on this machine (2026-12-21, Node 22.23.5): `npm run doctor` with no `.env` exits 1, names the seven missing variables, the unset key, the unset webhook secret, the absent Convex site and the missing default model with `ollama pull qwen2.5-coder:7b`; with a generated key it also reports the real GitHub 404 for a bogus App ID, and with the installed `gpt-oss:20b-cloud` it reports the model's actual schema failure at `(root)` after the repair attempt.
+- Not covered: no live App/Convex/Ollama that passes every check was available here, so the passing path of the App, Convex and model checks is exercised against fakes only. The Docker uid case is unit-tested, not reproduced with a root-owned key.
 
 ### First-run docs and Compose (2026-12-10)
 

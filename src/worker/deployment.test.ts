@@ -25,8 +25,11 @@ const state = vi.hoisted(() => ({
   providerUrl: '',
   snapshot: undefined as undefined | {
     repositoryPath: string; base: string; head: string;
-    facts?: { labels: string[]; author?: string; baseBranch?: string; title?: string; description?: string; draft: boolean };
+    // `draft` is absent when the live pull does not report it, which is what an
+    // intake-flag test needs to reproduce.
+    facts?: { labels: string[]; author?: string; baseBranch?: string; title?: string; description?: string; draft?: boolean };
   },
+  fetchError: undefined as undefined | Error,
   publish: undefined as unknown as ReturnType<typeof import('vitest').vi.fn>,
   check: undefined as unknown as ReturnType<typeof import('vitest').vi.fn>,
   supersede: undefined as unknown as ReturnType<typeof import('vitest').vi.fn>,
@@ -59,6 +62,7 @@ vi.mock('./github.ts', async (original) => {
     reportReviewCheck: state.check,
     supersedeReviewCheckFor: state.supersede,
     fetchRepository: async (job: Job) => {
+      if (state.fetchError) throw state.fetchError;
       if (!state.snapshot || state.snapshot.head !== job.head) throw new Error('unexpected fetch');
       return { ...state.snapshot, policyRef: state.snapshot.base, checks: [], previousDiscussion: { unresolved: [], feedback: [] } };
     },
@@ -67,9 +71,10 @@ vi.mock('./github.ts', async (original) => {
 });
 
 const { processJob, runKey } = await import('./jobs.ts');
+const { WorkerError } = await import('./github.ts');
 const { request } = await import('./remote.ts');
 const { receiveWebhook } = await import('./webhook.ts');
-const { loadFilterReason, loadReview } = await import('./store.ts');
+const { loadFailureReason, loadFilterReason, loadReview } = await import('./store.ts');
 const { timingStats } = await import('./timings.ts');
 
 const modules = import.meta.glob(['../../convex/**/*.{js,ts}', '!../../convex/**/*.test.ts']);
@@ -102,6 +107,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   state.snapshot = undefined;
+  state.fetchError = undefined;
   for (const server of servers.splice(0)) await new Promise<void>((done) => server.close(() => done()));
   for (const path of cleanup.splice(0)) rmSync(path, { recursive: true, force: true });
 });
@@ -361,6 +367,105 @@ describe('Phase 2 automation through the real routes', () => {
     await processJob(reviewed!);
     expect(inputs).toHaveLength(1);
     expect((await history()).find((job) => job.id === reviewed!.id)).toMatchObject({ status: 'completed', draft: true });
+  });
+
+  it('reads the draft opt-in at intake, even when the live pull reports no draft field', async () => {
+    // The intake records `draft: true` on the job. The preflight used to trust
+    // only the live pull, so a pull read that omitted `draft` silently reviewed a
+    // draft without the documented opt-in. The intake flag now decides when the
+    // live pull is silent, and the base config still has the last word.
+    const repo = repository();
+    repo.write('lib/config.ts', 'export const maxRetries = 3;\n');
+    const base = repo.commit('baseline');
+    repo.write('lib/config.ts', '// note\nexport const maxRetries = 3;\n');
+    const head = repo.commit('comment');
+    // No `draft` key at all: the live pull said nothing.
+    state.snapshot = {
+      repositoryPath: repo.directory, base, head,
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fixture PR', description: 'Fixture body' },
+    };
+    const inputs = await fakeProvider(() => ({ summary: 'Documented a constant.', findings: [], diagram: null, draftTests: null }));
+    await deliverWebhook(pullRequestEvent(head, '2026-11-28T14:00:00Z', { draft: true }));
+    const job = await claim();
+    expect(job).toMatchObject({ head, draft: true });
+    await processJob(job!);
+    expect(inputs).toHaveLength(0);
+    expect((await history()).find((item) => item.id === job!.id)).toMatchObject({ status: 'filtered' });
+    expect(loadFilterReason(job!.id)).toBe('draft');
+
+    // The same repository, with the opt-in on its base commit, is reviewed.
+    const optedIn = repository();
+    optedIn.write('.greptile/config.json', JSON.stringify({ reviewDrafts: true }));
+    optedIn.write('lib/config.ts', 'export const maxRetries = 3;\n');
+    const optedBase = optedIn.commit('baseline');
+    optedIn.write('lib/config.ts', '// note\nexport const maxRetries = 3;\n');
+    const optedHead = optedIn.commit('comment');
+    state.snapshot = {
+      repositoryPath: optedIn.directory, base: optedBase, head: optedHead,
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fixture PR', description: 'Fixture body' },
+    };
+    await deliverWebhook(pullRequestEvent(optedHead, '2026-11-28T14:05:00Z', { draft: true }));
+    const reviewed = await claim();
+    await processJob(reviewed!);
+    expect(inputs).toHaveLength(1);
+    expect((await history()).find((item) => item.id === reviewed!.id)).toMatchObject({ status: 'completed' });
+  });
+
+  it('names the failing stage and the GitHub error, and does not retry a rejected installation', async () => {
+    const head = await contractChange();
+    await fakeProvider(callerAwareModel);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    // What a wrong App ID, a rotated key or an uninstalled App produces.
+    state.fetchError = new WorkerError(
+      'github_auth_failed',
+      false,
+      'the GitHub App could not get an installation token for GITHUB_INSTALLATION_ID 44 as GITHUB_APP_ID 1: '
+        + 'HTTP 401: A JSON web token could not be decoded.',
+    );
+    await deliverWebhook(pullRequestEvent(head));
+    const job = await claim();
+    await processJob(job!);
+
+    // One log line, naming the stage and the API's own message.
+    const logged = error.mock.calls.flat().join('\n');
+    expect(logged).toContain('failed at fetch: github_auth_failed');
+    expect(logged).toContain('A JSON web token could not be decoded');
+    expect(logged).toContain('It will not be retried');
+    error.mockRestore();
+
+    // The coordinator keeps the fixed code; the specific reason stays on the worker.
+    expect((await history()).find((item) => item.id === job!.id)).toMatchObject({ status: 'failed', errorCode: 'github_failed' });
+    expect(loadFailureReason(job!.id)).toContain('failed at fetch: github_auth_failed');
+    expect(loadFailureReason(job!.id)).toContain('A JSON web token could not be decoded');
+    // A permanent failure is not queued for a second attempt.
+    expect(await claim()).toBeNull();
+  });
+
+  it('reports a provider failure with the provider message and names the stage', async () => {
+    const head = await contractChange();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    // A provider that answers 401: the credentials check, not a retry loop.
+    const server = createServer((incoming, outgoing) => {
+      incoming.resume();
+      outgoing.statusCode = 401;
+      outgoing.setHeader('content-type', 'application/json');
+      outgoing.end(JSON.stringify({ error: { message: 'Incorrect API key provided' } }));
+    });
+    servers.push(server);
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('bad server address');
+    state.providerUrl = 'http://127.0.0.1:' + address.port;
+
+    await deliverWebhook(pullRequestEvent(head));
+    const job = await claim();
+    await processJob(job!);
+    const logged = error.mock.calls.flat().join('\n');
+    error.mockRestore();
+    expect(logged).toContain('failed at model: provider_credentials');
+    expect(logged).toContain('Incorrect API key provided');
+    expect((await history()).find((item) => item.id === job!.id)).toMatchObject({ status: 'failed', errorCode: 'provider_failed' });
+    expect(loadFailureReason(job!.id)).toContain('Incorrect API key provided');
   });
 
   it('stores and publishes only the comment types the base config allows', async () => {

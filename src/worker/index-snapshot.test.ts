@@ -30,6 +30,9 @@ vi.mock('./store.ts', () => ({
   saveTimings: vi.fn(),
   saveFilterReason: vi.fn(),
   clearFilterReason: vi.fn(),
+  saveFailureReason: vi.fn(),
+  clearFailureReason: vi.fn(),
+  loadFailureReason: () => undefined,
 }));
 
 import { answerForReview } from './chat.ts';

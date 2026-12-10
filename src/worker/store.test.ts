@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 // store.ts opens its database from the worker config at import time.
 const state = vi.hoisted(() => ({ dataDir: "" }));
@@ -11,7 +11,7 @@ vi.mock("./config.ts", async () => {
   return { dataDir: state.dataDir };
 });
 
-const { loadBadge, loadReview, saveBadge } = await import("./store.ts");
+const { initializeStore, loadBadge, loadReview, saveBadge } = await import("./store.ts");
 const { DatabaseSync } = await import("node:sqlite");
 
 afterAll(async () => {
@@ -34,6 +34,9 @@ const stored = {
 };
 
 describe("stored review migration (P1-05)", () => {
+  // The store creates its tables on first use; a direct sqlite insert needs them.
+  beforeAll(() => initializeStore());
+
   it("maps a review stored before P1-05 when it is loaded", () => {
     const db = new DatabaseSync(join(state.dataDir, "worker.sqlite"));
     db.prepare("INSERT OR REPLACE INTO reviews VALUES (?, ?)").run("legacy-review", JSON.stringify(stored));
