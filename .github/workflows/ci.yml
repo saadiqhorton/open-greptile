@@ -56,8 +56,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # Builds the image, runs compose in demo mode with a dummy key at the
-      # secret path, and checks port 4311, the node user and the key path.
-      # Needs no secrets.
+      # Builds the image and runs both compose paths: the clean-checkout demo
+      # (compose.yaml, no .env, no credentials) and the live override with a
+      # dummy key at the secret path. Checks port 4311, the node user and the
+      # key path, then removes the image it built. Needs no secrets.
       - name: Docker compose smoke test
         run: bash scripts/docker-smoke.sh

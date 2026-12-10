@@ -1,25 +1,48 @@
+# Default run: the dashboard in demo mode.
+#
+#   docker compose up -d --build      ->  http://127.0.0.1:4311
+#
+# On a clean checkout this needs no `.env`, no GitHub App, no Convex deployment
+# and no model. It starts the same worker `npm run demo:free` starts, with the
+# demo fixtures, and the dashboard shows "Demo mode".
+#
+# The live worker is `compose.live.yaml` layered on top of this file. It adds
+# the `.env` file, the GitHub App key secret and the Codex/Claude CLI homes, and
+# drops the `--demo` flag:
+#
+#   cp .env.example .env          # fill it in; see README "Connect GitHub and Convex"
+#   export GITHUB_PRIVATE_KEY_FILE=/path/to/github-app.pem
+#   docker compose -f compose.yaml -f compose.live.yaml up -d --build
+#
+# Adding `.env` alone does not switch this file to live mode: the default
+# command is fixed to `--demo`, so a half-configured worker can never start by
+# accident. Use the live override when you want the real thing.
 services:
   worker:
     build: .
     restart: unless-stopped
     ports:
       - "127.0.0.1:4311:4311"
-    env_file: .env
     environment:
+      # The container has to bind all interfaces for the published port to work;
+      # on the host only loopback is published.
       DASHBOARD_HOST: "0.0.0.0"
-      GITHUB_PRIVATE_KEY_FILE: /run/secrets/github_app_key
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    command: ["node", "--experimental-strip-types", "src/worker/main.ts", "--demo"]
     volumes:
       - worker-data:/app/.data
-      - codex-home:/home/node/.codex
-      - claude-home:/home/node/.claude
-    secrets:
-      - github_app_key
+
+# Named here because compose.live.yaml attaches them. Unused declarations cost
+# nothing in the default run: compose only creates a volume or reads a secret
+# file when a service asks for it.
 volumes:
   codex-home:
   claude-home:
   worker-data:
+
+# Host path of the GitHub App private key. It is the source of the secret, not
+# a path inside the container: compose.live.yaml mounts the file at
+# /run/secrets/github_app_key and points GITHUB_PRIVATE_KEY_FILE there.
+# The file must exist, and be readable by uid 1000, only for the live run.
 secrets:
   github_app_key:
     file: ${GITHUB_PRIVATE_KEY_FILE:-./github-app.pem}

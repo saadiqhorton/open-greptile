@@ -8,42 +8,188 @@ The GitHub webhook is received and verified by the worker. It sends Convex only 
 
 ## Try the dashboard
 
-Install Node.js 24+, Git, and dependencies. The demo uses fixture reviews and local state. It needs no credentials, Convex deployment, or model.
+Both ways of seeing the dashboard need no credentials, no Convex deployment, and no model.
+
+### On your machine
+
+Install Node.js 22 or newer (CI and the Docker image use 24), Git, and dependencies. The demo uses fixture reviews and local state.
 
 ```sh
 npm ci
 npm run demo:free
 ```
 
-Open `http://127.0.0.1:4311` to browse findings, copy editor prompts, change repo settings, and try preview publishing.
+Open `http://127.0.0.1:4311` to browse findings, copy editor prompts, change repo settings, and try preview publishing. The dashboard says **Demo mode** and writes `.data/demo` in the checkout.
+
+Node 22 works. `npm ci` on it prints an `EBADENGINE` warning because `engines` asks for 24, and nothing fails. `npm run demo:free` builds `dist` first; `npm start` does not (see [First-run traps](#first-run-traps)).
+
+`DASHBOARD_PORT` moves the dashboard port (default `4311`, so `DASHBOARD_PORT=4312 npm start` runs a second worker) and `DASHBOARD_HOST` the bind address (default `127.0.0.1`).
+
+### In Docker
+
+`docker compose up -d --build` needs no `.env`, no GitHub App key, and no Convex deployment: it starts the same demo worker and serves the same fixtures on `127.0.0.1:4311`. The image build dominates (several minutes cold, because it installs the Codex and Claude Code CLIs); the dashboard answers a second or two after it finishes.
+
+```sh
+docker compose up -d --build
+docker compose down
+```
+
+`compose.yaml` *is* that demo run: its command is fixed to `--demo`, so it stays demo even if a `.env` is present. The live worker is the override in [Run continuously](#run-continuously).
 
 ## Connect GitHub and Convex
 
-1. Create and deploy your own Convex project with `npx convex dev` for development or `npx convex deploy` for an always-on cloud deployment. Use its HTTP actions URL, which ends in `.convex.site`, as the worker's `CONVEX_SITE_URL`.
-2. Create a GitHub App in your account or organization. Grant Contents read and Pull requests read/write. Checks read enables CI evidence, and Checks read/write lets the worker publish the review status check (P2-02): without it the check is skipped with a warning and the review still posts. An existing installation has to accept the new permission after you save it. Subscribe to Pull request and Pull request review comment events. Install the app only on the repositories you want reviewed and download its private key.
-3. Set the App webhook URL to `https://YOUR_WORKER_HOST/github/webhook`. Configure the same `GITHUB_WEBHOOK_SECRET` in the GitHub App and worker environment. Set `GITHUB_INSTALLATION_ID` and `WORKER_TOKEN` on Convex and the same worker token on the worker. Generate the webhook secret and worker token independently using `openssl rand -hex 32`.
-4. Copy `.env.example` to `.env`. Set the Convex URL, GitHub App ID, installation ID, private key path, and exact app bot login (such as `my-reviewer[bot]`). The bot login lets the worker identify its own earlier reviews and reconcile an uncertain publication. Choose a model provider.
-5. Start the worker with `npm run build && npm start`, or the Docker Compose instructions below. Open a ready-for-review PR in an installed repository. Inspect it in the dashboard and publish a preview review, or enable automatic publishing after the first review checks out.
+Live mode is a first-time deployer's hour: Convex 5–10 minutes, the GitHub App 10–15, `.env` 2–5, the model 5–20. Do these in order; every step ends with how you know it worked.
 
-For a headless host, use an SSH tunnel for the private dashboard.
+`npm run doctor` is the preflight for the worker side: it reads the same environment the worker reads and prints what is missing or unreadable. Run it after steps 5, 6 and 7, and again after any deploy.
+
+### 1. Convex
+
+Convex coordinates jobs and holds metadata only. Pick one deployment:
+
+- **Local, for development.** `npx convex dev` creates an anonymous local deployment (`CONVEX_DEPLOYMENT=anonymous:…`) and keeps the backend running until you stop it. Its client is `http://127.0.0.1:3210`; the HTTP actions endpoint the worker needs is **`http://127.0.0.1:3211`**. It does not end in `.convex.site`.
+- **Cloud, for an always-on host.** `npx convex login`, then `npx convex deploy`. The HTTP actions endpoint is `https://<deployment>.convex.site`, printed on deploy and on the deployment's own page.
+
+Either way the site URL also lands in `.env.local` as `VITE_CONVEX_SITE_URL`, which is the *browser* client's name for it. The worker reads `CONVEX_SITE_URL`, so copy the value into `.env` in step 5 under that name.
+
+A local deployment exists only while `npx convex dev` is running. An always-on worker needs the cloud deployment.
+
+**How do I know it worked:** the terminal prints `Convex functions ready` with the site URL, and `npx convex env list` answers against that deployment instead of asking you to log in.
+
+### 2. A public HTTPS endpoint, before the GitHub App
+
+GitHub validates the webhook URL when you save the App, so create the endpoint first: a tunnel on a laptop, a reverse proxy on a host.
+
+```sh
+cloudflared tunnel --url http://localhost:4311     # or: ngrok http 4311
+```
+
+GitHub must reach `/github/webhook` on that host. Keep the dashboard on loopback or behind your own authentication; only the webhook has to be public.
+
+### 3. GitHub App
+
+Create a GitHub App in your account or organization (Settings → Developer settings → GitHub Apps → New). Set:
+
+- **Webhook URL** `https://YOUR_PUBLIC_HOST/github/webhook`, with a **webhook secret** you generate in step 4.
+- **Repository permissions:** Contents read, Pull requests read/write, Checks read/write. Checks *read* lets the worker quote CI evidence; Checks *read/write* lets it publish the review status check, and without write the check is skipped with a warning while the review still posts. An installation that already exists has to accept the new permission after you save.
+- **Subscribe to events:** Pull request, Pull request review comment.
+- Install the App only on the repositories you want reviewed, then **download the private key**.
+
+The worker supports **one installation**. `GITHUB_INSTALLATION_ID` is a single number and webhooks from any other installation are dropped without a log line, so installing the App on a second org silently does nothing.
+
+**How do I know it worked:** the App page shows the webhook URL, the install URL ends in `/installations/<number>` (that number is `GITHUB_INSTALLATION_ID`), and the private key `.pem` is downloaded. *Recent Deliveries* stays empty until step 7.
+
+### 4. Two secrets, set on both sides
+
+The webhook secret stays in the GitHub App and the worker. The worker token lives in Convex and the worker. Generate each one independently:
+
+```sh
+openssl rand -hex 32      # GITHUB_WEBHOOK_SECRET: GitHub App -> Webhook secret, and .env
+openssl rand -hex 32      # WORKER_TOKEN: Convex and .env
+npx convex env set WORKER_TOKEN '<the worker token>'
+npx convex env set GITHUB_INSTALLATION_ID <the installation number>
+```
+
+Those two Convex variables are what the worker authenticates and filters with. Putting them in `.env` does not set them on Convex, and the dashboard shows the worker as active either way: with the Convex side missing, every worker request answers 401 and no job ever reaches the queue.
+
+**How do I know it worked:** `npx convex env list` prints both names.
+
+### 5. `.env` on the worker
+
+```sh
+cp .env.example .env
+```
+
+Fill in these:
+
+| Variable | Value |
+| --- | --- |
+| `CONVEX_SITE_URL` | site URL from step 1: `http://127.0.0.1:3211` locally, `https://<deployment>.convex.site` in the cloud |
+| `WORKER_TOKEN` | token from step 4, the same value set on Convex |
+| `GITHUB_APP_ID` | App ID from the App's settings page |
+| `GITHUB_INSTALLATION_ID` | installation number from step 3, also set on Convex |
+| `GITHUB_PRIVATE_KEY_FILE` | path to the downloaded `.pem`. With Compose this is the path on the **host** that Compose mounts as a secret; the container reads `/run/secrets/github_app_key` |
+| `GITHUB_WEBHOOK_SECRET` | secret from step 4 |
+| `GITHUB_BOT_LOGIN` | the App's exact bot login, e.g. `my-reviewer[bot]` |
+| `MODEL_PROVIDER` and model | step 6 |
+| `REVIEW_MODE` | `preview` (default) or `automatic` |
+
+`.env` is read by `npm start`, `npm run review`, `npm run mcp:worker`, and by `docker compose` through `compose.live.yaml`. The key must be readable by the user that runs the worker; inside the container that is the `node` user, uid 1000, so `chmod 0644` the key or `chown 1000` it (see [First-run traps](#first-run-traps)).
+
+The live Compose run is the only Compose path that reads `.env`; without it the worker starts paused instead of the project failing, and the demo in `compose.yaml` never reads it.
+
+**How do I know it worked:** `npm run doctor` reports every value present and the key readable. Without it, `npm start` prints `Review dashboard listening on http://127.0.0.1:4311` and **no** `Worker is paused until Convex and GitHub App settings are configured.` line.
+
+### 6. Model provider
+
+- **Ollama** is the default. Run `ollama pull qwen2.5-coder:7b` (about 4.7 GB) or set `OLLAMA_MODEL` to a model you already have; nothing pulls it for you. In Docker, set `OLLAMA_URL=http://host.docker.internal:11434` to reach an Ollama on the host, because the default `http://127.0.0.1:11434` is the container itself.
+- **OpenAI API** uses `OPENAI_API_KEY` and an optional `OPENAI_MODEL`.
+- **Anthropic API** uses `ANTHROPIC_API_KEY` **and** `ANTHROPIC_MODEL`. The model is required: with only the key the provider shows as unavailable and the settings update is rejected.
+- **Codex CLI** and **Claude Code** sign in once on their host: `docker compose exec -it worker codex login --device-auth`, or `claude auth login`. Their homes live in Docker volumes.
+
+**How do I know it worked:** the repository settings in the dashboard list the provider as available. A `provider_unavailable` error on a review means it is not.
+
+### 7. Start the worker and check the wiring
+
+```sh
+npm run build && npm start                                        # local
+docker compose -f compose.yaml -f compose.live.yaml up -d --build  # Docker, with .env from step 5
+```
+
+**How do I know it worked:** three checks, in order.
+
+```sh
+npm run doctor                                                     # preflight
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:4311/    # 200
+curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:4311/github/webhook   # 401
+```
+
+The last one matters most: `401` (`invalid_webhook`, an unsigned request rejected) means the webhook route is live and the secret is set. `404` (`route_not_found`) means `GITHUB_WEBHOOK_SECRET` or the GitHub App configuration is missing, and GitHub would deliver into a dead route.
+
+### 8. The first pull request
+
+Open a ready-for-review PR in an installed repository. The job appears in the dashboard within seconds of the delivery. Inspect the review and publish a preview review; when it checks out, switch that repository to automatic publishing in the dashboard, or set `REVIEW_MODE=automatic`. Deliveries are visible in the App's *Advanced → Recent Deliveries*: a red one there with a green worker is almost always the webhook secret or the installation id.
+
+## Run continuously
+
+`compose.yaml` is the demo; `compose.live.yaml` is the always-on worker. Layer them on a host that has `.env` and the private key:
+
+```sh
+export GITHUB_PRIVATE_KEY_FILE=/etc/open-greptile/github-app.pem
+docker compose -f compose.yaml -f compose.live.yaml up -d --build
+```
+
+`compose.live.yaml` adds the `.env` file, the GitHub App key as a Compose secret at `/run/secrets/github_app_key`, the `host.docker.internal` host alias and the Codex and Claude CLI volumes, and drops the demo flag. The image includes the Codex and Claude Code CLIs, which is why it is 2.6 GB; sign in once with `docker compose exec -it worker codex login --device-auth` or `claude auth login`, and the volumes keep the session across restarts. The deployment publishes the dashboard on the host's loopback interface only and keeps worker data in a Docker volume.
+
+`docker compose down -v` removes containers and volumes but **not** the image. Use `docker compose down -v --rmi local` to reclaim the 2.6 GB as well.
+
+Use the local dashboard through an SSH tunnel, or place it behind your own authenticated reverse proxy.
 
 ```sh
 ssh -L 4311:127.0.0.1:4311 your-worker-host
 ```
 
-## Run continuously
+For proxy hosting, preserve the public Host header, set `DASHBOARD_ALLOWED_HOSTS` to that host, and enable `DASHBOARD_HTTPS_PROXY=true` when the proxy serves HTTPS. Expose only `/github/webhook` publicly: that route validates GitHub's HMAC signature before processing the event, and the dashboard stays private.
 
-Run `docker compose up -d --build` on your always-on host. The Compose image includes the Codex and Claude Code CLIs. Sign in once from an interactive terminal with `docker compose exec -it worker codex login --device-auth` or `docker compose exec -it worker claude auth login`. Compose keeps each CLI home in a private Docker volume across restarts. The deployment binds the dashboard to the host loopback interface and persists worker data in a Docker volume. Keep the private key readable by the container's `node` user. When using Ollama outside the container, configure `OLLAMA_URL` to a private endpoint reachable from the worker. An API provider works on a machine without a GPU.
+## First-run traps
 
-Use the local dashboard through an SSH tunnel or place it behind your own authenticated reverse proxy. For proxy hosting, preserve the public Host header, set `DASHBOARD_ALLOWED_HOSTS` to that host, and enable `DASHBOARD_HTTPS_PROXY=true` when the proxy serves HTTPS.
+Each of these costs time because it does not fail loudly.
 
-Expose `/github/webhook` through a tunnel or reverse proxy so GitHub can reach the worker. That route validates GitHub's HMAC signature before processing the event. Keep the dashboard itself private.
+- **Port 4311 is fixed and shared.** A Compose worker or a demo still running on 4311 makes the next `npm start` die with a raw `EADDRINUSE` stack. Stop the other one, or run the local worker on `DASHBOARD_PORT=4312`. The Docker publish is `127.0.0.1:4311:4311`, so a container and a local worker cannot both have it.
+- **`npm start` without `npm run build`** answers `503 dashboard_build_missing` and logs nothing else, because the worker serves `dist/` and never builds it. `npm run demo:free` and the image both build first.
+- **The private key must be readable by uid 1000 inside the container.** Compose file secrets keep host permissions, and a `0600` key owned by another uid starts fine: the failure only appears on the first GitHub call, as `review_failed` after the retries, with no worker log line. `chmod 0644` the key or `chown 1000` it; `npm run doctor` checks the read.
+- **`.env not found. Continuing without it.` in container logs is harmless.** It is Node's `--env-file-if-exists` notice from `npm start`: the worker looks for `/app/.env`, which the image does not contain because the Compose run passes the variables as environment. `docker compose exec worker printenv CONVEX_SITE_URL` is the real check.
+- **`.data` and `.data/demo` appear in the checkout.** That is worker state (SQLite indexes, git snapshots, review text), gitignored, with the demo in its own `.data/demo`; `DATA_DIR` moves it. Nothing is committed and nothing leaves the machine.
+- **The Docker default is demo on purpose.** `docker compose up -d --build` runs `--demo` even with a `.env` present. A dashboard that says "Demo mode" is the default file, not a broken `.env`; live mode is the `-f compose.yaml -f compose.live.yaml` pair.
+- **`GITHUB_BOT_LOGIN` is not validated at startup.** A typo (wrong case, missing `[bot]`) does not fail: the worker stops recognising its own earlier reviews, so reconciliation, the duplicate-review guard and thread replies quietly stop working.
+- **A missing `GITHUB_WEBHOOK_SECRET` answers `404 route_not_found`** on `/github/webhook` while the dashboard still shows the worker as active, because "active" covers only the Convex and GitHub App settings. The step 7 curl, or a red delivery in the App log, is the only evidence.
+- **Node 22 prints `EBADENGINE` on every install.** `engines` asks for `>=24`; 22 works but CI does not test it. Install 24 (`mise use -g node@24`, `nvm install 24`) to remove the noise.
+- **`npm audit` reports 2 high-severity advisories** in `ws` 8.0.0–8.22.2, reached only through `convex`'s WebSocket client (GHSA-37g9-w4hg-h9qr, an unbounded-pong memory-exhaustion DoS). No first-party code imports `ws`, and the socket only talks to your own Convex deployment, so the exposure is a malicious or compromised backend. `npm audit fix` resolves it by moving `convex` to 1.51.2, which pins the fixed `ws`; that is a lockfile change needing its own test pass, not part of a documentation change.
+- **The local Convex deployment dies with `npx convex dev`.** Nothing answers on `127.0.0.1:3211` once that terminal stops, and the worker only reports failed jobs.
+- **One installation only**, and `ANTHROPIC_MODEL` is required with `ANTHROPIC_API_KEY`; both are described in the steps above.
 
 ## Inference and integrations
 
-- **Ollama** is the default. Run `ollama pull qwen2.5-coder:7b` or set `OLLAMA_MODEL` to a model available on the worker.
-- **OpenAI API** uses `OPENAI_API_KEY` and an optional `OPENAI_MODEL`.
-- **Anthropic API** uses `ANTHROPIC_API_KEY` and `ANTHROPIC_MODEL`.
+Provider selection and its variables are [step 6](#6-model-provider) above. What each one runs:
 - **Codex CLI** runs the actual Codex review agent. Sign into Codex on the always-on host with `codex login`. It supports the ChatGPT subscription session already configured for the CLI or your API key. The worker launches an ephemeral, read-only Codex session with structured output. Set `CODEX_REVIEW_MODEL` to override its model.
 - **Claude Code** runs the native CLI review agent with your existing Anthropic sign-in. Sign in on the always-on host with `claude auth login`. The worker uses print mode with tools disabled and validates its structured output. Set `CLAUDE_REVIEW_MODEL` to override the model. Anthropic says end users may run the unmodified Claude Code binary with their own subscription, and forbids third-party SDKs from collecting or routing subscription credentials.
 - **Local CLI** reviews committed branch changes using the same engine. Run `npm run review -- --base main`. Add `--json` for structured output or `--agent` for an editor handoff.
@@ -110,9 +256,11 @@ npm run test:browser
 
 The browser suite uses Chromium. Install it with `npx playwright install chromium`.
 
+`npm ci` on Node 22 warns (`EBADENGINE`, because `engines` asks for `>=24`) and works; the suite and the tests pass on Node 22. The two `npm audit` advisories described in [First-run traps](#first-run-traps) do not affect these commands.
+
 CI (`.github/workflows/ci.yml`) runs the same four commands on Node 24 for every push and pull request. It needs no secrets: the browser tests run against demo mode.
 
-To smoke-test the Docker deployment, run `npm run test:docker` (needs Docker with Compose 2.24 or newer). It builds the image from `compose.yaml`, starts the worker in demo mode with a throwaway dummy key at the `/run/secrets/github_app_key` secret path, and confirms that the dashboard answers on `127.0.0.1:4311`, that the container runs as `node`, and that the worker config reads the key from the secret path. It uses its own compose project and volumes and removes them on exit, so stop any worker already bound to port 4311 first. A separate `docker-smoke` CI job runs the same script.
+`npm run test:docker` (needs Docker with Compose 2.24 or newer) exercises both Compose paths the way a newcomer meets them. First it runs `compose.yaml` alone, with no `.env` and no credentials, and confirms that the dashboard answers on `127.0.0.1:4311` in demo mode, that no key is mounted, and that the container and the worker run as `node`. Then it layers `compose.live.yaml` on top with a throwaway dummy key and confirms that the worker leaves demo mode, that the key is mounted at `/run/secrets/github_app_key`, and that the worker's own config reads it as `node`. It uses its own compose project and volumes, ignores any `.env` in the checkout, and on exit removes its containers, its volumes and the image it built, printing the image size it reclaimed, so a run never leaves a 2.6 GB build behind. Stop anything already bound to port 4311 first: the script checks and says so. A separate `docker-smoke` CI job runs the same script.
 
 ### Deployment checks
 
