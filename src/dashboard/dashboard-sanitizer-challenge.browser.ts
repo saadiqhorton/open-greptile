@@ -286,11 +286,14 @@ test("Mermaid directives and labels cannot execute script", async ({ page }) => 
   expect(results.unknownType).toBe("failed");
 });
 
-test("an oversized diagram settles (image or source) without freezing the page", async ({ page }) => {
+test("an oversized diagram settles (source) without freezing the page", async ({ page }) => {
   test.setTimeout(120_000);
   const huge = "flowchart LR\n" + Array.from({ length: 6_000 }, (_, index) => `  N${index} --> N${index + 1}`).join("\n");
   const { figure } = await openDiagram(page, huge);
-  expect(["ready", "failed"]).toContain(await figure.getAttribute("data-state"));
+  // T10: a diagram this large is not laid out at all; a preview of its source replaces it.
+  expect(await figure.getAttribute("data-state")).toBe("oversized");
+  await expect(figure.locator("pre.code-block").first()).toContainText("flowchart LR");
+  await expect(figure.locator("details pre")).toHaveText(huge);
   expect(await page.evaluate(() => 1 + 1)).toBe(2);
   expect(await page.locator("#root [style]").count()).toBe(0);
 });

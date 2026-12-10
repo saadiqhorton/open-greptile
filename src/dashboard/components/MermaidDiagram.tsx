@@ -2,6 +2,12 @@ import { useEffect, useState } from "react";
 
 type Mermaid = (typeof import("mermaid"))["default"];
 
+/**
+ * Diagram sources past this size are shown as source instead of being laid out. Mermaid's layout
+ * grows quickly with node and edge count, and the SVG is thrown away anyway when it fails.
+ */
+const diagramSizeLimit = 4_000;
+
 let loader: Promise<Mermaid> | undefined;
 let renderCount = 0;
 
@@ -58,11 +64,16 @@ function toImageSource(svg: string) {
 }
 
 export function MermaidDiagram({ source }: { source: string }) {
-  const [state, setState] = useState<{ status: "loading" | "ready" | "failed"; src?: string }>({ status: "loading" });
+  const [state, setState] = useState<{ status: "loading" | "ready" | "failed" | "oversized"; src?: string }>({ status: "loading" });
+  const oversized = source.length > diagramSizeLimit;
 
   useEffect(() => {
     let cancelled = false;
     const id = `review-diagram-${++renderCount}`;
+    if (oversized) {
+      setState({ status: "oversized" });
+      return;
+    }
     setState({ status: "loading" });
     loadMermaid()
       .then(async (mermaid) => toImageSource((await mermaid.render(id, source)).svg))
@@ -73,14 +84,19 @@ export function MermaidDiagram({ source }: { source: string }) {
         if (!cancelled) setState({ status: "failed" });
       });
     return () => { cancelled = true; };
-  }, [source]);
+  }, [source, oversized]);
 
   return (
     <figure className="diagram" data-state={state.status}>
       {state.status === "ready" && <img className="diagram-image" src={state.src} alt="Diagram of the change. The source is below." />}
       {state.status === "loading" && <p className="subtle">Rendering diagram…</p>}
+      {state.status === "oversized" && <>
+        <p className="subtle diagram-note">This diagram is too large to draw ({source.length} characters). Showing the start of its source.</p>
+        <pre className="code-block">{`${source.slice(0, diagramSizeLimit)}\n…`}</pre>
+        <details><summary>Full diagram source</summary><pre className="code-block">{source}</pre></details>
+      </>}
       {state.status === "failed" && <><p className="message error-message diagram-error" role="status">The diagram could not be rendered. Showing its source.</p><pre className="code-block">{source}</pre></>}
-      {state.status !== "failed" && <details><summary>Diagram source</summary><pre className="code-block">{source}</pre></details>}
+      {(state.status === "loading" || state.status === "ready") && <details><summary>Diagram source</summary><pre className="code-block">{source}</pre></details>}
     </figure>
   );
 }

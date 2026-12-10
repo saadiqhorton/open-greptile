@@ -19,6 +19,25 @@ hljs.registerLanguage("typescript", typescript);
 
 const autoLanguages = ["typescript", "javascript", "python", "go", "bash", "json", "diff"];
 
+/**
+ * Model output is formatted only under these limits. Parsing and sanitizing is roughly linear in
+ * length, but the cost that matters is the number of elements: 50k `<b>` tags took 8.6 s of
+ * main-thread time on the reviewer's machine and 45 s on the slowest one measured here, so both the
+ * size and a cheap proxy for the element count are capped. Longer output is shown as source instead.
+ */
+export const markdownSizeLimit = 20_000;
+export const markdownTagLimit = 3_000;
+/** How much raw text the capped view shows before its "show all" control. */
+export const markdownPreviewLimit = 4_000;
+
+export function markdownIsOversized(source: string) {
+  if (source.length > markdownSizeLimit) return true;
+  for (let index = source.indexOf("<"), tags = 0; index !== -1; index = source.indexOf("<", index + 1)) {
+    if (++tags > markdownTagLimit) return true;
+  }
+  return false;
+}
+
 function escapeHtml(value: string) {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
