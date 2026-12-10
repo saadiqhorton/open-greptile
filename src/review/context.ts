@@ -71,15 +71,51 @@ export interface ContextSnippet {
   content: string;
 }
 
+/** Snapshots kept per index file. Older ones are pruned on update and re-synced on their next request. */
+export const INDEX_SNAPSHOTS = 8;
+
+/**
+ * Identity of one indexed snapshot: the resolved head commit. Review, chat and the code tour each pass
+ * their own, so two heads of one repository never share index rows (T09). The review policy only
+ * filters which files of that commit are indexed, so it is not part of the key: a pull request whose
+ * base branch moved still finds the snapshot its review indexed.
+ */
+export function snapshotKey(head: string): string {
+  return head;
+}
+
+/** Column names of a table, empty when the table does not exist yet. */
+export function tableColumns(db: DatabaseSync, table: string): Set<string> {
+  return new Set((db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: unknown }>)
+    .map((row) => String(row.name)));
+}
+
+/**
+ * FTS5 keyword index of one repository snapshot. One file per repository, and every row records the
+ * snapshot it belongs to, so concurrent reviews, chat and tour requests on different heads of the same
+ * repository read only their own chunks.
+ */
 export class SourceIndex {
   private readonly db: DatabaseSync;
+  private readonly snapshot: string;
 
-  constructor(path = ":memory:") {
+  constructor(path = ":memory:", snapshot = "default") {
+    this.snapshot = snapshot;
     this.db = new DatabaseSync(path);
+    // WAL (T09): review, chat and tour open this file at the same time, so a reader should not wait for
+    // a writer. The writes are short transactions and busy_timeout covers the rest.
+    this.db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;");
+    if (!tableColumns(this.db, "indexed_files").has("snapshot")) {
+      // Before T09 the file held one chunk set per repository and a second head overwrote the first. An
+      // index is a cache, so drop it and let the next update rebuild it.
+      this.db.exec("DROP TABLE IF EXISTS source_chunks; DROP TABLE IF EXISTS indexed_files;");
+    }
     this.db.exec(
-      "PRAGMA busy_timeout = 5000;" +
-      "CREATE TABLE IF NOT EXISTS indexed_files (path TEXT PRIMARY KEY, oid TEXT NOT NULL);" +
-      "CREATE VIRTUAL TABLE IF NOT EXISTS source_chunks USING fts5(path UNINDEXED, start UNINDEXED, content);",
+      // seq is a monotone use counter, not a timestamp, so pruning order is deterministic when two
+      // snapshots are touched in the same millisecond.
+      "CREATE TABLE IF NOT EXISTS index_snapshots (snapshot TEXT PRIMARY KEY, seq INTEGER NOT NULL);" +
+      "CREATE TABLE IF NOT EXISTS indexed_files (snapshot TEXT NOT NULL, path TEXT NOT NULL, oid TEXT NOT NULL, PRIMARY KEY (snapshot, path));" +
+      "CREATE VIRTUAL TABLE IF NOT EXISTS source_chunks USING fts5(snapshot UNINDEXED, path UNINDEXED, start UNINDEXED, content);",
     );
   }
 
@@ -88,12 +124,13 @@ export class SourceIndex {
   }
 
   async update(repository: Repository, tree: Map<string, BlobEntry>, allowed = sourceAllowed): Promise<void> {
-    const previous = new Map(this.db.prepare("SELECT path, oid FROM indexed_files").all()
+    const snapshot = this.snapshot;
+    const previous = new Map(this.db.prepare("SELECT path, oid FROM indexed_files WHERE snapshot = ?").all(snapshot)
       .map(({ path, oid }) => [String(path), String(oid)]));
     const files = indexableFiles(tree, allowed);
     const selected = new Set(files.map((file) => file.path));
     const modified = files.filter((file) => previous.get(file.path) !== file.oid);
-    if (!modified.length && selected.size === previous.size) return;
+    const removed = [...previous.keys()].filter((path) => !selected.has(path));
     const updates: Array<{ file: BlobEntry; chunks: ContextSnippet[] }> = [];
     for (let offset = 0; offset < modified.length; offset += PARALLEL_BLOB_READS) {
       updates.push(...await Promise.all(modified.slice(offset, offset + PARALLEL_BLOB_READS).map(async (file) => {
@@ -110,19 +147,35 @@ export class SourceIndex {
 
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const deleteChunks = this.db.prepare("DELETE FROM source_chunks WHERE path = ?");
-      const deleteFile = this.db.prepare("DELETE FROM indexed_files WHERE path = ?");
-      for (const path of previous.keys()) {
-        if (selected.has(path)) continue;
-        deleteChunks.run(path);
-        deleteFile.run(path);
+      const deleteChunks = this.db.prepare("DELETE FROM source_chunks WHERE snapshot = ? AND path = ?");
+      const deleteFile = this.db.prepare("DELETE FROM indexed_files WHERE snapshot = ? AND path = ?");
+      for (const path of removed) {
+        deleteChunks.run(snapshot, path);
+        deleteFile.run(snapshot, path);
       }
-      const insert = this.db.prepare("INSERT INTO source_chunks(path, start, content) VALUES (?, ?, ?)");
-      const upsertFile = this.db.prepare("INSERT OR REPLACE INTO indexed_files(path, oid) VALUES (?, ?)");
+      const insert = this.db.prepare("INSERT INTO source_chunks(snapshot, path, start, content) VALUES (?, ?, ?, ?)");
+      const upsertFile = this.db.prepare("INSERT OR REPLACE INTO indexed_files(snapshot, path, oid) VALUES (?, ?, ?)");
       for (const { file, chunks } of updates) {
-        deleteChunks.run(file.path);
-        for (const chunk of chunks) insert.run(chunk.path, chunk.start, chunk.content);
-        upsertFile.run(file.path, file.oid);
+        deleteChunks.run(snapshot, file.path);
+        for (const chunk of chunks) insert.run(snapshot, chunk.path, chunk.start, chunk.content);
+        upsertFile.run(snapshot, file.path, file.oid);
+      }
+      // Record this snapshot as the most recently used one, then drop the least recently used beyond the
+      // retention limit so the file's disk use stays bounded.
+      this.db.prepare(
+        "INSERT INTO index_snapshots(snapshot, seq) VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM index_snapshots)) " +
+        "ON CONFLICT(snapshot) DO UPDATE SET seq = (SELECT COALESCE(MAX(seq), 0) + 1 FROM index_snapshots)",
+      ).run(snapshot);
+      const stale = this.db.prepare(
+        "SELECT snapshot FROM index_snapshots WHERE snapshot <> ? ORDER BY seq DESC LIMIT -1 OFFSET ?",
+      ).all(snapshot, INDEX_SNAPSHOTS - 1).map((row) => String(row.snapshot));
+      const pruneChunks = this.db.prepare("DELETE FROM source_chunks WHERE snapshot = ?");
+      const pruneFiles = this.db.prepare("DELETE FROM indexed_files WHERE snapshot = ?");
+      const forget = this.db.prepare("DELETE FROM index_snapshots WHERE snapshot = ?");
+      for (const other of stale) {
+        pruneChunks.run(other);
+        pruneFiles.run(other);
+        forget.run(other);
       }
       this.db.exec("COMMIT");
     } catch (error) {
@@ -135,8 +188,8 @@ export class SourceIndex {
     if (!terms.length) return [];
     const query = terms.map((term) => '"' + term.replaceAll('"', '""') + '"').join(" OR ");
     const rows = this.db.prepare(
-      "SELECT path, start, content FROM source_chunks WHERE source_chunks MATCH ? AND path <> ? ORDER BY rank LIMIT ?",
-    ).all(query, exclude, limit * 3) as unknown as ContextSnippet[];
+      "SELECT path, start, content FROM source_chunks WHERE source_chunks MATCH ? AND snapshot = ? AND path <> ? ORDER BY rank LIMIT ?",
+    ).all(query, this.snapshot, exclude, limit * 3) as unknown as ContextSnippet[];
     const unique = new Map<string, ContextSnippet>();
     for (const row of rows) {
       if (!unique.has(row.path)) unique.set(row.path, row);

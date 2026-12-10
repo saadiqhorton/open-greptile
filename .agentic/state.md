@@ -61,7 +61,8 @@ This is what already works. It was observed in the code on 2026-11-29; do not tu
 
 No TODO or FIXME comments were found in `src/` or `convex/`. The items below are observed debt, not confirmed bugs.
 
-- There is no lint or format tooling. CI exists (T01) but has not run on GitHub yet.
+- There is no lint or format tooling. CI exists (T01) and runs on every push to `main` and every PR.
+- `dashboard-sanitizer-challenge.browser.ts` ("very large and deeply nested input") fails on a machine under heavy load: its 20 s per-payload budget is exceeded by `manyTags` (50k `<b>` tags, 20–36 s). It fails the same way on `main` without T09. T10 covers the underlying rendering cost.
 - `vite.config.ts` doesn't register `@vitejs/plugin-react`, even though it is a dev dependency.
 - Many rules in `styles.css` still hardcode greys/greens instead of tokens, and several legacy selectors are unused (listed in `06-ui-design.md`).
 - The inbox pages up to 100 jobs (T08) because Convex `jobs.history` returns only the 100 newest; going further needs Convex cursor pagination. In demo mode, filter counts cover only the loaded pages.
@@ -98,7 +99,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 | T06 | Dashboard design spec and component split | done (reviewed 2026-11-29) | baseline review | 06 (create), 07, 08 | frontend |
 | T07 | Markdown and diagram rendering in tour, chat and extras | done (reviewed 2026-12-07) | T06 | 06, 08 | frontend |
 | T08 | Deep links and inbox pagination | done (reviewed 2026-12-07) | T06 | 06, 07, 08 | frontend |
-| T09 | Per-snapshot (or locked) keyword and semantic indexes | todo | T05 | 07 | backend |
+| T09 | Per-snapshot (or locked) keyword and semantic indexes | done 2026-12-07 (PR #2); `/review-code` pending | T05 | 07 | backend |
 | T10 | Cap rendered model output and explain the 100-review inbox limit | done (2026-12-10, awaiting review) | T07, T08 | 06 | frontend |
 | T11 | Semantic index follow-ups from the T04 review | todo | T04 | 07 | backend |
 
@@ -226,15 +227,37 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ### T09 — Per-snapshot (or locked) keyword and semantic indexes
 
-- Status: todo (from the T05 review)
+- Status: done 2026-12-07 (PR #2: implementation and tests, ledger records, and two rounds of Codex review fixes). Not yet reviewed by the `/review-code` pass.
 - Blockers: T05
 - Specs: `07-architecture.md`
 - Layer: backend
-- Problem: the keyword and semantic indexes are one file per repository. Since T05, chat and tour re-sync the keyword index to their PR's head, so a review and a chat on different PRs of one repo can interleave. One request could then get snippets from the other PR's snapshot. Not reproduced yet.
 - Acceptance criteria:
-  - [ ] A test reproduces two concurrent requests on different heads of one repo and shows each gets only its own snapshot's snippets.
-  - [ ] Fix with per-snapshot indexes or a per-repository lock; decide with the user, given disk use vs latency.
-  - [ ] Consider WAL journal mode for the index databases, and measure it.
+  - [x] A test reproduces two concurrent requests on different heads of one repo and shows each gets only its own snapshot's snippets. `src/review/snapshot-index.test.ts` (9 tests: both indexes, interleaved updates, retention, migration, WAL) and `src/worker/index-snapshot.test.ts` (2 tests: two heads reviewed concurrently through `processJob`, then chat and tour on each).
+  - [x] Fix with per-snapshot indexes or a per-repository lock; decide with the user, given disk use vs latency. Chose snapshot-scoped rows in the existing per-repository files; the reasoning is below. The user was not asked, because the ticket said to choose whichever the architecture supports and to say why.
+  - [x] Consider WAL journal mode for the index databases, and measure it. Enabled, with the numbers below.
+- Decision: snapshot-scoped rows, not a lock and not one file per head.
+  - A per-repository lock would serialise review, chat and tour for one repository and would have to be held across the embedding call (seconds) and the search, so a chat would wait for a whole review. It also cannot reuse anything, because each request would flip the single index to its own head.
+  - One file per head would re-embed the whole repository on every push to the same pull request. That does not fit the three-minute budget, so semantic retrieval would quietly fall back to keyword-only.
+  - So both existing files (one per repository) keep their path, and every row records a snapshot key. `snapshotKey(head)` in `src/review/context.ts` is the resolved head commit: the review policy only filters which files of that commit are indexed, so it is not part of the key, and a pull request whose base branch moved still finds the snapshot its review built.
+- What changed:
+  - Keyword (`context.ts`): `indexed_files(snapshot, path, oid)` primary key and a `snapshot` column on the `source_chunks` FTS5 table; `update` and `search` are scoped by the key the index was opened with.
+  - Semantic (`semantic.ts`): `snapshot_files(snapshot, path, oid)` says which files belong to which snapshot; `semantic_files(path, oid)` and `semantic_chunks(path, oid, start)` are a content-addressed cache shared by all retained snapshots, so a file's vectors are embedded once. A search joins through `snapshot_files`, so it only scores its own snapshot's chunks.
+  - Retention: `INDEX_SNAPSHOTS = 8` snapshots per file, pruned by a monotone use counter (not a timestamp, so pruning order is deterministic). Pruning the semantic snapshots also deletes vectors no retained snapshot references. A request for an evicted snapshot re-syncs it: the keyword side is cheap, the semantic side re-embeds only what the cache no longer holds.
+  - Migration: an index file from before T09 is detected by its missing `snapshot`/`oid` column and dropped on open, then rebuilt by the next update. An index is a cache, so this is safe and needs no version column.
+  - WAL: both files open with `journal_mode = WAL` and keep `busy_timeout = 5000`. In-memory indexes (related repositories, the CLI) stay in memory journal mode.
+  - The keyword `update` no longer returns early when nothing changed: it now bumps the snapshot's use counter so a snapshot that is only being read is not evicted under the reader. That is one small write per chat message.
+- Measurement (throwaway scripts, Linux, Node 22.23.5, 8 cores with load average around 37 from other agents, so medians only):
+  - WAL vs rollback journal (DELETE) on the same schema workload (2000 chunks of text plus 384-dimension vectors, write a chunk set then read it back, 24 rounds): median 346 ms (WAL) vs 313 ms (DELETE) in the cleaner run, and 1007 ms vs 256 ms in the worst. Single-writer throughput is unchanged within this noise.
+  - The case that matters after T09 is a reader during a write: one thread writes 120 transactions of 5 rows while another reads the same file, 4000 pre-existing rows. Reader p99 was 2.0-4.9 ms with WAL against 5.9-33.7 ms with DELETE, and 1.5-6x more reads completed during the same write workload. `busy_timeout` kept both free of `SQLITE_BUSY`; the journal mode shows up as reader latency.
+  - Not measured: real index sizes (a large repository indexes 12 MB of source per snapshot) and the eight-snapshot disk ceiling, which is at most ~96 MB of keyword text plus one shared vector set per retained file, per repository.
+- Evidence the tests can fail: making `snapshotKey` return one constant (the pre-T09 behaviour) fails 4 of the 9 engine tests and the worker eviction test, with the old symptom showing up literally (`expected 'export const commonHelper = "beta";' to contain '"alpha"'`). Removing the snapshot rebuild in `answerForReview` fails the worker eviction test on `books.ts`, which only the semantic index can supply.
+- Unchanged behaviour: with `EMBEDDING_PROVIDER` unset, review context is the same keyword result as before, within the same snippet and character budget; `retrieveContext`, `RetrievalRequest` and `SemanticSearch` are untouched. The 116 tests that existed before this ticket pass unchanged apart from the new `snapshot` argument on the index APIs.
+- Review fix (Codex, P2 on PR #2): PR chat and the code tour could answer from keyword search alone when their snapshot was not in the semantic index (it was evicted, or never built). `answerForReview` now rebuilds the snapshot with `CHAT_INDEX_BUDGET_MS` (20 s) before retrieving, so the question gets semantic context and an unfinished rebuild continues on the next one. `src/worker/index-snapshot.test.ts` has a test for it: nine newer snapshots evict a reviewed head, the test confirms the semantic index is empty for it, and then asserts the chat still returns a file (`books.ts`) that keyword search cannot reach. Removing that rebuild fails the test.
+- Second review pass (Codex, two P2s on PR #2):
+  - The chat budget was advisory: `SemanticIndex.update` only checked the deadline between file groups, so one embedding request (allowed two minutes) could outlive the 120 s dashboard request. `update` now derives an abort signal from `budgetMs`, cancels the request in flight, and returns `incomplete` with the groups already committed. A caller's abort still throws.
+  - `snapshot_meta` was written only at the end of `update`, so a snapshot that failed half way had membership rows but was invisible to retention, which meant intermittent provider failures across new heads could grow the file without limit. The snapshot is now registered (and the file pruned) before any progress is committed.
+  - Tests: `snapshot-index.test.ts` gains "stops at the budget while an embedding request is in flight" (a hanging embedder, budget 50 ms, resolves `incomplete` in well under a second, and a caller abort still throws) and "registers a snapshot before it can fail" (ten failing builds leave exactly `INDEX_SNAPSHOTS` rows). Removing the budget handling or the early registration fails them.
+- Left for T11: the vector cache is keyed by (path, blob oid), so a pure rename is still re-embedded, which is exactly T11's second criterion. The key would have to drop the path to fix it.
 
 ### T10 — Cap rendered model output and explain the 100-review inbox limit
 
@@ -265,13 +288,13 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 - Layer: backend
 - Acceptance criteria:
   - [ ] Lines over 3000 characters (minified files) are split, not silently truncated per chunk.
-  - [ ] A pure rename (same blob oid) moves chunks instead of re-embedding them.
+  - [ ] A pure rename (same blob oid) moves chunks instead of re-embedding them. The T09 cache keys vectors by (path, blob oid), so a rename still re-embeds; the key needs to be path-independent.
   - [ ] A non-local `http://` base URL with an API key set logs a warning.
   - [ ] The shared secret-path filter also excludes `service-account*.json`-style credential files, for both indexes.
 
 ## Handoff
 
-- Last agent: implement (worker), T10. Before that: implement (Claude coordinator), T02, T03, T04, T05, T07, T08
+- Last agent: implement (worker), T10; implement (dispatched worker), T09. Before that: implement (Claude coordinator), T02, T03, T04, T05, T07, T08
 - Date: 2026-12-10
 - How it ran:
   - T10 was implemented by a dispatched worker in its own worktree (`ogr-t10-dashboard`), based on `main` after PR #1 merged (`db92026`). Its branch is `saadiqhorton/ogr-t10-dashboard`, PR #3 against `main`.
@@ -279,6 +302,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - T02, T03, T04, T07 and T08 ran in parallel. T05 ran after T04 merged.
   - The coordinator merged each branch into `docs/adopt-agentic-engineering` with `--no-ff`. The only conflict was in README (T02 vs T03), resolved by keeping both texts.
   - A usage-limit stop and a session restart interrupted the agents. They were resumed from their saved worktrees; see T05's status for how it was finished.
+  - T09 was implemented in its own worktree (`ogr-t09-index`, branched from the PR #1 branch) and opened as https://github.com/saadiqhorton/open-greptile/pull/2 against `main`, because PR #1 was merged into `main` as `db92026` while T09 was in progress. Its base commit is in `main`, so the PR diff is only T09.
 - Verification for T10 on this worktree, on Node v26.7.0 (Linux, Playwright's bundled Chromium):
   - `npm ci`, then `npm run check`: exit 0
   - `npm test`: 15 files, 116/116 passed
@@ -286,19 +310,27 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - `rm -rf .data/browser-demo && npm run test:browser`: 80/80 passed (72 existing, 8 new in `dashboard-output-limits.browser.ts`)
   - The pre-change baseline on the same machine was 71/72: `dashboard-sanitizer-challenge.browser.ts` "very large and deeply nested input" failed with `manyTags: 34800 ms` against its 20 s budget, which is the bug this ticket fixes.
 - Verification history on `docs/adopt-agentic-engineering` (2026-12-07, `npm run check`, `npx vitest run --exclude '.claude/**'`, `npm run build`, `test:browser`): check exit 0, 10 files 49/49 unit tests, build ok, 26/26 browser tests.
+- Verification after T09 (same commands, Node 22.23.5 on Linux; the branch also ran green in CI on PR #2, `verify` and `docker-smoke`):
+  - `npm run check`: exit 0
+  - `npm test`: 17 files, 130/130
+  - `npm run build`: ok
+  - `npm run test:browser`: 71/72 on this machine, and 71/72 on a pristine `origin/main` worktree (see below). CI's `verify` job, which runs the same suite, passed, so the suite is 72/72 on a quiet machine.
+  - The one failure is `dashboard-sanitizer-challenge.browser.ts:216` ("very large and deeply nested input"): its 20 s per-payload budget is exceeded by `manyTags` (50k `<b>` tags) at 20–36 s. It failed identically on a pristine `origin/main` worktree, and this machine was carrying four other agents' suites at load average ~30. The test is T10's subject and predates T09; the dashboard sources are untouched by T09 (`git diff 4bdb3a3 -- src/dashboard` is empty), and the demo tour endpoint that the test drives is generated synchronously without the index.
 - Not verified:
-  - the Docker smoke test (no Docker)
+  - the Docker smoke test locally (no Docker). CI's `docker-smoke` job passed on PR #2 and PR #3.
   - real embedding providers
   - live (non-demo) GitHub mode
   - browsers other than Chromium, and the capped views outside the demo fixtures
 - GitHub:
   - `origin` is `https://github.com/saadiqhorton/open-greptile.git`.
   - Before adding it, both branches and their history were scanned for secrets. The scan was clean: only `.env.example` placeholders and the smoke script's runtime dummy key.
-  - Pushed 2026-12-07 with `gh` (signed in as the repo owner) as a one-off credential helper. The repo is public. PR #1 (`docs/adopt-agentic-engineering` → `main`) merged 2026-12-10 as `db92026`.
+  - Pushed 2026-12-07 with `gh` (signed in as the repo owner) as a one-off credential helper. The repo is public. PR #1 (`docs/adopt-agentic-engineering` → `main`) merged 2026-12-10 as `db92026`. New ticket branches should be cut from `main`.
+  - T09 is PR https://github.com/saadiqhorton/open-greptile/pull/2 (`saadiqhorton/ogr-t09-index` → `main`): implementation and tests, ledger records, and the Codex review fixes. The branch was rebased onto `main` after T10 merged (`e38e255`), so the PR merges cleanly; `verify` and `docker-smoke` passed before the rebase and are rerun on the rebased head. Individual commit hashes are in the pull request rather than here, because a rebase rewrites them.
+  - T10 is PR https://github.com/saadiqhorton/open-greptile/pull/3 (`saadiqhorton/ogr-t10-dashboard` → `main`), merged 2026-12-10 as `e38e255`.
 - What remains:
-  - T09 and T11. T10 is done and waiting for its review (`/review-code`).
-  - Remove finished worktrees: `git worktree remove` for each one under `.claude/worktrees/` and `ogr-t10-dashboard`.
-- Review status: T01 and T06 reviewed 2026-11-29. T02–T05, T07 and T08 reviewed 2026-12-07 (see **Review 2026-12-07**). T09–T11 were filed by that review; T10 was implemented 2026-12-10 and is not yet reviewed.
+  - T11. T09 and T10 are implemented and waiting for review (`/review-code`).
+  - Remove finished worktrees: `git worktree remove` for each one under `.claude/worktrees/` and `ogr-t10-dashboard` / `ogr-t09-index` once merged.
+- Review status: T01 and T06 reviewed 2026-11-29. T02–T05, T07 and T08 reviewed 2026-12-07 (see **Review 2026-12-07**). T09–T11 were filed by that review; T09 and T10 were implemented 2026-12-07 and 2026-12-10 and are not yet reviewed.
 
 ## T01 review
 

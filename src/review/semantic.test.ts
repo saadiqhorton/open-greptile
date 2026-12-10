@@ -60,11 +60,15 @@ function fixture() {
   return { directory, git, write, head: () => git("rev-parse", "HEAD") };
 }
 
+const SNAPSHOT = "snap-main";
+
 function rows(indexPath: string) {
   const db = new DatabaseSync(indexPath);
   try {
     return {
-      files: db.prepare("SELECT path, hash FROM semantic_files ORDER BY path").all() as Array<{ path: string; hash: string }>,
+      files: db.prepare("SELECT path, oid FROM semantic_files ORDER BY path").all() as Array<{ path: string; oid: string }>,
+      members: db.prepare("SELECT path, oid FROM snapshot_files WHERE snapshot = ? ORDER BY path").all(SNAPSHOT) as
+        Array<{ path: string; oid: string }>,
       chunks: db.prepare("SELECT path, start, content, length(embedding) AS bytes FROM semantic_chunks ORDER BY path, start").all() as
         Array<{ path: string; start: number; content: string; bytes: number }>,
       meta: Object.fromEntries(db.prepare("SELECT key, value FROM semantic_meta").all().map(({ key, value }) => [key, value])),
@@ -79,7 +83,7 @@ describe("semantic index", () => {
     const repo = fixture();
     const indexPath = join(repo.directory, "semantic.sqlite");
     const fake = fakeEmbedder();
-    const first = await indexSnapshot({ repositoryPath: repo.directory, head: "HEAD", indexPath, embedder: fake.embedder });
+    const first = await indexSnapshot({ repositoryPath: repo.directory, head: "HEAD", indexPath, snapshot: SNAPSHOT, embedder: fake.embedder });
 
     expect(first).toMatchObject({ files: 4, embedded: 4, unchanged: 0, removed: 0, chunks: 4, incomplete: false });
     const stored = rows(indexPath);
@@ -93,7 +97,7 @@ describe("semantic index", () => {
     expect(fake.calls.every((call) => call.texts.length <= 3)).toBe(true);
 
     fake.calls.length = 0;
-    const again = await indexSnapshot({ repositoryPath: repo.directory, head: "HEAD", indexPath, embedder: fake.embedder });
+    const again = await indexSnapshot({ repositoryPath: repo.directory, head: "HEAD", indexPath, snapshot: SNAPSHOT, embedder: fake.embedder });
     expect(again).toMatchObject({ embedded: 0, unchanged: 4, removed: 0, chunks: 0 });
     expect(fake.calls).toHaveLength(0);
 
@@ -101,25 +105,25 @@ describe("semantic index", () => {
     unlinkSync(join(repo.directory, "src/notes.md"));
     repo.git("add", "-A");
     repo.git("commit", "--quiet", "-m", "second");
-    const changed = await indexSnapshot({ repositoryPath: repo.directory, head: "HEAD", indexPath, embedder: fake.embedder });
+    const changed = await indexSnapshot({ repositoryPath: repo.directory, head: "HEAD", indexPath, snapshot: SNAPSHOT, embedder: fake.embedder });
     expect(changed).toMatchObject({ files: 3, embedded: 1, unchanged: 2, removed: 1 });
     expect(fake.embeddedPaths()).toEqual(["src/login.ts"]);
     const after = rows(indexPath);
     expect(after.chunks.map((chunk) => chunk.path)).toEqual(["greptile.json", "src/invoice.ts", "src/login.ts"]);
     expect(after.chunks.find((chunk) => chunk.path === "src/login.ts")?.content).toContain("verifyToken");
     expect(after.chunks.some((chunk) => chunk.content.includes("verifyPassword"))).toBe(false);
-    expect(after.files.find((file) => file.path === "src/login.ts")?.hash)
+    expect(after.members.find((file) => file.path === "src/login.ts")?.oid)
       .toBe(repo.git("rev-parse", "HEAD:src/login.ts"));
   });
 
   it("re-embeds everything when the model changes", async () => {
     const repo = fixture();
     const indexPath = join(repo.directory, "semantic.sqlite");
-    await indexSnapshot({ repositoryPath: repo.directory, head: "HEAD", indexPath, embedder: fakeEmbedder().embedder });
+    await indexSnapshot({ repositoryPath: repo.directory, head: "HEAD", indexPath, snapshot: SNAPSHOT, embedder: fakeEmbedder().embedder });
     const other = fakeEmbedder("fake:other", 32);
     // A query against a model the index was not built with returns nothing.
-    expect(await searchSemantic(indexPath, other.embedder, "invoice tax")).toEqual([]);
-    const stats = await indexSnapshot({ repositoryPath: repo.directory, head: "HEAD", indexPath, embedder: other.embedder });
+    expect(await searchSemantic(indexPath, other.embedder, "invoice tax", 8, { snapshot: SNAPSHOT })).toEqual([]);
+    const stats = await indexSnapshot({ repositoryPath: repo.directory, head: "HEAD", indexPath, snapshot: SNAPSHOT, embedder: other.embedder });
     expect(stats).toMatchObject({ embedded: 4, unchanged: 0 });
     const stored = rows(indexPath);
     expect(stored.meta).toMatchObject({ model: "fake:other", dimensions: "32" });
@@ -130,33 +134,33 @@ describe("semantic index", () => {
     const repo = fixture();
     const indexPath = join(repo.directory, "semantic.sqlite");
     const fake = fakeEmbedder();
-    await indexSnapshot({ repositoryPath: repo.directory, head: "HEAD", indexPath, embedder: fake.embedder });
+    await indexSnapshot({ repositoryPath: repo.directory, head: "HEAD", indexPath, snapshot: SNAPSHOT, embedder: fake.embedder });
 
-    const hits = await searchSemantic(indexPath, fake.embedder, "sales tax on invoice lines", 2);
+    const hits = await searchSemantic(indexPath, fake.embedder, "sales tax on invoice lines", 2, { snapshot: SNAPSHOT });
     expect(hits[0]).toMatchObject({ path: "src/invoice.ts", start: 1 });
     expect(hits[0].content).toContain("invoiceTotal");
     expect(hits[0].score).toBeGreaterThan(hits[1].score);
     expect(fake.calls.at(-1)?.purpose).toBe("query");
 
-    const excluded = await searchSemantic(indexPath, fake.embedder, "sales tax on invoice lines", 5, { exclude: ["src/invoice.ts"] });
+    const excluded = await searchSemantic(indexPath, fake.embedder, "sales tax on invoice lines", 5, { exclude: ["src/invoice.ts"], snapshot: SNAPSHOT });
     expect(excluded.map((hit) => hit.path)).not.toContain("src/invoice.ts");
-    expect(await searchSemantic(join(repo.directory, "empty.sqlite"), fake.embedder, "anything")).toEqual([]);
+    expect(await searchSemantic(join(repo.directory, "empty.sqlite"), fake.embedder, "anything", 8, { snapshot: SNAPSHOT })).toEqual([]);
   });
 
   it("keeps already-embedded groups when the provider fails and resumes on the next update", async () => {
     const repo = fixture();
     const indexPath = join(repo.directory, "semantic.sqlite");
     const failing: Embedder = { id: "fake:words", batchSize: 3, embed: async () => { throw new Error("down"); } };
-    await expect(indexSnapshot({ repositoryPath: repo.directory, head: "HEAD", indexPath, embedder: failing })).rejects.toThrow("down");
+    await expect(indexSnapshot({ repositoryPath: repo.directory, head: "HEAD", indexPath, snapshot: SNAPSHOT, embedder: failing })).rejects.toThrow("down");
     expect(rows(indexPath).files).toEqual([]);
-    const stats = await indexSnapshot({ repositoryPath: repo.directory, head: "HEAD", indexPath, embedder: fakeEmbedder().embedder });
+    const stats = await indexSnapshot({ repositoryPath: repo.directory, head: "HEAD", indexPath, snapshot: SNAPSHOT, embedder: fakeEmbedder().embedder });
     expect(stats.embedded).toBe(4);
   });
 
   it("stops at the time budget without losing progress", async () => {
     const repo = fixture();
     const indexPath = join(repo.directory, "semantic.sqlite");
-    const index = new SemanticIndex(indexPath, fakeEmbedder().embedder);
+    const index = new SemanticIndex(indexPath, fakeEmbedder().embedder, SNAPSHOT);
     try {
       const repository = new Repository(repo.directory);
       const stats = await index.update(repository, await repository.tree("HEAD"), { budgetMs: 0 });

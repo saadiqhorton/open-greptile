@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { retrieveContext, searchTerms, SourceIndex, type ContextSnippet, type SemanticSearch } from "./context.ts";
+import { retrieveContext, searchTerms, snapshotKey, SourceIndex, type ContextSnippet, type SemanticSearch } from "./context.ts";
 import { Repository } from "./git.ts";
 import { answerPullRequestQuestion, runReview } from "./index.ts";
 import { indexSnapshot, searchSemantic, type Embedder } from "./semantic.ts";
@@ -59,13 +59,14 @@ function fixture() {
   return { repositoryPath: directory, base, head: git("rev-parse", "HEAD") };
 }
 
-async function semanticFor(changes: { repositoryPath: string; head: string }) {
+async function semanticFor(changes: { repositoryPath: string; head: string; base?: string }) {
   const indexPath = join(changes.repositoryPath, "semantic.sqlite");
-  await indexSnapshot({ ...changes, indexPath, embedder: conceptEmbedder });
+  const snapshot = snapshotKey(changes.head);
+  await indexSnapshot({ ...changes, indexPath, snapshot, embedder: conceptEmbedder });
   const queries: string[] = [];
   const search: SemanticSearch = (query, k, options) => {
     queries.push(query);
-    return searchSemantic(indexPath, conceptEmbedder, query, k, options);
+    return searchSemantic(indexPath, conceptEmbedder, query, k, { ...options, snapshot });
   };
   return { search, queries };
 }
