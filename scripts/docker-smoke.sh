@@ -9,11 +9,12 @@
 # Phase 2 layers `compose.live.yaml` on top with a throwaway dummy key and checks
 # that the live override mounts the key at the compose secret path and that the
 # worker's own config resolves to that path and reads the key as `node`.
+# scripts/compose.smoke.yaml drops `.env` for that phase, so a smoke run never
+# talks to a real deployment.
 #
 # It uses a separate compose project and its own volumes, and on exit removes the
-# containers, the volumes and the image this run built. Any `.env` in the
-# checkout is ignored: a smoke run never talks to a real deployment. No real
-# GitHub, Convex or model credentials are needed.
+# containers, the volumes and the image this run built. No real GitHub, Convex or
+# model credentials are needed.
 # Needs Docker Compose 2.24 or newer for the !reset tag.
 set -euo pipefail
 
@@ -29,17 +30,10 @@ printf '%s\n' '-----BEGIN PRIVATE KEY-----' "smoke-test-dummy-key-$(date +%s)-$$
 # container's node user must be able to read the key.
 chmod 0644 "$key"
 
-# Keep phase 2 hermetic: ignore a developer's real .env.
-cat > "$work/no-env.yaml" <<'EOF'
-services:
-  worker:
-    env_file: !reset []
-EOF
-
 # compose.yaml takes the secret source from GITHUB_PRIVATE_KEY_FILE.
 export GITHUB_PRIVATE_KEY_FILE="$key"
 compose_demo=(docker compose --project-directory "$root" -p "$project" -f "$root/compose.yaml")
-compose_live=("${compose_demo[@]}" -f "$root/compose.live.yaml" -f "$work/no-env.yaml")
+compose_live=("${compose_demo[@]}" -f "$root/compose.live.yaml" -f "$root/scripts/compose.smoke.yaml")
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok: $*"; }

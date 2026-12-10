@@ -78,11 +78,12 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ### First-run docs and Compose (2026-12-10)
 
-The first-run audit (`ogr-first-run/audit/first-run.md`) compared a clean checkout with the README and the Compose path. This pass changed documentation and Compose/CI plumbing only; no file under `src/` or `convex/` was touched.
+The first-run audit (`ogr-first-run/audit/first-run.md`) compared a clean checkout with the README and the Compose path. This pass changed documentation, the Compose/CI plumbing and one static drift-guard test; no application code under `src/` or `convex/` was touched.
 
-- `compose.yaml` is now the demo run and starts on a clean checkout with no `.env`, no key and no Convex deployment (`command` fixed to `--demo`, no `env_file`, no secret). The live worker is `compose.live.yaml`, layered with `-f compose.yaml -f compose.live.yaml`. `scripts/compose.smoke.yaml` was deleted: its content became the default file.
+- `compose.yaml` is now the demo run and starts on a clean checkout with no `.env`, no key and no Convex deployment (`command` fixed to `--demo`, no `env_file`, no secret). The live worker is `compose.live.yaml`, layered with `-f compose.yaml -f compose.live.yaml`. `scripts/compose.smoke.yaml` stays, but its job narrowed: demo is the default, so the smoke override now only drops `.env` for the live phase of `npm run test:docker`.
 - `compose.live.yaml` makes `.env` optional (`required: false`), so a live run without it starts a paused worker with a working dashboard instead of failing the project.
 - `scripts/docker-smoke.sh` now runs both paths (clean-checkout demo, then the live override with a dummy key), refuses to run when something already answers on 4311, and on exit removes the image it built in addition to containers and volumes, printing the reclaimed size.
+- `src/worker/docker-config.test.ts` (a static drift guard over the compose files, the script, the Dockerfile and `config.ts`; no application behaviour) was updated to assert the new split: `compose.yaml` carries no `env_file` and no secret, `compose.live.yaml` owns the `.env`, the secret path and the command reset. Without this the guard reads the deleted/renamed pieces and `npm test` fails. It is the only `src/` file in this pass and it conflicts with nothing in `src/worker/main.ts`, `doctor.ts` or the bug-fix work.
 - The README's "Connect GitHub and Convex" section was rewritten as an eight-step path with the exact commands, the exact variable names and a worked check per step; "First-run traps" is new.
 - Code mismatches found while writing the docs, deliberately not fixed here:
   - The README points at `npm run doctor` as the preflight. That script is not on `main` yet; it is being added in a parallel branch (`saadiqhorton/ogr-doctor`). Until it lands, every step also gives a check that does not need it (`npm start`'s log line, the two curls in step 7).
