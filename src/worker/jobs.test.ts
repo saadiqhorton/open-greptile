@@ -4,6 +4,7 @@ import type { Job } from './types.ts';
 const mocks = vi.hoisted(() => ({
   request: vi.fn(),
   publish: vi.fn(),
+  syncDescription: vi.fn(),
   answerThread: vi.fn(),
   save: vi.fn(),
   review: vi.fn(),
@@ -15,6 +16,7 @@ vi.mock('./config.ts', () => ({ dataDir: '/tmp', getProvider: vi.fn() }));
 vi.mock('./remote.ts', () => ({ request: mocks.request }));
 vi.mock('./github.ts', () => ({
   publishReview: mocks.publish,
+  syncSummaryDescription: mocks.syncDescription,
   answerThread: mocks.answerThread,
   fetchRepository: mocks.fetch,
   WorkerError: class extends Error {},
@@ -74,6 +76,18 @@ describe('worker and coordinator boundary', () => {
     await processJob(job);
     expect(mocks.publish).not.toHaveBeenCalled();
     expect(mocks.request).toHaveBeenLastCalledWith('finish', expect.objectContaining({ findingCount: 0, status: 'completed' }));
+  });
+
+  it('refreshes the PR description for a clean automatic review that has a description summary', async () => {
+    mocks.settings.mockReturnValue({ provider: 'ollama', mode: 'automatic' });
+    mocks.review.mockResolvedValue({
+      summary: 'Clean', findings: [], outsideDiff: [],
+      summarySettings: { sections: {}, target: 'description' },
+    });
+    await processJob(job);
+    expect(mocks.publish).not.toHaveBeenCalled();
+    expect(mocks.syncDescription).toHaveBeenCalledWith(job, expect.objectContaining({ summary: 'Clean' }), expect.any(Function));
+    expect(mocks.request).toHaveBeenLastCalledWith('finish', expect.objectContaining({ status: 'completed', findingCount: 0 }));
   });
 
   it('publishes directly to GitHub only in automatic mode', async () => {

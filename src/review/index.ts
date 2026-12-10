@@ -281,13 +281,16 @@ function verifyResult(
     if (seen.has(key)) continue;
     seen.add(key);
 
+    const suggestion = suggestionText(finding.suggestion);
     const normalized: Finding = {
       path: finding.path,
       line: finding.line,
       severity: finding.severity,
       title: finding.title.trim().slice(0, 180),
       body: finding.body.trim().slice(0, 2000),
-      suggestion: suggestionText(finding.suggestion),
+      suggestion,
+      // A stored review without this flag keeps its suggestion as plain text.
+      ...(suggestion && finding.suggestionIsReplacement === true ? { suggestionIsReplacement: true } : {}),
     };
     if (finding.side === "OUTSIDE") outsideDiff.push(normalized);
     else findings.push({ ...normalized, side: finding.side });

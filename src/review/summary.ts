@@ -111,7 +111,8 @@ export function renderFindingComment(finding: InlineFinding, patch?: string) {
   const parts = [header, githubText(finding.body)];
   if (finding.suggestion) {
     const singleLine = !/\r|\n/.test(finding.suggestion.trim());
-    const block = finding.side === "RIGHT" && singleLine && isAddedLine(patch, finding.line)
+    const block = finding.suggestionIsReplacement === true &&
+      finding.side === "RIGHT" && singleLine && isAddedLine(patch, finding.line)
       ? suggestionMarkdown(finding.suggestion)
       : undefined;
     parts.push(block ?? `**Suggested fix**\n\n${githubText(finding.suggestion)}`);

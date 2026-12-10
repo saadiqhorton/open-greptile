@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { defaultProvider, getProvider, mode } from './config.ts';
-import { answerThread, fetchRepository, publishReview, WorkerError } from './github.ts';
+import { answerThread, fetchRepository, publishReview, syncSummaryDescription, WorkerError } from './github.ts';
 import { request } from './remote.ts';
 import { getKnowledge, reviewFeedback, saveOverview, saveReview, settingsFor } from './store.ts';
 import { keywordIndexPath, semanticRetriever, snapshotKey, updateSemanticIndex } from './semantic.ts';
@@ -80,6 +80,11 @@ export async function processJob(job: Job) {
     const reviewId = publicationMode === 'automatic' && findingCount
       ? await publishReview(job, finalReview, renew)
       : undefined;
+    // A clean review posts no inline review, but it still has to clear a summary
+    // that an earlier failing review wrote into the PR description (P1-09).
+    if (publicationMode === 'automatic' && !findingCount && finalReview.summarySettings && finalReview.summarySettings.target !== 'review') {
+      await syncSummaryDescription(job, finalReview, renew);
+    }
     await request('finish', { ...lease, status: 'completed', findingCount, severityCounts, reviewId });
   } catch (error) {
     if (controller.signal.aborted) return;

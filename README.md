@@ -54,7 +54,7 @@ The worker reads trusted rules from the base revision. Place project instruction
 
 Findings use `P0`, `P1` and `P2` everywhere: the model schema, stored reviews, the dashboard, inline comments and the badge. `P0` is a critical regression, `P1` is a likely user-visible regression and `P2` is a smaller but real defect. Reviews stored before the change (`critical`/`high`/`medium`/`low`) are mapped on read: `critical` → `P0`, `high` → `P1`, and both `medium` and `low` → `P2`.
 
-A suggestion is posted as a one-click GitHub suggestion block only when it is a single line, the finding anchors to an added line on the right side of the diff, and that line is in the patch. A multi-line suggestion, a deletion, or an outside-diff finding keeps a plain **Suggested fix** paragraph.
+A suggestion is posted as a one-click GitHub suggestion block only when the model marks it as a literal replacement (`suggestionIsReplacement`), it is a single line, the finding anchors to an added line on the right side of the diff, and that line is in the patch. A plain-text remediation, a multi-line suggestion, a deletion, an outside-diff finding, or a review stored before this flag existed keeps a plain **Suggested fix** paragraph. The replacement's leading indentation is preserved, because GitHub applies it as source.
 
 The review body is configurable from the base revision's `.greptile/config.json`. Every section takes a boolean (`true`/`false`) or an object with `enabled` and `collapsed`:
 

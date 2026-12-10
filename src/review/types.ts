@@ -16,6 +16,8 @@ export interface Finding extends SourceLocation {
   title: string;
   body: string;
   suggestion?: string;
+  /** True only when `suggestion` is the exact replacement source, not prose. */
+  suggestionIsReplacement?: boolean;
 }
 
 export interface InlineFinding extends Finding {

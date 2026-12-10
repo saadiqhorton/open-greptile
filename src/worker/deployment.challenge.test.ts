@@ -174,7 +174,7 @@ async function contractChange(extra: Record<string, string> = {}) {
 const contractFinding = {
   path: 'lib/rates.ts', line: 2, side: 'RIGHT', severity: 'P1', title: 'Rate is now a string',
   body: 'billing.ts adds 5 to this value, which now concatenates instead of adding.',
-  evidence: "return '120';", suggestion: null,
+  evidence: "return '120';", suggestion: null, suggestionIsReplacement: null,
 };
 
 function callerAwareModel(input: { context?: Array<{ path: string }> }) {

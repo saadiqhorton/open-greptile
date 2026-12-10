@@ -287,6 +287,45 @@ export async function publishReview(job: Job, result: StoredReview, beforePost: 
 }
 
 /**
+ * Updates the PR description block for a clean automatic review, which posts no
+ * inline review. Without this, a description summary would keep the findings of
+ * the last failing review after they are fixed.
+ */
+async function syncDescription(
+  client: PublishClient,
+  job: Job,
+  result: StoredReview,
+  beforePost?: () => Promise<void>,
+) {
+  const settings = result.summarySettings ?? defaultSummarySettings();
+  if (settings.target === 'review') return false;
+  const badgeUrl = settings.badge
+    ? publicBadgeUrl(process.env.PUBLIC_URL, job.owner, job.repo, job.number)
+    : undefined;
+  const block = renderDescriptionBlock(result, { settings, badgeUrl });
+  const pull = await freshPull(job, (query) => client.getPull(query));
+  const next = mergeDescription(pull.body, block);
+  if (next === pull.body) return false;
+  await beforePost?.();
+  await client.updatePull({ ...params(job), body: next });
+  return true;
+}
+
+export async function syncSummaryDescriptionWith(
+  client: PublishClient,
+  job: Job,
+  result: StoredReview,
+  beforePost?: () => Promise<void>,
+) {
+  return syncDescription(client, job, result, beforePost);
+}
+
+export async function syncSummaryDescription(job: Job, result: StoredReview, beforePost?: () => Promise<void>) {
+  const { octokit } = await connection(job);
+  return syncDescription(publishClient(octokit), job, result, beforePost);
+}
+
+/**
  * The publish path with an injectable client, so a stub can assert the exact
  * review and description payloads (P1-06, P1-09).
  */
@@ -303,16 +342,14 @@ export async function publishReviewWith(
     ? publicBadgeUrl(process.env.PUBLIC_URL, job.owner, job.repo, job.number)
     : undefined;
   let body = renderSummary(result, { marker, settings, badgeUrl });
-  let description = renderDescriptionBlock(result, { settings, badgeUrl });
-  const syncDescription = async () => {
-    const pull = await freshPull(job, (query) => client.getPull(query));
-    const next = mergeDescription(pull.body, description);
-    if (next !== pull.body) await client.updatePull({ ...params(job), body: next });
-  };
+  // The table reflects where findings landed after anchoring, so the description
+  // is regenerated from the anchored result before it is written.
+  let syncTarget = result;
+  const sync = () => syncDescription(client, job, syncTarget);
 
   const saved = publication(key);
   if (typeof saved?.review_id === 'number') {
-    if (settings.target !== 'review') await syncDescription();
+    if (settings.target !== 'review') await sync();
     return saved.review_id;
   }
   const priorReviews = await client.listReviews({ ...params(job), per_page: 100 });
@@ -320,21 +357,20 @@ export async function publishReviewWith(
   const previous = expectedBot && priorReviews.find((review) => review.user?.login?.toLowerCase() === expectedBot && review.body?.startsWith(marker));
   if (previous) {
     recordPublication(key, previous.id);
-    if (settings.target !== 'review') await syncDescription();
+    if (settings.target !== 'review') await sync();
     return previous.id;
   }
   await freshPull(job, (query) => client.getPull(query));
   const anchored = await githubAnchors((query) => client.listFiles(query), job, result);
-  // The table reflects where findings actually landed after anchoring.
   body = renderSummary(anchored.result, { marker, settings, badgeUrl });
-  description = renderDescriptionBlock(anchored.result, { settings, badgeUrl });
+  syncTarget = anchored.result;
   await freshPull(job, (query) => client.getPull(query));
   await beforePost();
   if (!beginPublication(key)) throw new WorkerError('publication_uncertain');
   try {
     // The description is updated first. Its block is idempotent, so a retry after
     // a failed review post rewrites the same block instead of adding another.
-    if (settings.target !== 'review') await syncDescription();
+    if (settings.target !== 'review') await sync();
     const reviewBody = settings.target === 'description'
       ? [marker, `The review summary is in the [pull request description](https://github.com/${job.owner}/${job.repo}/pull/${job.number}).`].join('\n\n')
       : body;

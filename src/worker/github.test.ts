@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { priorFindingTitle, publishReviewWith, type PublishClient } from "./github.ts";
+import { priorFindingTitle, publishReviewWith, syncSummaryDescriptionWith, type PublishClient } from "./github.ts";
 import { defaultSummarySettings } from "../review/summary.ts";
 import type { Job, StoredReview } from "./types.ts";
 
@@ -21,6 +21,7 @@ function review(overrides: Partial<StoredReview> = {}): StoredReview {
     findings: [{
       path: "src/app.ts", line: 2, side: "RIGHT", severity: "P1",
       title: "Return type", body: "The caller expects a number.", suggestion: "  return 120;",
+      suggestionIsReplacement: true,
     }],
     outsideDiff: [],
     filesReviewed: 1,
@@ -109,7 +110,7 @@ describe("publishing the review body (P1-06, P1-09)", () => {
       findings: [{
         path: "src/app.ts", line: 2, side: "RIGHT", severity: "P2",
         title: "Return type", body: "The caller expects a number.",
-        suggestion: "  return 120;\n  // and a comment",
+        suggestion: "  return 120;\n  // and a comment", suggestionIsReplacement: true,
       }],
     });
     await publishReviewWith(s.client, job(head), multi, async () => {});
@@ -124,7 +125,7 @@ describe("publishing the review body (P1-06, P1-09)", () => {
     const outside = review({
       findings: [{
         path: "src/app.ts", line: 9, side: "RIGHT", severity: "P1",
-        title: "Outside", body: "Not in the patch.", suggestion: "  return 1;",
+        title: "Outside", body: "Not in the patch.", suggestion: "  return 1;", suggestionIsReplacement: true,
       }],
     });
     await publishReviewWith(s.client, job(head), outside, async () => {});
@@ -132,6 +133,35 @@ describe("publishing the review body (P1-06, P1-09)", () => {
     expect(String(s.created[0].body)).toContain("`src/app.ts:9` (outside diff)");
     expect(String(s.created[0].body)).toContain("Not in the patch.");
     expect(String(s.created[0].body)).toContain("**Suggested fix:**   return 1;");
+  });
+});
+
+describe("clean automatic reviews keep the description current (P1-09)", () => {
+  it("updates the description for a clean review without posting another review", async () => {
+    const head = randomBytes(20).toString("hex");
+    const settings = defaultSummarySettings();
+    settings.target = "description";
+    const s = stub({ head, body: "Human intro." });
+    let before = 0;
+    const clean = review({
+      verdict: "clean", confidence: 5, findings: [], outsideDiff: [], summarySettings: settings,
+    });
+    await expect(syncSummaryDescriptionWith(s.client, job(head), clean, async () => { before++; })).resolves.toBe(true);
+    expect(before).toBe(1);
+    expect(s.created).toEqual([]);
+    expect(s.updated).toHaveLength(1);
+    expect(s.updated[0].body).toContain("### No actionable findings");
+    expect(s.updated[0].body).toContain("Human intro.");
+  });
+
+  it("leaves the description alone when the target is the review", async () => {
+    const head = randomBytes(20).toString("hex");
+    const s = stub({ head, body: "Human intro." });
+    const clean = review({
+      verdict: "clean", confidence: 5, findings: [], outsideDiff: [], summarySettings: defaultSummarySettings(),
+    });
+    await expect(syncSummaryDescriptionWith(s.client, job(head), clean)).resolves.toBe(false);
+    expect(s.updated).toEqual([]);
   });
 });
 

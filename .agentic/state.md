@@ -333,7 +333,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 - Blockers: P1-05
 - Specs: `00-overview.md`, `07-architecture.md`
 - Acceptance criteria:
-  - [x] A suggestion that maps to a changed line posts a GitHub suggestion block. `renderFindingComment` in `src/review/summary.ts` emits one only for a single-line suggestion on a `RIGHT` line that `isAddedLine` proves is a `+` row of the patch; the fence grows if the suggestion contains backticks. `suggestionText` in `src/review/index.ts` keeps the replacement's leading indentation through validation, because the block is applied as source (Codex review P1 on PR #6).
+  - [x] A suggestion that maps to a changed line posts a GitHub suggestion block. `renderFindingComment` in `src/review/summary.ts` emits one only when the model marks the suggestion as a literal replacement (`suggestionIsReplacement`), it is a single line, the finding anchors to a `RIGHT` line that `isAddedLine` proves is a `+` row of the patch, and no newline sneaks in; the fence grows if the suggestion contains backticks. A prose remediation, an old stored suggestion without the flag, a multi-line suggestion and an outside-diff finding stay text. `suggestionText` in `src/review/index.ts` keeps the replacement's leading indentation through validation, because the block is applied as source (Codex reviews P1 on PR #6).
   - [x] A multi-line or outside-diff suggestion stays text. A newline, a `LEFT`/deletion anchor, a context line, a missing patch or an anchored finding moved to `outsideDiff` keeps a plain **Suggested fix** paragraph.
   - [x] Tests cover both cases plus a published-review fixture. `src/review/summary.test.ts` (five suggestion tests, including several hunks and a hostile fence) and `src/worker/github.test.ts` (three published-payload tests: block, multi-line text, outside-diff table with no inline comment).
 
@@ -366,7 +366,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 - Specs: `00-overview.md`, `07-architecture.md`
 - Acceptance criteria:
   - [x] `summaryTarget: review | description | both` posts to the PR description with an idempotent marker that preserves human-written text. `summary.target` in `.greptile/config.json`, with a top-level `summaryTarget` alias for the roadmap's name (`summary.target` wins); `renderDescriptionBlock` wraps the body in `<!-- open-greptile:summary:start/end -->`, and `mergeDescription` removes any earlier block and keeps every line outside it.
-  - [x] Repeated reviews update in place. A repeated publish for the same head finds its review marker and rewrites the same description block; a new head replaces the block instead of appending. `review` and `both` still post inline finding comments; `description` posts a marker-only review body that points at the description.
+  - [x] Repeated reviews update in place. A repeated publish for the same head finds its review marker and rewrites the same description block; a new head replaces the block instead of appending. `review` and `both` still post inline finding comments; `description` posts a marker-only review body that points at the description. A clean automatic review, which posts no inline review, still calls `syncSummaryDescription` so a description summary clears the findings of the previous failing review (Codex review P2 on PR #6).
   - [x] Stubbed-Octokit tests. `publishReviewWith` takes the narrow `PublishClient` that Octokit is wrapped into, so `src/worker/github.test.ts` asserts the exact `createReview` and `pulls.update` payloads: description-only, both, repeated head, new head and the badge embed.
 - Not covered: a live PR description update; the tests use a stub and the deployment tests still replace `publishReview` with a mock.
 
@@ -396,13 +396,15 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - T09 was implemented in its own worktree (`ogr-t09-index`, branched from the PR #1 branch) and opened as https://github.com/saadiqhorton/open-greptile/pull/2 against `main`, because PR #1 was merged into `main` as `db92026` while T09 was in progress. Its base commit is in `main`, so the PR diff is only T09.
 - Verification for P1-05 to P1-10 on the `ogr-p1-output` worktree, on Node v22.23.5 (Linux; the repo's `engines` asks for 24 and CI runs 24):
   - `npm ci`, then `npm run check`: exit 0
-  - `npm test`: 24 files, 182/182 passed (136 before Stream B, 46 new)
+  - `npm test`: 24 files, 186/186 passed (136 before Stream B, 50 new)
   - `npm run build`: ok, 388.64 kB main bundle
   - `npm run test:browser`: 83/83 passed against a fresh demo data dir and a demo worker started on 4318. Port 4317 was held by the concurrent diff-view worker's demo, so the suite was run with `DASHBOARD_DEMO_URL=http://127.0.0.1:4318`. One existing sanitizer test hardcoded `127.0.0.1:4317` when collecting third-party requests; it now derives the origin from `page.url()`, which is the only test-only change outside the new files. The pre-change baseline was 80/80.
 - Codex review on PR #6 found three issues, all fixed on the branch before merge:
   - P1: `verifyResult` trimmed a suggestion's leading whitespace, so a one-click suggestion could lose the indentation that matters in Python and other indentation-sensitive code. `suggestionText` now keeps the replacement's indentation and only drops blank lines at the ends.
   - P2: outside-diff findings lost their explanation because they get no inline comment. The findings section now adds an "Outside the diff" list with body and suggested fix.
   - P2: the badge could select a follow-up comment job, which completes without saving a review. `reviewJobFor` now picks a completed review job (`commentId === undefined`).
+  - Second review, P1: a one-line remediation sentence could be applied as source because the schema did not distinguish literal replacement code from prose. The model now sets `suggestionIsReplacement`, the renderer requires it, and a missing or false flag keeps the suggestion as text (old stored reviews included).
+  - Second review, P2: a clean automatic review never refreshed a description summary. `jobs.ts` now calls `syncSummaryDescription` for a clean automatic review when the target includes the description.
 - Verification for T11 on this worktree, on Node v22.23.5 (Linux; the repo's `engines` asks for 24 and CI runs 24):
   - `npm ci`, then `npm run check`: exit 0
   - `npm test`: 17 files, 136/136 passed (130 before this ticket, 6 new)

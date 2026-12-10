@@ -13,6 +13,7 @@ function review(overrides: Partial<SummaryReview> = {}): SummaryReview {
     findings: [{
       path: "src/orders/reconcile.ts", line: 2, side: "RIGHT", severity: "P1",
       title: "A retried order can be charged twice", body: "Attempt id is not stable.", suggestion: "Use the order id.",
+      suggestionIsReplacement: false,
     }],
     outsideDiff: [{
       path: "src/ledger.ts", line: 9, severity: "P2", title: "A caller ignores the new result", body: "It adds five.",
@@ -98,6 +99,7 @@ describe("suggested fixes (P1-06)", () => {
   const finding: InlineFinding = {
     path: "src/app.ts", line: 2, side: "RIGHT", severity: "P1",
     title: "Return type", body: "The caller expects a number.", suggestion: "  return 120;",
+    suggestionIsReplacement: true,
   };
 
   it("posts a suggestion block for a single-line suggestion on a changed line", () => {
@@ -109,6 +111,19 @@ describe("suggested fixes (P1-06)", () => {
     const body = renderFindingComment({ ...finding, suggestion: "  return 120;\n  // and a comment" }, patch);
     expect(body).toContain("**Suggested fix**");
     expect(body).not.toContain("```suggestion");
+  });
+
+  it("keeps an explanatory sentence as text even when it fits on one line", () => {
+    const body = renderFindingComment({
+      ...finding,
+      suggestion: "Return the original error instead of null.",
+      suggestionIsReplacement: false,
+    }, patch);
+    expect(body).toContain("**Suggested fix**");
+    expect(body).not.toContain("```suggestion");
+
+    const legacy = { ...finding, suggestionIsReplacement: undefined };
+    expect(renderFindingComment(legacy, patch)).not.toContain("```suggestion");
   });
 
   it("keeps an outside-diff, deleted-line or unchanged-line suggestion as text", () => {

@@ -70,7 +70,7 @@ describe("review engine", () => {
     const changes = fixture();
     const valid = {
       path: "lib/rates.ts", line: 2, side: "RIGHT", severity: "P1", title: "Return numeric cents",
-      body: "Billing callers expect an integer.", evidence: "return '120';", suggestion: null,
+      body: "Billing callers expect an integer.", evidence: "return '120';", suggestion: null, suggestionIsReplacement: null,
     };
     const model = await ollama({
       summary: "Changed the rate return type.",
@@ -182,7 +182,7 @@ describe("review regression fixtures", () => {
     lines[4] = "export const item4 = 99;";
     repo.write("after.ts", lines.join("\n") + "\n");
     const head = repo.commit("rename and edit");
-    const good = { path: "after.ts", line: 5, side: "RIGHT", severity: "P1", title: "Wrong value", body: "Caller expects 4.", evidence: lines[4], suggestion: null };
+    const good = { path: "after.ts", line: 5, side: "RIGHT", severity: "P1", title: "Wrong value", body: "Caller expects 4.", evidence: lines[4], suggestion: null, suggestionIsReplacement: null };
     const model = await ollama({
       summary: "Renamed constants and changed one value.",
       findings: [good, { ...good, path: "before.ts" }, { ...good, path: "/", side: "OUTSIDE" }],
