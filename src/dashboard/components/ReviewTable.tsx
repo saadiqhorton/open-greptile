@@ -165,7 +165,7 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSele
               <button type="button" aria-pressed="true">Open<span>{jobs.length}</span></button>
               <button type="button" aria-pressed="false" aria-disabled="true" disabled title="The worker does not track closed pull requests yet">Closed</button>
             </div>
-            <p className="sr-only" role="status">{matching.length} of {jobs.length} reviews</p>
+            <p className="sr-only" aria-live="polite">{matching.length} of {jobs.length} reviews</p>
             <span className="selected-count">{shownChecked} selected</span>
           </div>
         </div>

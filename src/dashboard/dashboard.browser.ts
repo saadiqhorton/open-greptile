@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { showInbox } from "./browser-helpers";
 
 test("reviews, editor prompts, publishing, and reruns from the demo", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -92,6 +93,7 @@ test("repository settings and worker-local notes persist", async ({ page }) => {
 test("renders review details without document overflow on mobile", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
+  await showInbox(page);
   await expect(page.getByRole("heading", { name: "Pull requests" })).toBeVisible();
   await page.getByRole("button", { name: /northstar\/web-console #88/ }).click();
   await expect(page.locator(".pr-title")).toHaveText("Preserve query state across navigation");

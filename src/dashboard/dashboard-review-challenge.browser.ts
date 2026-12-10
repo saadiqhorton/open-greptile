@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { showInbox } from "./browser-helpers";
 import type { Page, Route } from "@playwright/test";
 
 // T08 review challenge: hostile URL params, history `limit` edge cases, paging
@@ -341,6 +342,7 @@ for (const width of [375, 900, 1440]) {
     expect(overflow.pane, "review pane horizontal overflow").toBeLessThanOrEqual(0);
     await page.screenshot({ path: `${process.env.CHALLENGE_SHOTS ?? "test-results"}/tour-${width}.png` });
     await page.goto("/");
+    await showInbox(page);
     await page.getByRole("button", { name: "Load more reviews" }).scrollIntoViewIfNeeded();
     const button = page.getByRole("button", { name: "Load more reviews" });
     await expect(button).toBeVisible();

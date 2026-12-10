@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { showInbox } from "./browser-helpers";
 import type { Page } from "@playwright/test";
 
 // Guards for the T06 component split: the DOM, ARIA wiring and computed styles
@@ -7,6 +8,7 @@ import type { Page } from "@playwright/test";
 
 async function openPullRequest(page: Page, name: RegExp, title: string) {
   await page.goto("/");
+  await showInbox(page);
   await expect(page.getByRole("heading", { name: "Pull requests" })).toBeVisible();
   await page.getByRole("button", { name }).click();
   await expect(page.locator(".pr-title")).toHaveText(title);
@@ -104,6 +106,7 @@ test("inbox row title and byline use the design tokens", async ({ page }) => {
 
   // A long title is truncated on one line instead of wrapping.
   await page.setViewportSize({ width: 375, height: 812 });
+  await showInbox(page);
   const truncation = await page.locator(".inbox-row-title").first().evaluate((node) => {
     node.textContent = "A very long pull request title that must not wrap onto a second line in the inbox row";
     return { scroll: node.scrollWidth, client: node.clientWidth, height: node.getBoundingClientRect().height };

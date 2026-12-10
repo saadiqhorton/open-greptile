@@ -188,6 +188,7 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
 .inbox-row:hover .inbox-open-github, .inbox-row:focus-within .inbox-open-github { opacity: 1; }
 .inbox-open-github:hover { color: var(--text); background: var(--raised); }
 @media (hover: none) { .inbox-open-github { display: none; } }
+.inbox-load-more .button { min-height: 32px; }
 .inbox-load-more { display: grid; flex: none; padding: 10px 12px; border-top: 1px solid var(--line); }
 .inbox-window-note { flex: none; padding: 10px 12px 12px; border-top: 1px solid var(--line); color: var(--text-3); font-size: 12px; line-height: 1.45; }
 .inbox-empty { display: grid; justify-items: start; gap: 6px; padding: 24px 16px; }

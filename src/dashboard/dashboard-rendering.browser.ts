@@ -51,11 +51,12 @@ test("the PR summary renders Markdown", async ({ page }) => {
   expect(await summary.evaluate((node) => node.tagName)).toBe("DIV");
 });
 
-test("finding cards use P-level severity badges", async ({ page }) => {
+test("finding cards show P-level severity as coloured text", async ({ page }) => {
   await openWebConsole88(page);
   const card = page.locator(".finding-card").first();
   await expect(card).toHaveAttribute("data-severity", "P1");
-  await expect(card.locator(".badge").first()).toHaveText("P1");
+  await expect(card.locator(".sev")).toHaveText("P1 high");
+  await expect(card.locator(".sev")).toHaveCSS("color", "rgb(255, 157, 66)");
 });
 
 test("the code tour renders headings and lists", async ({ page }) => {
