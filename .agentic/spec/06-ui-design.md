@@ -32,6 +32,7 @@ There are no reference images. Everything under **Observed** was extracted on 20
 | `--red` / `--red-soft` | `#a4473e` / `#fbefec` | error tone |
 | `--amber` / `--amber-soft` | `#8a5d1e` / `#faf2df` | attention tone |
 | `--green` / `--green-soft` | `#2d6940` / `#eaf4e9` | success tone |
+| `--selected-line` | `#6f9146` | 2 px selection bar (inbox row, diff file tree); it was a literal in the inbox rule until P1-02 |
 | `--code-surface` / `--code-border` / `--code-text` | `#f7f9f6` / `#e5e9e3` / `#35463a` | code blocks and inline code (T07) |
 | `--code-keyword` / `--code-string` / `--code-number` / `--code-comment` / `--code-title` | `--green` / `--amber` / `--red` / `--quiet` / `--forest` | syntax highlight tokens (T07) |
 
@@ -94,5 +95,5 @@ There are no reference images. Everything under **Observed** was extracted on 20
   - **Deep links**: `?review=…&tab=diff&file=…&line=…`; the viewer expands that file, outlines the line or its finding and scrolls it into view. The outline uses `--forest`; nothing else about the tab bar changes.
   - **Tour** (P1-04): `.tour-content` keeps its panel, but a `### <changed path>` heading becomes a `.tour-section` whose `.tour-section-head` holds the path and a "View in diff →" text action, with the section's Markdown under it. A tour without matching headings renders as one Markdown block, as before.
   - **Chat** (P1-04): an assistant answer that cites `path:line` findings gains a "Jump to the diff" row of `.chat-finding-link` buttons under the answer; the answer itself is unchanged.
-  - No restyle: the new rules use the existing tokens and the existing 11 px mono scale; no new shadows, radii or colours were introduced.
+  - No restyle: the new rules use the existing tokens and the existing 11 px mono scale; no new shadows or radii were introduced. The one token added is `--selected-line` (`#6f9146`), which is the value the inbox selection bar already used as a literal.
 - Not decided: dark mode, an icon set, and removal (as opposed to T10's scoping) of the unused legacy selectors in `styles.css` (`.metrics`, `.table-container table`, `.review-row-button`, `.sidebar`, `.layout` …). Ask before doing any of these.

@@ -3,7 +3,7 @@ import type { ReviewDiff, ReviewResult } from '../review/index.ts';
 
 const now = Date.now();
 export const demoJobs: Job[] = [
-  ['billing', 142, 'completed', 2, undefined, 'Make payment reconciliation idempotent', 'maria-chen', 4],
+  ['billing', 142, 'completed', 3, undefined, 'Make payment reconciliation idempotent', 'maria-chen', 4],
   ['web-console', 88, 'completed', 1, 4231, 'Preserve query state across navigation', 'sam-rivera', 6],
   ['billing', 139, 'completed', 0, undefined, 'Add ledger export for monthly close', 'jules-kim', 3],
   ['web-console', 91, 'queued', undefined, undefined, 'Improve keyboard navigation in command menu', 'sam-rivera', 2],
