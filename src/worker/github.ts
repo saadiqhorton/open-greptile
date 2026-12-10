@@ -345,7 +345,7 @@ export async function publishReviewWith(
   // The table reflects where findings landed after anchoring, so the description
   // is regenerated from the anchored result before it is written.
   let syncTarget = result;
-  const sync = () => syncDescription(client, job, syncTarget);
+  const sync = () => syncDescription(client, job, syncTarget, beforePost);
 
   const saved = publication(key);
   if (typeof saved?.review_id === 'number') {
@@ -365,12 +365,13 @@ export async function publishReviewWith(
   body = renderSummary(anchored.result, { marker, settings, badgeUrl });
   syncTarget = anchored.result;
   await freshPull(job, (query) => client.getPull(query));
+  // Sync the description before reserving the review. Its block is idempotent,
+  // and a failed GET or PATCH must not strand a publication reservation that
+  // would then block every retry for this head.
+  if (settings.target !== 'review') await sync();
   await beforePost();
   if (!beginPublication(key)) throw new WorkerError('publication_uncertain');
   try {
-    // The description is updated first. Its block is idempotent, so a retry after
-    // a failed review post rewrites the same block instead of adding another.
-    if (settings.target !== 'review') await sync();
     const reviewBody = settings.target === 'description'
       ? [marker, `The review summary is in the [pull request description](https://github.com/${job.owner}/${job.repo}/pull/${job.number}).`].join('\n\n')
       : body;

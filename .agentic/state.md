@@ -396,7 +396,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - T09 was implemented in its own worktree (`ogr-t09-index`, branched from the PR #1 branch) and opened as https://github.com/saadiqhorton/open-greptile/pull/2 against `main`, because PR #1 was merged into `main` as `db92026` while T09 was in progress. Its base commit is in `main`, so the PR diff is only T09.
 - Verification for P1-05 to P1-10 on the `ogr-p1-output` worktree, on Node v22.23.5 (Linux; the repo's `engines` asks for 24 and CI runs 24):
   - `npm ci`, then `npm run check`: exit 0
-  - `npm test`: 24 files, 189/189 passed (136 before Stream B, 53 new)
+  - `npm test`: 24 files, 191/191 passed (136 before Stream B, 55 new)
   - `npm run build`: ok, 388.64 kB main bundle
   - `npm run test:browser`: 83/83 passed against a fresh demo data dir and a demo worker started on 4318. Port 4317 was held by the concurrent diff-view worker's demo, so the suite was run with `DASHBOARD_DEMO_URL=http://127.0.0.1:4318`. One existing sanitizer test hardcoded `127.0.0.1:4317` when collecting third-party requests; it now derives the origin from `page.url()`, which is the only test-only change outside the new files. The pre-change baseline was 80/80.
 - Codex review on PR #6 found three issues, all fixed on the branch before merge:
@@ -406,6 +406,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - Second review, P1: a one-line remediation sentence could be applied as source because the schema did not distinguish literal replacement code from prose. The model now sets `suggestionIsReplacement`, the renderer requires it, and a missing or false flag keeps the suggestion as text (old stored reviews included).
   - Second review, P2: a clean automatic review never refreshed a description summary. `jobs.ts` now calls `syncSummaryDescription` for a clean automatic review when the target includes the description.
   - Third review, P2s: the summary config is applied from the root even when a revision has no reviewable patches; badge facts are stored per PR in the worker database instead of relying on the 100-job history window; and a replacement over the 1,000-character storage cap is no longer marked as one-click applicable.
+  - Fourth review, P2s: the description is synced before `beginPublication`, so a transient GET/PATCH failure cannot strand the reservation and block every retry for that head; and `syncDescription` receives the `beforePost` generation guard, so the early-return (already published) paths cannot overwrite the description from a stale request.
 - Verification for T11 on this worktree, on Node v22.23.5 (Linux; the repo's `engines` asks for 24 and CI runs 24):
   - `npm ci`, then `npm run check`: exit 0
   - `npm test`: 17 files, 136/136 passed (130 before this ticket, 6 new)

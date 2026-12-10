@@ -211,6 +211,47 @@ describe("summary target (P1-09)", () => {
     expect(s.updated[0].body).toContain("Human intro.");
   });
 
+  it("does not strand a publication reservation when the description sync fails", async () => {
+    const head = randomBytes(20).toString("hex");
+    const settings = defaultSummarySettings();
+    settings.target = "description";
+    const s = stub({ head, body: "Human intro." });
+    const update = s.client.updatePull;
+    s.client.updatePull = async () => {
+      throw Object.assign(new Error("transient"), { status: 500 });
+    };
+    await expect(publishReviewWith(s.client, job(head), review({ summarySettings: settings }), async () => {}))
+      .rejects.toThrow("transient");
+    expect(s.created).toEqual([]);
+
+    // The head can still be published after GitHub recovers.
+    s.client.updatePull = update;
+    await expect(publishReviewWith(s.client, job(head), review({ summarySettings: settings }), async () => {}))
+      .resolves.toBe(1234);
+    expect(s.created).toHaveLength(1);
+    expect(s.updated).toHaveLength(1);
+  });
+
+  it("runs the generation guard before both the description update and the review", async () => {
+    const head = randomBytes(20).toString("hex");
+    const settings = defaultSummarySettings();
+    settings.target = "both";
+    const s = stub({ head, body: "Human intro." });
+    const events: string[] = [];
+    const update = s.client.updatePull;
+    s.client.updatePull = async (payload) => {
+      events.push("update");
+      return update(payload);
+    };
+    const create = s.client.createReview;
+    s.client.createReview = async (payload) => {
+      events.push("create");
+      return create(payload);
+    };
+    await publishReviewWith(s.client, job(head), review({ summarySettings: settings }), async () => { events.push("guard"); });
+    expect(events).toEqual(["guard", "update", "guard", "create"]);
+  });
+
   it("embeds the badge when the summary enables it and a public URL is configured", async () => {
     vi.stubEnv("PUBLIC_URL", "https://reviews.example.com");
     const head = randomBytes(20).toString("hex");
