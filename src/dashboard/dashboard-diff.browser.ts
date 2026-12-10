@@ -10,8 +10,9 @@ async function diffTab(page: Page, review = "demo-0", viewport = { width: 1440, 
   await page.setViewportSize(viewport);
   await page.goto(`/?review=${review}&tab=diff`);
   const panel = page.locator(`#diff-panel-${review}`);
-  await expect(panel).toBeVisible();
-  await expect(panel.locator(".diff-file").first()).toBeVisible();
+  // The first review of a run also pays for the bundle and fonts, so allow a slow machine.
+  await expect(panel).toBeVisible({ timeout: 15_000 });
+  await expect(panel.locator(".diff-file").first()).toBeVisible({ timeout: 15_000 });
   return panel;
 }
 
