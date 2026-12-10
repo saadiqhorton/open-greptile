@@ -99,7 +99,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 | T07 | Markdown and diagram rendering in tour, chat and extras | done (reviewed 2026-12-07) | T06 | 06, 08 | frontend |
 | T08 | Deep links and inbox pagination | done (reviewed 2026-12-07) | T06 | 06, 07, 08 | frontend |
 | T09 | Per-snapshot (or locked) keyword and semantic indexes | todo | T05 | 07 | backend |
-| T10 | Cap rendered model output and explain the 100-review inbox limit | todo | T07, T08 | 06 | frontend |
+| T10 | Cap rendered model output and explain the 100-review inbox limit | done (2026-12-10, awaiting review) | T07, T08 | 06 | frontend |
 | T11 | Semantic index follow-ups from the T04 review | todo | T04 | 07 | backend |
 
 ### T01 — CI workflow for check, test, build, browser
@@ -238,15 +238,24 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ### T10 — Cap rendered model output and explain the 100-review inbox limit
 
-- Status: todo (from the T07/T08 review)
+- Status: done 2026-12-10 (commit `4f11942`, PR #3). Not yet reviewed.
 - Blockers: T07, T08
 - Specs: `06-ui-design.md`
 - Layer: frontend
 - Acceptance criteria:
-  - [ ] Model Markdown over a size cap (for example 50k `<b>` tags took about 8.6 s of main-thread time) is truncated or shown as source with a "show anyway" control. Very large diagrams fall back to source.
-  - [ ] When the inbox reaches the 100-job window, a note says only the newest 100 reviews are shown.
-  - [ ] The legacy global `table` and `thead th` rules no longer restyle Markdown tables (they make headers uppercase and nowrap).
-  - [ ] Playwright covers all three.
+  - [x] Model Markdown over a size cap is shown as source, with a "show anyway" control. Very large diagrams fall back to source.
+  - [x] When the inbox reaches the 100-job window, a note says only the newest 100 reviews are shown.
+  - [x] The legacy global `table` and `thead th` rules no longer restyle Markdown tables (they made headers uppercase and nowrap).
+  - [x] Playwright covers all three: `src/dashboard/dashboard-output-limits.browser.ts`, 8 tests.
+- Notes:
+  - The caps live in `markdown.ts`: `markdownSizeLimit` 20,000 characters and `markdownTagLimit` 3,000 `<`. Length alone is not enough. Formatting 50k `<b>` tags (150,000 characters) took 45 s of main-thread time on this machine and 8k tags took 2.8 s, so a second cap counts a cheap proxy for element count (`<`).
+  - `Markdown` never parses output over the cap. It renders a note, the first 4,000 characters as source in a `.code-block`, and a `.button.secondary` "Show all N characters" / "Show less" control, all inside the existing `.markdown` wrapper, so `.tour-content`, `.chat-answer` and `.review-summary` keep their look. `markdownPreviewLimit` holds the preview size.
+  - `MermaidDiagram` skips mermaid entirely over 4,000 characters (`data-state="oversized"`), so the ~5.7 MB mermaid chunk is not even fetched. It shows the first 4,000 characters and keeps the whole source in a collapsed "Full diagram source" disclosure.
+  - The inbox note appears when 100 jobs are loaded: `App.tsx` passes its `maxLimit` (the same 100 the worker clamps to) as `windowLimit`, and `ReviewTable` prints the note instead of "Load more" once the window is full. It never appears while the whole history fits.
+  - `styles.css`: the legacy table block is scoped to `.table-container …`, so it only styles the app's own table markup (the inbox renders rows, not a table). `.markdown th, .markdown td` gained `overflow-wrap: break-word`, because without the legacy `nowrap` a narrow column broke words mid-word ("Severit y").
+  - T07's `dashboard-sanitizer-challenge.browser.ts` already covered the perf case; its "very large and deeply nested input" test failed before this change on this machine (34.8 s for `manyTags`, over its 20 s budget) and passes in 7.0 s now. Its oversized-diagram test now expects the source fallback instead of `ready`/`failed`.
+  - Measured after the change: 50k `<b>` in a tour renders in about 0.2 s, and the 13 hostile inputs in that test together take 7 s.
+  - Not covered: `HighlightedCode` (draft tests) has no cap of its own; it highlights whatever the model returns. A draft test over the cap is unlikely and was left out of scope, but it is the next place a huge model payload would land.
 
 ### T11 — Semantic index follow-ups from the T04 review
 
@@ -262,31 +271,34 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ## Handoff
 
-- Last agent: implement (Claude coordinator), T02, T03, T04, T05, T07, T08
-- Date: 2026-12-07
+- Last agent: implement (worker), T10. Before that: implement (Claude coordinator), T02, T03, T04, T05, T07, T08
+- Date: 2026-12-10
 - How it ran:
-  - Each ticket was implemented by its own sub-agent in its own git worktree under `.claude/worktrees/`.
+  - T10 was implemented by a dispatched worker in its own worktree (`ogr-t10-dashboard`), based on `main` after PR #1 merged (`db92026`). Its branch is `saadiqhorton/ogr-t10-dashboard`, PR #3 against `main`.
+  - Earlier tickets each had their own sub-agent worktree under `.claude/worktrees/`.
   - T02, T03, T04, T07 and T08 ran in parallel. T05 ran after T04 merged.
   - The coordinator merged each branch into `docs/adopt-agentic-engineering` with `--no-ff`. The only conflict was in README (T02 vs T03), resolved by keeping both texts.
   - A usage-limit stop and a session restart interrupted the agents. They were resumed from their saved worktrees; see T05's status for how it was finished.
-- Verification on the merged branch (`npm run check`, then `npx vitest run --exclude '.claude/**'`, then `npm run build`, then `rm -rf .data/browser-demo && DASHBOARD_CHROMIUM_PATH=<system Chrome> npm run test:browser`):
-  - check exit 0
-  - 10 files, 49/49 unit tests
-  - build ok
-  - 26/26 browser tests
+- Verification for T10 on this worktree, on Node v26.7.0 (Linux, Playwright's bundled Chromium):
+  - `npm ci`, then `npm run check`: exit 0
+  - `npm test`: 15 files, 116/116 passed
+  - `npm run build`: ok, 388 kB main bundle
+  - `rm -rf .data/browser-demo && npm run test:browser`: 80/80 passed (72 existing, 8 new in `dashboard-output-limits.browser.ts`)
+  - The pre-change baseline on the same machine was 71/72: `dashboard-sanitizer-challenge.browser.ts` "very large and deeply nested input" failed with `manyTags: 34800 ms` against its 20 s budget, which is the bug this ticket fixes.
+- Verification history on `docs/adopt-agentic-engineering` (2026-12-07, `npm run check`, `npx vitest run --exclude '.claude/**'`, `npm run build`, `test:browser`): check exit 0, 10 files 49/49 unit tests, build ok, 26/26 browser tests.
 - Not verified:
   - the Docker smoke test (no Docker)
   - real embedding providers
   - live (non-demo) GitHub mode
+  - browsers other than Chromium, and the capped views outside the demo fixtures
 - GitHub:
   - `origin` is `https://github.com/saadiqhorton/open-greptile.git`.
   - Before adding it, both branches and their history were scanned for secrets. The scan was clean: only `.env.example` placeholders and the smoke script's runtime dummy key.
-  - Pushed 2026-12-07 with `gh` (signed in as the repo owner) as a one-off credential helper. The repo is public. PR #1 (`docs/adopt-agentic-engineering` → `main`) is open.
+  - Pushed 2026-12-07 with `gh` (signed in as the repo owner) as a one-off credential helper. The repo is public. PR #1 (`docs/adopt-agentic-engineering` → `main`) merged 2026-12-10 as `db92026`.
 - What remains:
-  - T09, T10 and T11 (filed by the 2026-12-07 review).
-  - Merge PR https://github.com/saadiqhorton/open-greptile/pull/1 once CI is green.
-  - Remove finished worktrees: `git worktree remove` for each one under `.claude/worktrees/`.
-- Review status: T01 and T06 reviewed 2026-11-29. T02–T05, T07 and T08 reviewed 2026-12-07 (see **Review 2026-12-07**).
+  - T09 and T11. T10 is done and waiting for its review (`/review-code`).
+  - Remove finished worktrees: `git worktree remove` for each one under `.claude/worktrees/` and `ogr-t10-dashboard`.
+- Review status: T01 and T06 reviewed 2026-11-29. T02–T05, T07 and T08 reviewed 2026-12-07 (see **Review 2026-12-07**). T09–T11 were filed by that review; T10 was implemented 2026-12-10 and is not yet reviewed.
 
 ## T01 review
 
