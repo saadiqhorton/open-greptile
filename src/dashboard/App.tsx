@@ -101,6 +101,7 @@ export function App() {
             hasMore={hasMore}
             loadingMore={loadingMore}
             onLoadMore={loadMore}
+            windowLimit={maxLimit}
           /> : !error && <p className="subtle" role="status">Loading review history…</p>
         ) : <WorkerSettings worker={history?.worker} refresh={refresh} />}
       </main>

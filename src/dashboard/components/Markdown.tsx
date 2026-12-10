@@ -1,10 +1,27 @@
-import { useMemo } from "react";
-import { highlight, renderMarkdown, sanitizeHtml } from "../markdown";
+import { useMemo, useState } from "react";
+import { highlight, markdownIsOversized, markdownPreviewLimit, renderMarkdown, sanitizeHtml } from "../markdown";
 
-/** Renders untrusted Markdown (tour, chat answers, summaries) as sanitized HTML. */
+/**
+ * Renders untrusted Markdown (tour, chat answers, summaries) as sanitized HTML.
+ * Output past the size cap is shown as source, so a wall of model markup cannot
+ * block the main thread; "Show all" reveals the rest of the raw text.
+ */
 export function Markdown({ source, className }: { source: string; className?: string }) {
-  const html = useMemo(() => renderMarkdown(source), [source]);
-  return <div className={className ? `markdown ${className}` : "markdown"} dangerouslySetInnerHTML={{ __html: html }} />;
+  const [expanded, setExpanded] = useState(false);
+  const oversized = markdownIsOversized(source);
+  const html = useMemo(() => (oversized ? "" : renderMarkdown(source)), [source, oversized]);
+  const classes = className ? `markdown ${className}` : "markdown";
+  if (!oversized) return <div className={classes} dangerouslySetInnerHTML={{ __html: html }} />;
+  const shown = expanded ? source : source.slice(0, markdownPreviewLimit);
+  return (
+    <div className={`${classes} markdown-capped`} data-expanded={expanded}>
+      <p className="markdown-capped-note">This output is too large to format here ({source.length} characters). Showing it as source text instead.</p>
+      <pre className="code-block markdown-capped-source">{expanded ? shown : `${shown}\n…`}</pre>
+      <button className="button secondary markdown-capped-toggle" type="button" onClick={() => setExpanded((current) => !current)}>
+        {expanded ? "Show less" : `Show all ${source.length} characters`}
+      </button>
+    </div>
+  );
 }
 
 export function HighlightedCode({ source, language }: { source: string; language?: string }) {
