@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { BadgeCache, badgeFacts, badgeMessage, renderBadge } from "./badge.ts";
+import { BadgeCache, badgeFacts, badgeMessage, renderBadge, reviewJobFor } from "./badge.ts";
 import type { StoredReview } from "./types.ts";
 
 function review(overrides: Partial<StoredReview> = {}): Pick<StoredReview, "verdict" | "findings" | "outsideDiff"> {
@@ -15,6 +15,17 @@ function review(overrides: Partial<StoredReview> = {}): Pick<StoredReview, "verd
 }
 
 describe("badge image (P1-10)", () => {
+  it("selects the review job rather than a follow-up comment job", () => {
+    const jobs = [
+      { owner: "acme", repo: "app", number: 7, status: "completed", commentId: 42 },
+      { owner: "acme", repo: "app", number: 7, status: "completed" },
+      { owner: "acme", repo: "app", number: 8, status: "completed" },
+    ];
+    expect(reviewJobFor(jobs, "ACME", "App", 7)).toBe(jobs[1]);
+    expect(reviewJobFor(jobs, "acme", "app", 9)).toBeUndefined();
+    expect(reviewJobFor([{ ...jobs[0] }], "acme", "app", 7)).toBeUndefined();
+  });
+
   it("describes the verdict, count and highest P-level without any source text", () => {
     const facts = badgeFacts(review());
     expect(facts).toEqual({ verdict: "findings", findings: 1, highest: "P1" });

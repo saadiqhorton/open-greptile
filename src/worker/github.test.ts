@@ -130,6 +130,8 @@ describe("publishing the review body (P1-06, P1-09)", () => {
     await publishReviewWith(s.client, job(head), outside, async () => {});
     expect(s.created[0].comments).toEqual([]);
     expect(String(s.created[0].body)).toContain("`src/app.ts:9` (outside diff)");
+    expect(String(s.created[0].body)).toContain("Not in the patch.");
+    expect(String(s.created[0].body)).toContain("**Suggested fix:**   return 1;");
   });
 });
 

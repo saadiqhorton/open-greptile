@@ -171,7 +171,7 @@ export function renderSummary(
 
   if (settings.sections.findings.enabled) {
     const title = `<strong>Findings</strong>${all.length ? ` · ${all.length}` : ""}`;
-    const body = all.length
+    const table = all.length
       ? [
         "| Severity | Location | Finding |",
         "| --- | --- | --- |",
@@ -181,7 +181,16 @@ export function renderSummary(
           `| ${finding.severity} | \`${githubText(finding.path)}:${finding.line}\` (outside diff) | ${githubText(finding.title)} |`),
       ].join("\n")
       : "No actionable findings.";
-    lines.push(details(title, body, settings.sections.findings.collapsed));
+    // An outside-diff finding gets no inline comment, so its explanation has to
+    // live here or it is lost to GitHub readers.
+    const outside = review.outsideDiff.length
+      ? "\n\n**Outside the diff**\n\n" + review.outsideDiff.map((finding) => [
+        `- **${finding.severity} · \`${githubText(finding.path)}:${finding.line}\` · ${githubText(finding.title)}**`,
+        `  ${githubText(finding.body)}`,
+        ...(finding.suggestion ? [`  **Suggested fix:** ${githubText(finding.suggestion)}`] : []),
+      ].join("\n")).join("\n")
+      : "";
+    lines.push(details(title, table + outside, settings.sections.findings.collapsed));
   }
 
   if (settings.sections.confidence.enabled) {

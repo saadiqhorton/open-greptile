@@ -67,7 +67,9 @@ describe("sequence diagram and P-levels on a multi-file review (P1-05, P1-08)", 
       summary: "Changed the retry path.",
       findings: [{
         path: "src/charge.ts", line: 2, side: "RIGHT", severity: "P1", title: "Unstable key",
-        body: "The key now includes the attempt.", evidence: "  return key + attempt;", suggestion: null,
+        body: "The key now includes the attempt.", evidence: "  return key + attempt;",
+        // The replacement is applied as source by a suggestion block, so its indentation must survive.
+        suggestion: "    return key;",
       }],
       diagram: sequence,
       draftTests: null,
@@ -77,6 +79,7 @@ describe("sequence diagram and P-levels on a multi-file review (P1-05, P1-08)", 
     expect(model.inputs[0].diagramRequested).toBe(true);
     expect(result.diagram).toContain("sequenceDiagram");
     expect(result.findings[0].severity).toBe("P1");
+    expect(result.findings[0].suggestion).toBe("    return key;");
     expect(result.confidence).toBe(2);
     expect(result.summarySettings?.sections.diagram.enabled).toBe(true);
   });

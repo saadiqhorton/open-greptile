@@ -287,7 +287,7 @@ function verifyResult(
       severity: finding.severity,
       title: finding.title.trim().slice(0, 180),
       body: finding.body.trim().slice(0, 2000),
-      suggestion: finding.suggestion?.trim().slice(0, 1000) || undefined,
+      suggestion: suggestionText(finding.suggestion),
     };
     if (finding.side === "OUTSIDE") outsideDiff.push(normalized);
     else findings.push({ ...normalized, side: finding.side });
@@ -315,6 +315,19 @@ function verifyResult(
     draftTests: extras ? response.draftTests?.trim().slice(0, 4000) || undefined : undefined,
     summarySettings,
   };
+}
+
+/**
+ * Keeps the replacement's leading indentation, because a one-click suggestion is
+ * applied as source. Only blank lines at the ends are dropped.
+ */
+export function suggestionText(value: string | null | undefined) {
+  if (!value) return undefined;
+  const lines = value.replace(/\r\n?/g, "\n").split("\n");
+  while (lines.length && !lines[0].trim()) lines.shift();
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  const text = lines.join("\n").slice(0, 1000);
+  return text.trim() ? text : undefined;
 }
 
 function trackedOverview(head: string, paths: string[]): string {

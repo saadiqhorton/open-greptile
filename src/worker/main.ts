@@ -4,7 +4,7 @@ import { resolve, extname, sep } from 'node:path';
 import { z } from 'zod';
 import { coordinator, defaultProvider, github, mode as defaultMode, providers } from './config.ts';
 import { demoJobs, demoReview } from './demo.ts';
-import { badgeFacts, BadgeCache, renderBadge } from './badge.ts';
+import { badgeFacts, BadgeCache, renderBadge, reviewJobFor } from './badge.ts';
 import { installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, WorkerError } from './github.ts';
 import { runKey, runWorker } from './jobs.ts';
 import { listJobs, request } from './remote.ts';
@@ -308,8 +308,8 @@ async function badge(req: IncomingMessage, res: ServerResponse, url: URL) {
     res.end(cached.body);
     return;
   }
-  const job = (await history()).find((item) => repoKey(item.owner, item.repo) === repoKey(owner, repo) && item.number === Number(number));
-  const result = job && job.status === 'completed' && (demo ? demoReview(job) : loadReview(runKey(job)));
+  const job = reviewJobFor(await history(), owner, repo, Number(number));
+  const result = job && (demo ? demoReview(job) : loadReview(runKey(job)));
   if (!job || !result) return respond(res, 404, { error: 'review_not_found' });
   const facts = badgeFacts(result);
   const value = {

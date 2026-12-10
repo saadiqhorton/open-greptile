@@ -16,6 +16,7 @@ function review(overrides: Partial<SummaryReview> = {}): SummaryReview {
     }],
     outsideDiff: [{
       path: "src/ledger.ts", line: 9, severity: "P2", title: "A caller ignores the new result", body: "It adds five.",
+      suggestion: "Use a nullish check.",
     }],
     filesReviewed: 3,
     diagram: "sequenceDiagram\n  participant Q as Queue\n  participant R as reconcileOrder\n  Q->>R: retry",
@@ -39,6 +40,10 @@ describe("published review body (P1-07, P1-08, P1-10)", () => {
     expect(body).toContain("| Severity | Location | Finding |");
     expect(body).toContain("| P1 | `src/orders/reconcile.ts:2` | A retried order can be charged twice |");
     expect(body).toContain("| P2 | `src/ledger.ts:9` (outside diff) | A caller ignores the new result |");
+    // Outside-diff findings get no inline comment, so their explanation is in the body.
+    expect(body).toContain("**Outside the diff**");
+    expect(body).toContain("It adds five.");
+    expect(body).toContain("**Suggested fix:**");
     expect(body).toContain("<summary><strong>Confidence</strong> · 2/5</summary>");
     // The diagram is enabled but collapsed by default.
     expect(body).toContain("<details>\n<summary><strong>Sequence diagram</strong></summary>");

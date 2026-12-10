@@ -8,6 +8,25 @@ import type { StoredReview } from "./types.ts";
  * P-level only. No path, title, body or source text can reach the SVG, so the
  * endpoint is safe to serve to GitHub's image proxy without authentication.
  */
+/**
+ * The review job for a PR, not a follow-up comment job. Comment jobs complete
+ * without saving a review, so picking the newest match could turn the badge into
+ * a 404 after a collaborator asks a follow-up question.
+ */
+export function reviewJobFor<T extends { owner: string; repo: string; number: number; status: string; commentId?: number }>(
+  jobs: T[],
+  owner: string,
+  repo: string,
+  number: number,
+) {
+  return jobs.find((job) =>
+    job.owner.toLowerCase() === owner.toLowerCase() &&
+    job.repo.toLowerCase() === repo.toLowerCase() &&
+    job.number === number &&
+    job.status === "completed" &&
+    job.commentId === undefined);
+}
+
 export interface BadgeFacts {
   verdict: "clean" | "findings" | "incomplete";
   findings: number;

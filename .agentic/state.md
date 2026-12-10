@@ -333,7 +333,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 - Blockers: P1-05
 - Specs: `00-overview.md`, `07-architecture.md`
 - Acceptance criteria:
-  - [x] A suggestion that maps to a changed line posts a GitHub suggestion block. `renderFindingComment` in `src/review/summary.ts` emits one only for a single-line suggestion on a `RIGHT` line that `isAddedLine` proves is a `+` row of the patch; the fence grows if the suggestion contains backticks.
+  - [x] A suggestion that maps to a changed line posts a GitHub suggestion block. `renderFindingComment` in `src/review/summary.ts` emits one only for a single-line suggestion on a `RIGHT` line that `isAddedLine` proves is a `+` row of the patch; the fence grows if the suggestion contains backticks. `suggestionText` in `src/review/index.ts` keeps the replacement's leading indentation through validation, because the block is applied as source (Codex review P1 on PR #6).
   - [x] A multi-line or outside-diff suggestion stays text. A newline, a `LEFT`/deletion anchor, a context line, a missing patch or an anchored finding moved to `outsideDiff` keeps a plain **Suggested fix** paragraph.
   - [x] Tests cover both cases plus a published-review fixture. `src/review/summary.test.ts` (five suggestion tests, including several hunks and a hostile fence) and `src/worker/github.test.ts` (three published-payload tests: block, multi-line text, outside-diff table with no inline comment).
 
@@ -344,7 +344,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 - Specs: `00-overview.md`, `07-architecture.md`
 - Acceptance criteria:
   - [x] `.greptile/config.json` can enable/disable and collapse/default-open the text summary, findings table, confidence score and sequence diagram. `summary.<section>` accepts a boolean or `{ enabled, collapsed }`; the zod schema is part of `ReviewPolicy`, next to ignore patterns, strictness and rules. `ReviewPolicy.summary(paths)` cascades from the repository root to the nearest config that applies to a changed file.
-  - [x] The published body changes accordingly, with a test per section. `src/review/summary.test.ts` uses `it.each` over the four sections (disabled removes its marker and content) plus an open/collapsed assertion; `src/review/policy.test.ts` covers defaults, booleans, collapse, cascade, malformed config and strictness; `src/worker/github.test.ts` asserts the default body's sections and table.
+  - [x] The published body changes accordingly, with a test per section. `src/review/summary.test.ts` uses `it.each` over the four sections (disabled removes its marker and content) plus an open/collapsed assertion; `src/review/policy.test.ts` covers defaults, booleans, collapse, cascade, malformed config and strictness; `src/worker/github.test.ts` asserts the default body's sections and table. An outside-diff finding keeps its body and suggested fix under the table, because it gets no inline comment (Codex review P2 on PR #6).
 - Note: the effective settings are stored on the review (`ReviewResult.summarySettings`), so publishing uses the same policy revision the review read. A config change applies on the next review; there is no live re-render of an already-stored review.
 
 ### P1-08 — Sequence-diagram summary
@@ -376,7 +376,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 - Blockers: P1-05, P1-07
 - Specs: `00-overview.md`, `07-architecture.md`
 - Acceptance criteria:
-  - [x] `GET /badge/:owner/:repo/:pr.svg` returns a cached shields-style badge with verdict and finding count and no source text. `src/worker/badge.ts` renders from `{ verdict, findings, highest }` only; `main.ts` looks the job up in the same history the dashboard uses, answers 404 for an unknown/incomplete review, sends `cache-control: public, max-age=60` and an ETag (304 on a match), and caches the response for 60 s.
+  - [x] `GET /badge/:owner/:repo/:pr.svg` returns a cached shields-style badge with verdict and finding count and no source text. `src/worker/badge.ts` renders from `{ verdict, findings, highest }` only; `reviewJobFor` selects the completed review job and skips follow-up comment jobs, which save no review (Codex review P2 on PR #6); `main.ts` answers 404 for an unknown/incomplete review, sends `cache-control: public, max-age=60` and an ETag (304 on a match), and caches the response for 60 s.
   - [x] The summary can embed it. With `summary.badge: true` and `PUBLIC_URL` set, the body embeds `[![Open Greptile: P1 · 2 findings](https://…/badge/owner/repo/pr.svg)](…)`; `PUBLIC_URL`'s host is also added to the dashboard host allow-list so GitHub's image request passes.
   - Tests: `src/worker/badge.test.ts` (facts, highest P-level across outside-diff findings, clean/incomplete, no path/title/source, TTL cache), `src/worker/github.test.ts` (embed payload), `src/dashboard/dashboard-badge.browser.ts` (SVG content type, ETag 304, clean badge, unknown 404, no source substrings).
 - Note: the badge endpoint is intentionally unauthenticated so GitHub's image proxy can fetch it. It exposes only the verdict, the count and the highest P-level; keep that invariant if the badge is extended.
@@ -396,9 +396,13 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - T09 was implemented in its own worktree (`ogr-t09-index`, branched from the PR #1 branch) and opened as https://github.com/saadiqhorton/open-greptile/pull/2 against `main`, because PR #1 was merged into `main` as `db92026` while T09 was in progress. Its base commit is in `main`, so the PR diff is only T09.
 - Verification for P1-05 to P1-10 on the `ogr-p1-output` worktree, on Node v22.23.5 (Linux; the repo's `engines` asks for 24 and CI runs 24):
   - `npm ci`, then `npm run check`: exit 0
-  - `npm test`: 24 files, 181/181 passed (136 before Stream B, 45 new)
+  - `npm test`: 24 files, 182/182 passed (136 before Stream B, 46 new)
   - `npm run build`: ok, 388.64 kB main bundle
   - `npm run test:browser`: 83/83 passed against a fresh demo data dir and a demo worker started on 4318. Port 4317 was held by the concurrent diff-view worker's demo, so the suite was run with `DASHBOARD_DEMO_URL=http://127.0.0.1:4318`. One existing sanitizer test hardcoded `127.0.0.1:4317` when collecting third-party requests; it now derives the origin from `page.url()`, which is the only test-only change outside the new files. The pre-change baseline was 80/80.
+- Codex review on PR #6 found three issues, all fixed on the branch before merge:
+  - P1: `verifyResult` trimmed a suggestion's leading whitespace, so a one-click suggestion could lose the indentation that matters in Python and other indentation-sensitive code. `suggestionText` now keeps the replacement's indentation and only drops blank lines at the ends.
+  - P2: outside-diff findings lost their explanation because they get no inline comment. The findings section now adds an "Outside the diff" list with body and suggested fix.
+  - P2: the badge could select a follow-up comment job, which completes without saving a review. `reviewJobFor` now picks a completed review job (`commentId === undefined`).
 - Verification for T11 on this worktree, on Node v22.23.5 (Linux; the repo's `engines` asks for 24 and CI runs 24):
   - `npm ci`, then `npm run check`: exit 0
   - `npm test`: 17 files, 136/136 passed (130 before this ticket, 6 new)
