@@ -204,6 +204,9 @@ describe("the review status check (P2-02)", () => {
     expect(facts("incomplete").conclusion).toBe("neutral");
     // A clean review has no findings and still gets a green check.
     expect(facts("clean").title).toContain("no actionable findings");
+    // A failing verdict with nothing new to count (only unresolved threads) says so
+    // instead of reporting "0 findings".
+    expect(facts("findings")).toMatchObject({ conclusion: "failure", title: "Open Greptile: earlier findings are still unresolved" });
   });
 
   it("closes the older head's run as superseded when a newer head arrives", async () => {

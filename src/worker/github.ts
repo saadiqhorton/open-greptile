@@ -363,6 +363,15 @@ export function reviewCheckFacts(review: Pick<StoredReview, 'verdict' | 'finding
     };
   }
   const count = all.length;
+  // A review whose only findings were already reported as unresolved threads has
+  // no new finding to count, but it must not claim a clean result either.
+  if (count === 0) {
+    return {
+      conclusion: 'failure',
+      title: 'Open Greptile: earlier findings are still unresolved',
+      summary: 'This revision has unresolved findings from an earlier review. See the review comments and the dashboard.',
+    };
+  }
   return {
     conclusion: 'failure',
     title: `Open Greptile: ${count} finding${count === 1 ? '' : 's'} to review`,
