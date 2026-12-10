@@ -99,7 +99,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 | T06 | Dashboard design spec and component split | done (reviewed 2026-11-29) | baseline review | 06 (create), 07, 08 | frontend |
 | T07 | Markdown and diagram rendering in tour, chat and extras | done (reviewed 2026-12-07) | T06 | 06, 08 | frontend |
 | T08 | Deep links and inbox pagination | done (reviewed 2026-12-07) | T06 | 06, 07, 08 | frontend |
-| T09 | Per-snapshot (or locked) keyword and semantic indexes | done 2026-12-07 (commit `c3b570b`); review pending | T05 | 07 | backend |
+| T09 | Per-snapshot (or locked) keyword and semantic indexes | done 2026-12-07 (commits `c3b570b`, `90b5a6d`, `f69a60a`); review pending | T05 | 07 | backend |
 | T10 | Cap rendered model output and explain the 100-review inbox limit | done (2026-12-10, awaiting review) | T07, T08 | 06 | frontend |
 | T11 | Semantic index follow-ups from the T04 review | todo | T04 | 07 | backend |
 
@@ -227,7 +227,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ### T09 — Per-snapshot (or locked) keyword and semantic indexes
 
-- Status: done 2026-12-07 (commit `c3b570b`). Not yet reviewed.
+- Status: done 2026-12-07 (commits `c3b570b`, `90b5a6d` and the review fix `f69a60a`). Not yet reviewed by the `/review-code` pass.
 - Blockers: T05
 - Specs: `07-architecture.md`
 - Layer: backend
@@ -308,7 +308,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 - Verification history on `docs/adopt-agentic-engineering` (2026-12-07, `npm run check`, `npx vitest run --exclude '.claude/**'`, `npm run build`, `test:browser`): check exit 0, 10 files 49/49 unit tests, build ok, 26/26 browser tests.
 - Verification after T09 (same commands, Node 22.23.5 on Linux; the branch also ran green in CI on PR #2, `verify` and `docker-smoke`):
   - `npm run check`: exit 0
-  - `npm test`: 17 files, 127/127
+  - `npm test`: 17 files, 128/128
   - `npm run build`: ok
   - `npm run test:browser`: 71/72 on this machine, and 71/72 on a pristine `origin/main` worktree (see below). CI's `verify` job, which runs the same suite, passed, so the suite is 72/72 on a quiet machine.
   - The one failure is `dashboard-sanitizer-challenge.browser.ts:216` ("very large and deeply nested input"): its 20 s per-payload budget is exceeded by `manyTags` (50k `<b>` tags) at 20–36 s. It failed identically on a pristine `origin/main` worktree, and this machine was carrying four other agents' suites at load average ~30. The test is T10's subject and predates T09; the dashboard sources are untouched by T09 (`git diff 4bdb3a3 -- src/dashboard` is empty), and the demo tour endpoint that the test drives is generated synchronously without the index.
@@ -321,7 +321,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - `origin` is `https://github.com/saadiqhorton/open-greptile.git`.
   - Before adding it, both branches and their history were scanned for secrets. The scan was clean: only `.env.example` placeholders and the smoke script's runtime dummy key.
   - Pushed 2026-12-07 with `gh` (signed in as the repo owner) as a one-off credential helper. The repo is public. PR #1 (`docs/adopt-agentic-engineering` → `main`) merged 2026-12-10 as `db92026`. New ticket branches should be cut from `main`.
-  - T09 is PR https://github.com/saadiqhorton/open-greptile/pull/2 (`saadiqhorton/ogr-t09-index` → `main`), commit `c3b570b`.
+  - T09 is PR https://github.com/saadiqhorton/open-greptile/pull/2 (`saadiqhorton/ogr-t09-index` → `main`), commits `c3b570b` (implementation and tests), `90b5a6d` (ledger) and `f69a60a` (fix for the Codex review). `verify` and `docker-smoke` passed on the final commit.
   - T10 is PR https://github.com/saadiqhorton/open-greptile/pull/3 (`saadiqhorton/ogr-t10-dashboard` → `main`), merged 2026-12-10 as `e38e255`.
 - What remains:
   - T11. T09 and T10 are implemented and waiting for review (`/review-code`).
