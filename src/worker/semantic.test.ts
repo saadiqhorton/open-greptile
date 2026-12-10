@@ -38,7 +38,7 @@ vi.mock('../review/index.ts', () => ({
 }));
 
 import { processJob } from './jobs.ts';
-import { searchSemantic, semanticIndexPath, snapshotKey } from './semantic.ts';
+import { searchSemantic, configuredEmbedder, semanticIndexPath, snapshotKey } from './semantic.ts';
 
 const MARKER = 'privateChunkMarker7f3a';
 const job: Job = {
@@ -98,7 +98,9 @@ afterEach(() => {
 function indexedChunks() {
   const db = new DatabaseSync(semanticIndexPath(job.owner, job.repo));
   try {
-    return db.prepare('SELECT path, content FROM semantic_chunks ORDER BY path').all() as Array<{ path: string; content: string }>;
+    return db.prepare(
+      'SELECT f.path AS path, c.content AS content FROM snapshot_files f JOIN semantic_chunks c ON c.oid = f.oid ORDER BY f.path, c.start',
+    ).all() as Array<{ path: string; content: string }>;
   } finally {
     db.close();
   }
@@ -168,5 +170,30 @@ describe('semantic index on the worker', () => {
     expect(fetch).not.toHaveBeenCalled();
     expect(mocks.request).toHaveBeenLastCalledWith('finish', expect.objectContaining({ status: 'completed' }));
     expect(warn.mock.calls.length).toBeLessThanOrEqual(1);
+  });
+
+  it('warns once when an embedding key would be sent over cleartext http to a non-local host', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const cleartextWarnings = () => warn.mock.calls.filter(([line]) => String(line).includes('cleartext http'));
+    process.env.EMBEDDING_PROVIDER = 'ollama';
+    process.env.EMBEDDING_API_KEY = 'cloud-key';
+    process.env.EMBEDDING_BASE_URL = 'http://gpu.example.test:11434';
+    // main.ts reads the settings at startup; the first request repeats it at most once.
+    expect(configuredEmbedder()).toBeDefined();
+    expect(configuredEmbedder()).toBeDefined();
+    expect(cleartextWarnings()).toHaveLength(1);
+    expect(String(cleartextWarnings()[0][0])).toContain('gpu.example.test:11434');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('cloud-key');
+
+    warn.mockClear();
+    process.env.EMBEDDING_BASE_URL = 'https://gpu.example.test:11434';
+    configuredEmbedder();
+    process.env.EMBEDDING_BASE_URL = 'http://127.0.0.1:11434';
+    configuredEmbedder();
+    // A cleartext URL with no key sends no secret, so it stays quiet.
+    delete process.env.EMBEDDING_API_KEY;
+    process.env.EMBEDDING_BASE_URL = 'http://gpu.example.test:11434';
+    configuredEmbedder();
+    expect(cleartextWarnings()).toEqual([]);
   });
 });

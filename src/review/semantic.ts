@@ -16,7 +16,11 @@ const FILE_GROUP = 24;
 const PARALLEL_BLOB_READS = 12;
 const REQUEST_TIMEOUT = 2 * 60 * 1000;
 // Bump when chunking changes, so stored chunks are rebuilt.
-const CHUNKER_VERSION = "1";
+// 2: long lines are split instead of truncated, and vectors no longer include the path (T11).
+const CHUNKER_VERSION = "2";
+// A piece may end on a line break only when that break keeps at least this much of the budget, so a short
+// header line followed by a minified line does not cost a whole request slot.
+const MIN_CHUNK_PIECE = MAX_CHUNK_CHARS / 2;
 
 export type EmbeddingProvider =
   | { kind: "ollama"; model: string; baseUrl?: string; apiKey?: string }
@@ -53,6 +57,30 @@ export interface SemanticUpdateStats {
 }
 
 const DEFAULT_MODELS = { ollama: "nomic-embed-text", openai: "text-embedding-3-small" } as const;
+const DEFAULT_BASE_URLS = { ollama: "http://127.0.0.1:11434", openai: "https://api.openai.com/v1" } as const;
+
+function isLoopbackHost(hostname: string): boolean {
+  const name = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return name === "localhost" || name === "::1" || name.startsWith("127.");
+}
+
+/**
+ * The host an API key would be sent to over cleartext http, or undefined when the request is https or stays on
+ * the loopback interface. A key on the wire in cleartext can be read by anything on the path, so the worker
+ * reports this once at startup instead of sending it silently (T11).
+ */
+export function cleartextEmbeddingHost(provider: EmbeddingProvider): string | undefined {
+  if (!provider.apiKey) return undefined;
+  let url: URL;
+  try {
+    url = new URL(provider.baseUrl || DEFAULT_BASE_URLS[provider.kind]);
+  } catch {
+    // An unparseable base URL is reported by the request that uses it.
+    return undefined;
+  }
+  if (url.protocol !== "http:" || isLoopbackHost(url.hostname)) return undefined;
+  return url.host;
+}
 
 /**
  * Reads `EMBEDDING_PROVIDER` and related settings. Unset, empty or `none`
@@ -82,8 +110,7 @@ export function embeddingProviderFromEnv(env: Record<string, string | undefined>
 }
 
 export function createEmbedder(provider: EmbeddingProvider): Embedder {
-  const defaults = { ollama: "http://127.0.0.1:11434", openai: "https://api.openai.com/v1" };
-  const baseUrl = (provider.baseUrl || defaults[provider.kind]).replace(/\/+$/, "");
+  const baseUrl = (provider.baseUrl || DEFAULT_BASE_URLS[provider.kind]).replace(/\/+$/, "");
   // nomic-embed-text was trained with task prefixes.
   const prefixes = /nomic-embed/i.test(provider.model)
     ? { document: "search_document: ", query: "search_query: " }
@@ -142,14 +169,47 @@ export function createEmbedder(provider: EmbeddingProvider): Embedder {
   };
 }
 
-/** Splits a file into overlapping line windows. */
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+/**
+ * Splits `text` into pieces of at most `limit` characters without dropping any of it. A piece ends on a line
+ * break when one keeps a useful part of the budget, so chunk boundaries stay readable for retrieval. A single
+ * line over the limit (a minified bundle or a generated table) is cut at the limit; a hard cut never separates
+ * a surrogate pair, because a lone surrogate is invalid JSON text for embedding servers.
+ */
+export function splitChunkText(text: string, limit = MAX_CHUNK_CHARS): string[] {
+  const pieces: string[] = [];
+  for (let start = 0; start < text.length;) {
+    if (text.length - start <= limit) {
+      pieces.push(text.slice(start));
+      break;
+    }
+    const newline = text.lastIndexOf("\n", start + limit - 1) + 1;
+    let end = newline > start && newline - start >= MIN_CHUNK_PIECE ? newline : start + limit;
+    if (isHighSurrogate(text.charCodeAt(end - 1))) end -= 1;
+    // A limit of one character cannot avoid a lone surrogate; never stall on it.
+    if (end <= start) end = start + limit;
+    pieces.push(text.slice(start, end));
+    start = end;
+  }
+  return pieces;
+}
+
+/**
+ * Splits a file into overlapping line windows, and a window that is over the character cap into several
+ * pieces. A piece keeps the line number it starts on, so a hit in a minified file still points at its line.
+ */
 export function semanticChunks(path: string, content: string): ContextSnippet[] {
   const lines = content.split("\n");
   const chunks: ContextSnippet[] = [];
   for (let line = 0; line < lines.length; line += CHUNK_LINES - CHUNK_OVERLAP) {
-    // Drop a high surrogate cut off by the cap: a lone surrogate is invalid JSON text for embedding servers.
-    const text = lines.slice(line, line + CHUNK_LINES).join("\n").slice(0, MAX_CHUNK_CHARS).replace(/[\ud800-\udbff]$/, "");
-    if (text.trim()) chunks.push({ path, start: line + 1, content: text });
+    let linesIntoPiece = 0;
+    for (const text of splitChunkText(lines.slice(line, line + CHUNK_LINES).join("\n"))) {
+      if (text.trim()) chunks.push({ path, start: line + 1 + linesIntoPiece, content: text });
+      linesIntoPiece += text.split("\n").length - 1;
+    }
     if (line + CHUNK_LINES >= lines.length) break;
   }
   return chunks;
@@ -192,20 +252,26 @@ export class SemanticIndex {
       // snapshots are touched in the same millisecond.
       "CREATE TABLE IF NOT EXISTS snapshot_meta (snapshot TEXT PRIMARY KEY, seq INTEGER NOT NULL);",
     );
-    if (!tableColumns(this.db, "semantic_files").has("oid")) {
-      // Before T09 the file held one chunk set per repository and a second head overwrote the first. An
-      // index is a cache, so drop it and let the next update rebuild it.
+    const cachedColumns = tableColumns(this.db, "semantic_files");
+    if (cachedColumns.size && (!cachedColumns.has("oid") || cachedColumns.has("path"))) {
+      // Before T11 the cache was keyed by (path, blob oid), so a renamed file was re-embedded and the embedded
+      // text carried the path; before T09 the file held one chunk set per repository. An index is a cache, so
+      // drop it and let the next update rebuild it.
       this.db.exec("DROP TABLE IF EXISTS semantic_files; DROP TABLE IF EXISTS semantic_chunks; DROP TABLE IF EXISTS snapshot_files;");
     }
     this.db.exec(
-      // Content-addressed cache: one set of vectors per (path, blob oid), reused by every snapshot that
-      // contains that file, so a new head of a pull request embeds only the files it changed.
-      "CREATE TABLE IF NOT EXISTS semantic_files (path TEXT NOT NULL, oid TEXT NOT NULL, PRIMARY KEY (path, oid));" +
-      "CREATE TABLE IF NOT EXISTS semantic_chunks (path TEXT NOT NULL, oid TEXT NOT NULL, start INTEGER NOT NULL, " +
-      "content TEXT NOT NULL, embedding BLOB NOT NULL, PRIMARY KEY (path, oid, start));" +
-      // Which files belong to which snapshot. Searches read only their own snapshot's rows.
+      // Content-addressed cache: one set of vectors per blob oid, shared by every path and every snapshot
+      // that contains that content, so a new head embeds only what it changed and a pure rename moves the
+      // membership row instead of calling the provider (T11).
+      "CREATE TABLE IF NOT EXISTS semantic_files (oid TEXT NOT NULL, PRIMARY KEY (oid));" +
+      // `piece` is the chunk's ordinal in the blob, because several pieces of one minified line start on the
+      // same line number (T11).
+      "CREATE TABLE IF NOT EXISTS semantic_chunks (oid TEXT NOT NULL, piece INTEGER NOT NULL, start INTEGER NOT NULL, " +
+      "content TEXT NOT NULL, embedding BLOB NOT NULL, PRIMARY KEY (oid, piece));" +
+      // Which files belong to which snapshot. Searches read only their own snapshot's rows, and the path a
+      // hit is reported under comes from here, not from the cache.
       "CREATE TABLE IF NOT EXISTS snapshot_files (snapshot TEXT NOT NULL, path TEXT NOT NULL, oid TEXT NOT NULL, PRIMARY KEY (snapshot, path));" +
-      "CREATE INDEX IF NOT EXISTS snapshot_files_chunk ON snapshot_files(path, oid);",
+      "CREATE INDEX IF NOT EXISTS snapshot_files_oid ON snapshot_files(oid);",
     );
   }
 
@@ -235,10 +301,11 @@ export class SemanticIndex {
   }
 
   /**
-   * Brings this snapshot's part of the index in line with `tree`. Files whose (path, blob oid) already has
-   * vectors, from this snapshot or any other one still retained, are reused instead of embedded; the rest
-   * of the changed files are embedded. Files that left the snapshot lose their membership row. Progress is
-   * committed per file group, so a failure or an exhausted `budgetMs` keeps what was already embedded.
+   * Brings this snapshot's part of the index in line with `tree`. Files whose blob oid already has vectors,
+   * from this snapshot, another retained snapshot, or another path with the same content, are reused
+   * instead of embedded, so a pure rename moves the membership row. The rest of the changed files are
+   * embedded. Files that left the snapshot lose their membership row. Progress is committed per file
+   * group, so a failure or an exhausted `budgetMs` keeps what was already embedded.
    */
   async update(
     repository: Repository,
@@ -269,10 +336,9 @@ export class SemanticIndex {
     const selected = new Set(files.map((file) => file.path));
     const previous = new Map(this.db.prepare("SELECT path, oid FROM snapshot_files WHERE snapshot = ?").all(this.snapshot)
       .map(({ path, oid }) => [String(path), String(oid)]));
-    const cached = new Set(this.db.prepare("SELECT path, oid FROM semantic_files").all()
-      .map(({ path, oid }) => JSON.stringify([String(path), String(oid)])));
+    const cached = new Set(this.db.prepare("SELECT oid FROM semantic_files").all().map(({ oid }) => String(oid)));
     const stale = [...previous.keys()].filter((path) => !selected.has(path));
-    const reuse = files.filter((file) => previous.get(file.path) !== file.oid && cached.has(JSON.stringify([file.path, file.oid])));
+    const reuse = files.filter((file) => previous.get(file.path) !== file.oid && cached.has(file.oid));
     if (reuse.length || stale.length) {
       this.transaction(() => {
         const remove = this.db.prepare("DELETE FROM snapshot_files WHERE snapshot = ? AND path = ?");
@@ -281,7 +347,7 @@ export class SemanticIndex {
         for (const file of reuse) upsert.run(this.snapshot, file.path, file.oid);
       });
     }
-    const modified = files.filter((file) => previous.get(file.path) !== file.oid && !cached.has(JSON.stringify([file.path, file.oid])));
+    const modified = files.filter((file) => previous.get(file.path) !== file.oid && !cached.has(file.oid));
     const stats: SemanticUpdateStats = {
       files: files.length, embedded: 0, unchanged: files.length - modified.length,
       removed: stale.length, chunks: 0, incomplete: false,
@@ -301,11 +367,20 @@ export class SemanticIndex {
           return { file, chunks: content === undefined ? [] : semanticChunks(file.path, content) };
         })));
       }
-      const chunks = updates.flatMap((update) => update.chunks);
+      // One vector set per blob, not per file: two files with the same content (or one file after a pure
+      // rename) share it, so the provider is called once for that content.
+      const blobs = new Map<string, ContextSnippet[]>();
+      const members: Array<{ path: string; oid: string }> = [];
+      for (const { file, chunks: fileChunks } of updates) {
+        members.push({ path: file.path, oid: file.oid });
+        if (!blobs.has(file.oid)) blobs.set(file.oid, fileChunks);
+      }
+      const chunks = [...blobs.values()].flat();
       const vectors: Float32Array[] = [];
       try {
         for (let batch = 0; batch < chunks.length; batch += this.embedder.batchSize) {
-          const texts = chunks.slice(batch, batch + this.embedder.batchSize).map((chunk) => chunk.path + "\n" + chunk.content);
+          // The vector describes the chunk's content only, so it stays valid when the file is renamed.
+          const texts = chunks.slice(batch, batch + this.embedder.batchSize).map((chunk) => chunk.content);
           const embedded = await this.embedder.embed(texts, "document", signal);
           if (embedded.length !== texts.length) throw new ReviewEngineError("provider_response");
           vectors.push(...embedded.map(normalize));
@@ -333,16 +408,16 @@ export class SemanticIndex {
       this.transaction(() => {
         if (vectors.length) this.db.prepare("INSERT OR IGNORE INTO semantic_meta(key, value) VALUES ('dimensions', ?)").run(String(dimensions));
         const insert = this.db.prepare(
-          "INSERT OR REPLACE INTO semantic_chunks(path, oid, start, content, embedding) VALUES (?, ?, ?, ?, ?)",
+          "INSERT OR REPLACE INTO semantic_chunks(oid, piece, start, content, embedding) VALUES (?, ?, ?, ?, ?)",
         );
-        const markFile = this.db.prepare("INSERT OR IGNORE INTO semantic_files(path, oid) VALUES (?, ?)");
+        const markFile = this.db.prepare("INSERT OR IGNORE INTO semantic_files(oid) VALUES (?)");
         const member = this.db.prepare("INSERT OR REPLACE INTO snapshot_files(snapshot, path, oid) VALUES (?, ?, ?)");
         let vector = 0;
-        for (const { file, chunks: fileChunks } of updates) {
-          markFile.run(file.path, file.oid);
-          for (const chunk of fileChunks) insert.run(chunk.path, file.oid, chunk.start, chunk.content, toBlob(vectors[vector++]));
-          member.run(this.snapshot, file.path, file.oid);
+        for (const [oid, fileChunks] of blobs) {
+          markFile.run(oid);
+          fileChunks.forEach((chunk, piece) => insert.run(oid, piece, chunk.start, chunk.content, toBlob(vectors[vector++])));
         }
+        for (const { path, oid } of members) member.run(this.snapshot, path, oid);
       });
       stats.embedded += updates.length;
       stats.chunks += chunks.length;
@@ -378,9 +453,9 @@ export class SemanticIndex {
     }
     this.db.exec(
       "DELETE FROM semantic_chunks WHERE NOT EXISTS (" +
-      "SELECT 1 FROM snapshot_files f WHERE f.path = semantic_chunks.path AND f.oid = semantic_chunks.oid);" +
+      "SELECT 1 FROM snapshot_files f WHERE f.oid = semantic_chunks.oid);" +
       "DELETE FROM semantic_files WHERE NOT EXISTS (" +
-      "SELECT 1 FROM snapshot_files f WHERE f.path = semantic_files.path AND f.oid = semantic_files.oid);",
+      "SELECT 1 FROM snapshot_files f WHERE f.oid = semantic_files.oid);",
     );
   }
 
@@ -400,27 +475,30 @@ export class SemanticIndex {
     if (!raw) throw new ReviewEngineError("provider_response");
     const target = normalize(raw);
     const exclude = new Set(options.exclude ?? []);
-    const best: Array<{ id: number; score: number }> = [];
+    // The hit's path comes from the snapshot's membership row, so a renamed file is reported under its new
+    // path while the cached vectors stay keyed by content.
+    const best: Array<{ id: number; path: string; score: number }> = [];
     const rows = this.db.prepare(
-      "SELECT c.rowid AS id, c.path AS path, c.embedding AS embedding" +
-      " FROM snapshot_files f JOIN semantic_chunks c ON c.path = f.path AND c.oid = f.oid WHERE f.snapshot = ?",
+      "SELECT c.rowid AS id, f.path AS path, c.embedding AS embedding" +
+      " FROM snapshot_files f JOIN semantic_chunks c ON c.oid = f.oid WHERE f.snapshot = ?",
     ).iterate(this.snapshot);
     for (const row of rows) {
-      if (exclude.has(String(row.path))) continue;
+      const path = String(row.path);
+      if (exclude.has(path)) continue;
       const vector = fromBlob(row.embedding as Uint8Array);
       if (vector.length !== target.length) continue;
       let score = 0;
       for (let index = 0; index < vector.length; index++) score += vector[index] * target[index];
       if (best.length < k || score > best[best.length - 1].score) {
-        best.push({ id: Number(row.id), score });
+        best.push({ id: Number(row.id), path, score });
         best.sort((first, second) => second.score - first.score);
         if (best.length > k) best.pop();
       }
     }
-    const select = this.db.prepare("SELECT path, start, content FROM semantic_chunks WHERE rowid = ?");
-    return best.map(({ id, score }) => {
+    const select = this.db.prepare("SELECT start, content FROM semantic_chunks WHERE rowid = ?");
+    return best.map(({ id, path, score }) => {
       const row = select.get(id)!;
-      return { path: String(row.path), start: Number(row.start), content: String(row.content), score };
+      return { path, start: Number(row.start), content: String(row.content), score };
     });
   }
 }

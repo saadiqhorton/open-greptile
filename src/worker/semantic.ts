@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { dataDir } from './config.ts';
 import {
-  createEmbedder, embeddingProviderFromEnv, indexSnapshot, searchSemantic as searchIndex,
+  cleartextEmbeddingHost, createEmbedder, embeddingProviderFromEnv, indexSnapshot, searchSemantic as searchIndex,
   type Embedder, type SemanticHit,
 } from '../review/semantic.ts';
 import { ReviewEngineError } from '../review/types.ts';
@@ -13,12 +13,23 @@ import { snapshotKey, type SemanticSearch } from '../review/context.ts';
 
 const INDEX_BUDGET_MS = 3 * 60 * 1000;
 let reportedConfig: string | undefined;
+let reportedCleartext: string | undefined;
 
 /** The configured embedder, or undefined when `EMBEDDING_PROVIDER` is unset or invalid. */
 export function configuredEmbedder(env: Record<string, string | undefined> = process.env): Embedder | undefined {
   try {
     const provider = embeddingProviderFromEnv(env);
-    return provider ? createEmbedder(provider) : undefined;
+    if (!provider) return undefined;
+    // Say this once, at startup (main.ts calls this) and on the first request after a change.
+    const cleartext = cleartextEmbeddingHost(provider);
+    if (cleartext && cleartext !== reportedCleartext) {
+      reportedCleartext = cleartext;
+      console.warn(
+        `Embedding API key is sent over cleartext http to ${cleartext}. Anything on the network path can read it; ` +
+        `use an https EMBEDDING_BASE_URL, or a loopback address for a local model.`,
+      );
+    }
+    return createEmbedder(provider);
   } catch (error) {
     const message = error instanceof Error ? error.message : 'invalid embedding settings';
     if (reportedConfig !== message) console.warn(`Semantic index disabled: ${message}. Keyword search stays in use.`);

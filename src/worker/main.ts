@@ -10,6 +10,7 @@ import { listJobs, request } from './remote.ts';
 import { answerForReview } from './chat.ts';
 import { getKnowledge, getOverview, loadReview, saveSettings, setKnowledge, settingsFor } from './store.ts';
 import { receiveWebhook } from './webhook.ts';
+import { configuredEmbedder } from './semantic.ts';
 import { repoKey, type Job } from './types.ts';
 
 const demo = process.argv.includes('--demo');
@@ -305,6 +306,9 @@ const server = createServer((req, res) => {
 server.listen(port, host, () => {
   console.info(`Review dashboard listening on http://${host}:${port}${demo ? ' (demo)' : ''}`);
   if (!demo && !configured) console.info('Worker is paused until Convex and GitHub App settings are configured.');
+  // Reading the embedding settings at startup reports an invalid setting, and a key that would be sent over
+  // cleartext http, before the first review instead of on it (T11).
+  configuredEmbedder();
 });
 if (!demo && configured) runWorker(stop.signal);
 

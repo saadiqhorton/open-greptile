@@ -5,6 +5,8 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createEmbedder, indexSnapshot, searchSemantic, semanticChunks, type Embedder } from "./semantic.ts";
+import { sourceAllowed, SourceIndex } from "./context.ts";
+import { Repository } from "./git.ts";
 
 const directories: string[] = [];
 afterEach(() => {
@@ -61,8 +63,12 @@ function stored(path: string) {
   const db = new DatabaseSync(path);
   try {
     return {
-      files: db.prepare("SELECT path FROM semantic_files ORDER BY path").all().map((row) => String(row.path)),
-      chunks: db.prepare("SELECT path, content FROM semantic_chunks ORDER BY path, start").all() as Array<{ path: string; content: string }>,
+      files: db.prepare("SELECT path FROM snapshot_files WHERE snapshot = ? ORDER BY path").all(SNAPSHOT).map((row) => String(row.path)),
+      // The vector cache is keyed by blob oid, so a chunk's path comes from the snapshot's membership row.
+      chunks: db.prepare(
+        "SELECT f.path AS path, c.content AS content FROM snapshot_files f JOIN semantic_chunks c ON c.oid = f.oid" +
+        " WHERE f.snapshot = ? ORDER BY f.path, c.start",
+      ).all(SNAPSHOT) as Array<{ path: string; content: string }>,
     };
   } finally { db.close(); }
 }
@@ -99,8 +105,11 @@ describe("semantic index challenges: content selection", () => {
 
     r.git("mv", "a/one.ts", "a/renamed.ts");
     r.git("commit", "--quiet", "-m", "mv");
+    fake.calls.length = 0;
     const again = await run(r, fake.embedder);
-    expect(again).toMatchObject({ embedded: 1, removed: 1 });
+    // The content is unchanged, so its vectors move with the file instead of being embedded again (T11).
+    expect(again).toMatchObject({ embedded: 0, removed: 1 });
+    expect(fake.calls).toEqual([]);
     expect(stored(r.index).files).toContain("a/renamed.ts");
     expect(stored(r.index).files).not.toContain("a/one.ts");
     expect(stored(r.index).chunks.filter((chunk) => chunk.path === "a/renamed.ts")).toHaveLength(1);
@@ -111,6 +120,9 @@ describe("semantic index challenges: content selection", () => {
     const r = repo({
       ".env": secret, ".env.json": `{"k":"${secret}"}`, "config/.env.yaml": `k: ${secret}`,
       "secrets/a.ts": secret, "config/secrets.yaml": `k: ${secret}`, "credentials.json": `{"k":"${secret}"}`,
+      "service-account.json": `{"private_key":"${secret}"}`,
+      "gcp/prod-service-account.json": `{"private_key":"${secret}"}`,
+      "config/service_account_key.json": `{"private_key":"${secret}"}`,
       "id_rsa.md": secret, "deploy/server.key": secret, "cert.pem": secret, ".npmrc": secret, ".github/x.yml": secret,
       "node_modules/x/index.js": secret, "src/ok.ts": "export const ok = 1;\n",
     });
@@ -118,6 +130,39 @@ describe("semantic index challenges: content selection", () => {
     await run(r, fake.embedder);
     expect(JSON.stringify(fake.calls)).not.toContain(secret);
     expect(stored(r.index).files).toEqual(["src/ok.ts"]);
+  });
+
+  it("treats service-account json files as secrets in both indexes", async () => {
+    const secret = "serviceAccountPrivateKeyValue";
+    // A service account key is a well-known credential filename, so it is filtered like credentials.json. A
+    // TypeScript file of the same name is source, not a key.
+    const r = repo({
+      "service-account.json": `{"private_key":"${secret}"}`,
+      "deploy/gcp-service-account.json": `{"private_key":"${secret}"}`,
+      "infra/service_account.json": `{"private_key":"${secret}"}`,
+      "src/service-account.ts": "export const token = 'not-a-key';\n",
+    });
+    expect(sourceAllowed("service-account.json")).toBe(false);
+    expect(sourceAllowed("deploy/gcp-service-account.json")).toBe(false);
+    expect(sourceAllowed("infra/service_account.json")).toBe(false);
+    expect(sourceAllowed("infra/service-accounts.json")).toBe(false);
+    expect(sourceAllowed("src/service-account.ts")).toBe(true);
+
+    const fake = words();
+    await run(r, fake.embedder);
+    expect(JSON.stringify(fake.calls)).not.toContain(secret);
+    expect(stored(r.index).files).toEqual(["src/service-account.ts"]);
+
+    // The keyword (FTS5) index shares the same filter.
+    const keyword = new SourceIndex(join(r.directory, "keywords.sqlite"), SNAPSHOT);
+    try {
+      const repository = new Repository(r.directory);
+      await keyword.update(repository, await repository.tree("HEAD"));
+      expect(keyword.search([secret], "")).toEqual([]);
+      expect(keyword.search(["token"], "").map(({ path }) => path)).toEqual(["src/service-account.ts"]);
+    } finally {
+      keyword.close();
+    }
   });
 
   it("stores odd paths verbatim", async () => {
