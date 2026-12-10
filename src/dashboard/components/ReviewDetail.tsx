@@ -144,7 +144,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
               {allFindings.map((finding, index) => (
                 <li className="finding-card" key={`${finding.path}:${finding.line}:${index}`} data-severity={finding.severity}>
                   <div className="finding-title">
-                    <span className="badge" data-tone={finding.severity === "high" || finding.severity === "critical" ? "error" : "attention"}>{finding.severity}</span>
+                    <span className="badge" data-tone={finding.severity === "P0" || finding.severity === "P1" ? "error" : "attention"}>{finding.severity}</span>
                     {index >= review.findings.length && <span className="badge">Outside diff</span>}
                     <strong>{finding.title}</strong>
                   </div>

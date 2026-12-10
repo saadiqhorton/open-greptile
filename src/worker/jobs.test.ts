@@ -38,7 +38,7 @@ const job: Job = {
   head: '1'.repeat(40), installationId: 1, status: 'running', createdAt: 0,
 };
 const finding = {
-  severity: 'high', path: 'src/private.ts', body: 'private code and finding',
+  severity: 'P1', path: 'src/private.ts', body: 'private code and finding',
   title: 'Bad total', side: 'RIGHT', line: 12,
 };
 
@@ -63,7 +63,7 @@ describe('worker and coordinator boundary', () => {
       ['renew', { id: 'job', lease: 'lease' }],
       ['finish', {
         id: 'job', lease: 'lease', status: 'completed', findingCount: 1,
-        severityCounts: { critical: 0, high: 1, medium: 0, low: 0 }, reviewId: undefined,
+        severityCounts: { p0: 0, p1: 1, p2: 0 }, reviewId: undefined,
       }],
     ]);
   });

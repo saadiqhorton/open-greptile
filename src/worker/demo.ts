@@ -40,8 +40,8 @@ export const demoJobs: Job[] = [
 
 export function demoReview(job: Job): ReviewResult {
   const findings: ReviewResult['findings'] = [
-    { path: 'src/orders/reconcile.ts', line: 74, side: 'RIGHT', severity: 'high', title: 'A retried order can be charged twice', body: 'The queue retries reconcileOrder after an acknowledgement timeout. The previous request used the order ID as its idempotency key. The new call uses the attempt ID, so a retry creates a distinct charge.', suggestion: 'Use the stable order ID as the payment idempotency key.' },
-    { path: 'src/orders/record.ts', line: 32, side: 'RIGHT', severity: 'medium', title: 'A zero-amount adjustment becomes undefined', body: 'The normalization step drops zero before the ledger adapter validates the amount. Zero is a valid adjustment when a previously recorded discount is cleared.', suggestion: 'Use a nullish check so a numeric zero is preserved.' },
+    { path: 'src/orders/reconcile.ts', line: 74, side: 'RIGHT', severity: 'P1', title: 'A retried order can be charged twice', body: 'The queue retries reconcileOrder after an acknowledgement timeout. The previous request used the order ID as its idempotency key. The new call uses the attempt ID, so a retry creates a distinct charge.', suggestion: 'Use the stable order ID as the payment idempotency key.' },
+    { path: 'src/orders/record.ts', line: 32, side: 'RIGHT', severity: 'P2', title: 'A zero-amount adjustment becomes undefined', body: 'The normalization step drops zero before the ledger adapter validates the amount. Zero is a valid adjustment when a previously recorded discount is cleared.', suggestion: 'Use a nullish check so a numeric zero is preserved.' },
   ];
   const extras = job.findingCount ? { diagram: demoDiagram, draftTests: demoDraftTests } : {};
   return {
@@ -52,11 +52,18 @@ export function demoReview(job: Job): ReviewResult {
   };
 }
 
-const demoDiagram = `flowchart LR
-  Queue[Retry queue] --> Reconcile[reconcileOrder]
-  Reconcile --> Charge[Payment provider]
-  Reconcile --> Record[recordAdjustment]
-  Record --> Ledger[(Ledger)]`;
+// P1-08: a multi-file change gets a sequence diagram; the renderer falls back to
+// text when a model returns something unsafe or oversized.
+const demoDiagram = `sequenceDiagram
+  participant Q as Retry queue
+  participant R as reconcileOrder
+  participant P as Payment provider
+  participant L as Ledger
+  Q->>R: retry(order-42, attempt 2)
+  R->>P: charge(idempotencyKey)
+  P-->>R: charge accepted
+  R->>L: recordAdjustment(amount)
+  L-->>R: recorded`;
 
 const demoDraftTests = `import { describe, expect, it } from "vitest";
 import { reconcileOrder } from "../src/orders/reconcile";

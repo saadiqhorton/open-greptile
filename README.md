@@ -50,6 +50,33 @@ Expose `/github/webhook` through a tunnel or reverse proxy so GitHub can reach t
 
 The worker reads trusted rules from the base revision. Place project instructions in `AGENTS.md` or `.greptile/rules.md`. See the dashboard for locally editable maintainer notes. Set `REVIEW_EXTRAS=true` to request diagrams and draft tests. Use `REVIEW_RELATED_REPOS_JSON` to map a GitHub repository to explicitly selected local related checkouts on the worker machine. The example env file shows the expected format.
 
+### Review output on GitHub
+
+Findings use `P0`, `P1` and `P2` everywhere: the model schema, stored reviews, the dashboard, inline comments and the badge. `P0` is a critical regression, `P1` is a likely user-visible regression and `P2` is a smaller but real defect. Reviews stored before the change (`critical`/`high`/`medium`/`low`) are mapped on read: `critical` → `P0`, `high` → `P1`, and both `medium` and `low` → `P2`.
+
+A suggestion is posted as a one-click GitHub suggestion block only when it is a single line, the finding anchors to an added line on the right side of the diff, and that line is in the patch. A multi-line suggestion, a deletion, or an outside-diff finding keeps a plain **Suggested fix** paragraph.
+
+The review body is configurable from the base revision's `.greptile/config.json`. Every section takes a boolean (`true`/`false`) or an object with `enabled` and `collapsed`:
+
+```json
+{
+  "summary": {
+    "text": { "enabled": true, "collapsed": false },
+    "findings": { "enabled": true, "collapsed": true },
+    "confidence": true,
+    "diagram": { "enabled": true, "collapsed": true },
+    "badge": false,
+    "target": "review"
+  }
+}
+```
+
+- `text` is the model's summary, `findings` is the findings table, `confidence` is the score out of five, and `diagram` is the Mermaid sequence diagram (a flowchart is also accepted). The diagram section is collapsed by default; the others are open.
+- A `collapsed` section still renders, inside a GitHub `<details>` block.
+- `target` is `review` (default), `description` or `both`. A top-level `summaryTarget` is accepted too, matching the roadmap's name, and `summary.target` wins when both are present. `description` writes the summary into the PR description, between `<!-- open-greptile:summary:start -->` and `<!-- open-greptile:summary:end -->` markers. Human-written text outside the markers is preserved, and a later review replaces the block instead of appending another one. Inline finding comments are always posted as a review.
+- `badge: true` embeds the badge image when `PUBLIC_URL` is set to the worker's public origin, for example `https://reviews.example.com`. Set `DASHBOARD_ALLOWED_HOSTS` to that host as well, so the badge request passes the host check. `GET /badge/<owner>/<repo>/<pr>.svg` returns a shields-style SVG with the verdict, the finding count and the highest P-level. It is cached for a minute and contains no path, title or source text, so it is safe to serve unauthenticated.
+- Settings cascade from the repository root to the nearest `.greptile/config.json` that applies to a changed file, like ignore patterns and rules. Changes take effect on the next review.
+
 In automatic mode, a repository collaborator can reply to a bot-authored inline comment and mention the bot to ask a follow-up. The worker uses the question, existing finding, and nearby diff context. GitHub reactions on previous findings inform subsequent review prompts for that repository.
 
 ### Semantic index (optional)

@@ -119,7 +119,9 @@ test("hostile Markdown and HTML payloads never execute or leave dangerous nodes"
   await renderTour(page, "plain text");
   const baseline = await page.evaluate(() => document.querySelectorAll("#root script, #root img:not(.diagram-image), #root iframe, #root form, #root object, #root embed, #root svg, body > script:not([type=module]), body > iframe, body > img").length);
   const requests: string[] = [];
-  page.on("request", (request) => { if (!request.url().startsWith("http://127.0.0.1:4317")) requests.push(request.url()); });
+  // Derive the origin so the check also works when the demo runs on another port.
+  const origin = new URL(page.url()).origin;
+  page.on("request", (request) => { if (!request.url().startsWith(origin)) requests.push(request.url()); });
 
   for (const [name, payload] of Object.entries(payloads)) {
     const tour = await renderTour(page, `Safe **bold**\n\n${payload}\n\nTail *ok*`);

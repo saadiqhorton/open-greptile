@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
 import type { Doc } from "./_generated/dataModel";
-import { errorCodeValidator, finishStatus, pullIdentity, severityCounts } from "./schema";
+import { errorCodeValidator, finishStatus, normalizeSeverityCounts, pullIdentity, severityCounts } from "./schema";
 
 type Job = Doc<"reviewJobs">;
 
@@ -19,7 +19,7 @@ function jobView(job: Job, leased = false) {
     id: _id, owner, repo, number, head, installationId, status, createdAt, updatedAt,
     attempts, generation, repositoryId,
     ...(findingCount === undefined ? {} : { findingCount }),
-    ...(severityCounts === undefined ? {} : { severityCounts }),
+    ...(severityCounts === undefined ? {} : { severityCounts: normalizeSeverityCounts(severityCounts) }),
     ...(commentId === undefined ? {} : { commentId, parentCommentId }),
     ...(reviewId === undefined ? {} : { reviewId }),
     ...(errorCode === undefined ? {} : { errorCode }),

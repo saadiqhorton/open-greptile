@@ -1,3 +1,6 @@
+import type { Severity } from "./severity.ts";
+import type { SummarySettings } from "./summary.ts";
+
 export type Provider =
   | { kind: "codex-agent" | "claude-code"; model?: string }
   | { kind: "ollama"; model: string; baseUrl?: string; apiKey?: string }
@@ -9,7 +12,7 @@ export interface SourceLocation {
 }
 
 export interface Finding extends SourceLocation {
-  severity: "critical" | "high" | "medium" | "low";
+  severity: Severity;
   title: string;
   body: string;
   suggestion?: string;
@@ -29,6 +32,8 @@ export interface ReviewResult {
   diagram?: string;
   draftTests?: string;
   knowledgeOverview?: string;
+  /** The summary configuration in effect for this review (P1-07, P1-09). */
+  summarySettings?: SummarySettings;
 }
 
 export interface RelatedRepository {

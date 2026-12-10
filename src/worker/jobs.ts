@@ -5,6 +5,7 @@ import { request } from './remote.ts';
 import { getKnowledge, reviewFeedback, saveOverview, saveReview, settingsFor } from './store.ts';
 import { keywordIndexPath, semanticRetriever, snapshotKey, updateSemanticIndex } from './semantic.ts';
 import { ReviewEngineError, runReview } from '../review/index.ts';
+import { severityCounts as countSeverities } from '../review/severity.ts';
 import { repoKey, type Job, type StoredReview } from './types.ts';
 
 const relatedSchema = z.record(z.string(), z.array(z.object({ label: z.string(), repositoryPath: z.string(), ref: z.string().optional() })).max(4));
@@ -75,8 +76,7 @@ export async function processJob(job: Job) {
     if (result.knowledgeOverview) saveOverview(job.owner, job.repo, result.knowledgeOverview);
     const allFindings = [...result.findings, ...result.outsideDiff];
     const findingCount = allFindings.length;
-    const severityCounts = { critical: 0, high: 0, medium: 0, low: 0 };
-    for (const finding of allFindings) severityCounts[finding.severity]++;
+    const severityCounts = countSeverities(allFindings);
     const reviewId = publicationMode === 'automatic' && findingCount
       ? await publishReview(job, finalReview, renew)
       : undefined;

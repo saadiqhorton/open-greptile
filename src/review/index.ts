@@ -5,6 +5,8 @@ import {
 } from "./context.ts";
 import { ReviewPolicy } from "./policy.ts";
 import { answerReviewQuestion, modelReview, type ModelResponse } from "./providers.ts";
+import { severityRank, severityWeight } from "./severity.ts";
+import { defaultSummarySettings } from "./summary.ts";
 import type { Finding, InlineFinding, ReviewOptions, ReviewResult } from "./types.ts";
 
 export { answerReviewQuestion } from "./providers.ts";
@@ -20,7 +22,7 @@ const MAX_FILE_CHARS = 10000;
 const SNIPPETS_PER_FILE = 4;
 const MAX_CHAT_SNIPPETS = 6;
 const MAX_CHAT_CONTEXT_CHARS = 4000;
-const SEVERITY = { critical: 4, high: 3, medium: 2, low: 1 };
+const MAX_DIAGRAM_SOURCE = 8_000;
 
 export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
   const repository = new Repository(options.repositoryPath, options.signal);
@@ -72,6 +74,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
       outsideDiff: [],
       filesReviewed: 0,
       knowledgeOverview,
+      summarySettings: policy.summary([]),
     };
   }
 
@@ -115,6 +118,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
     ...await policy.contextFiles(repository, headTree, reviewedPaths),
     ...await repositoryKnowledge(repository, rulesTree, (path) => policy.allowed(path)),
   ].slice(0, 6).map(({ title, content }) => ({ title: title.slice(0, 120), content: content.slice(0, 2000) }));
+  const summarySettings = policy.summary(patches.map(({ file }) => file.path));
   const result = await modelReview(options.provider, JSON.stringify({
     patches: patches.map(({ file, text }) => ({ path: file.path, diff: text })),
     context: snippets,
@@ -122,10 +126,11 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
     rules,
     knowledge,
     ciEvidence: options.ciEvidence?.slice(0, 6000),
+    diagramRequested: summarySettings.sections.diagram.enabled && patches.length > 1,
     extrasRequested: options.extras === true,
   }), options.signal);
 
-  return { ...verifyResult(patches, snippets, result, policy, skipped, options.extras === true), knowledgeOverview };
+  return { ...verifyResult(patches, snippets, result, policy, skipped, options.extras === true, summarySettings), knowledgeOverview };
 }
 
 export async function answerPullRequestQuestion(options: {
@@ -239,13 +244,14 @@ function verifyResult(
   policy: ReviewPolicy,
   skipped: number,
   extras: boolean,
+  summarySettings = defaultSummarySettings(),
 ): ReviewResult {
   const patchByPath = new Map(patches.map((patch) => [patch.file.path, patch]));
   const findings: InlineFinding[] = [];
   const outsideDiff: Finding[] = [];
   const seen = new Set<string>();
   let rejected = 0;
-  const sorted = response.findings.slice(0, 100).sort((a, b) => SEVERITY[b.severity] - SEVERITY[a.severity]);
+  const sorted = response.findings.slice(0, 100).sort((a, b) => severityRank[a.severity] - severityRank[b.severity]);
 
   for (const finding of sorted) {
     if (findings.length + outsideDiff.length >= 5) break;
@@ -270,7 +276,7 @@ function verifyResult(
       rejected++;
       continue;
     }
-    if (SEVERITY[finding.severity] < policy.minimumSeverity(finding.path)) continue;
+    if (severityRank[finding.severity] > severityRank[policy.minimumSeverity(finding.path)]) continue;
     const key = JSON.stringify([finding.path, finding.side, finding.line]);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -287,7 +293,7 @@ function verifyResult(
     else findings.push({ ...normalized, side: finding.side });
   }
 
-  const highest = Math.max(0, ...[...findings, ...outsideDiff].map(({ severity }) => SEVERITY[severity]));
+  const highest = Math.max(0, ...[...findings, ...outsideDiff].map(({ severity }) => severityWeight[severity]));
   const hasFindings = highest > 0;
   const summary = response.summary.trim().slice(0, 1200) || "Reviewed the changed source and relevant repository context.";
   const coverage = skipped ? ` ${skipped} changed file(s) were outside the review limits.` : "";
@@ -300,8 +306,14 @@ function verifyResult(
     findings,
     outsideDiff,
     filesReviewed: patches.length,
-    diagram: extras && /^(?:flowchart|graph)\s/.test(response.diagram?.trim() ?? "") ? response.diagram?.trim().slice(0, 4000) : undefined,
+    // The renderer (GitHub) and the dashboard decide whether the source is safe
+    // and small enough to draw; oversized or unsafe source degrades to text.
+    diagram: (extras || summarySettings.sections.diagram.enabled) &&
+      /^(?:sequenceDiagram|flowchart|graph)\b/.test(response.diagram?.trim() ?? "")
+      ? response.diagram?.trim().slice(0, MAX_DIAGRAM_SOURCE)
+      : undefined,
     draftTests: extras ? response.draftTests?.trim().slice(0, 4000) || undefined : undefined,
+    summarySettings,
   };
 }
 

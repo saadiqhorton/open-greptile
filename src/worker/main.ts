@@ -4,6 +4,7 @@ import { resolve, extname, sep } from 'node:path';
 import { z } from 'zod';
 import { coordinator, defaultProvider, github, mode as defaultMode, providers } from './config.ts';
 import { demoJobs, demoReview } from './demo.ts';
+import { badgeFacts, BadgeCache, renderBadge } from './badge.ts';
 import { installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, WorkerError } from './github.ts';
 import { runKey, runWorker } from './jobs.ts';
 import { listJobs, request } from './remote.ts';
@@ -21,6 +22,15 @@ const dashboardHosts = new Set([
   ...(process.env.DASHBOARD_ALLOWED_HOSTS ?? '').split(',').map((value) => value.trim().toLowerCase()).filter(Boolean),
 ]);
 const configured = coordinator.success && github.success;
+const publicUrl = process.env.PUBLIC_URL;
+if (publicUrl) {
+  try {
+    dashboardHosts.add(new URL(publicUrl).host.toLowerCase());
+  } catch {
+    console.warn('PUBLIC_URL is not a valid URL; badge embeds stay disabled.');
+  }
+}
+const badgeCache = new BadgeCache();
 const dist = resolve('dist');
 const stop = new AbortController();
 const contentTypes: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
@@ -274,6 +284,51 @@ async function webhook(req: IncomingMessage, res: ServerResponse) {
   return respond(res, outcome.status, { error: 'invalid_webhook' });
 }
 
+/**
+ * A public, unauthenticated badge for one review (P1-10). It carries the verdict,
+ * the finding count and the highest P-level, never a path or any source text.
+ */
+async function badge(req: IncomingMessage, res: ServerResponse, url: URL) {
+  if (req.method !== 'GET') return respond(res, 405, { error: 'method_not_allowed' });
+  const match = /^\/badge\/([\w.-]+)\/([\w.-]+)\/([1-9]\d{0,8})\.svg$/.exec(url.pathname);
+  if (!match || ['.', '..'].includes(match[1]) || ['.', '..'].includes(match[2])) return respond(res, 404, { error: 'review_not_found' });
+  const [, owner, repo, number] = match;
+  const key = repoKey(owner, repo) + '/' + number;
+  const cached = badgeCache.get(key);
+  if (cached) {
+    if (req.headers['if-none-match'] === cached.etag) {
+      res.writeHead(304, { 'cache-control': 'public, max-age=60', etag: cached.etag });
+      res.end();
+      return;
+    }
+    res.writeHead(200, {
+      'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'public, max-age=60',
+      etag: cached.etag, 'x-content-type-options': 'nosniff',
+    });
+    res.end(cached.body);
+    return;
+  }
+  const job = (await history()).find((item) => repoKey(item.owner, item.repo) === repoKey(owner, repo) && item.number === Number(number));
+  const result = job && job.status === 'completed' && (demo ? demoReview(job) : loadReview(runKey(job)));
+  if (!job || !result) return respond(res, 404, { error: 'review_not_found' });
+  const facts = badgeFacts(result);
+  const value = {
+    body: renderBadge(facts),
+    etag: `"${job.head.slice(0, 12)}-${facts.verdict}-${facts.findings}-${facts.highest ?? 'none'}"`,
+  };
+  badgeCache.set(key, value);
+  if (req.headers['if-none-match'] === value.etag) {
+    res.writeHead(304, { 'cache-control': 'public, max-age=60', etag: value.etag });
+    res.end();
+    return;
+  }
+  res.writeHead(200, {
+    'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'public, max-age=60',
+    etag: value.etag, 'x-content-type-options': 'nosniff',
+  });
+  res.end(value.body);
+}
+
 async function handle(req: IncomingMessage, res: ServerResponse) {
   if (new URL(req.url ?? '/', 'http://worker').pathname === '/github/webhook') return await webhook(req, res);
   const host = req.headers.host?.toLowerCase();
@@ -285,6 +340,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   res.setHeader('x-content-type-options', 'nosniff');
   res.setHeader('referrer-policy', 'no-referrer');
   if (url.pathname.startsWith('/api/')) return await api(req, res, url);
+  if (url.pathname.startsWith('/badge/')) return await badge(req, res, url);
   if (req.method !== 'GET') return respond(res, 405, { error: 'method_not_allowed' });
   const asset = resolve(dist, '.' + url.pathname);
   if (asset !== dist && !asset.startsWith(dist + sep)) return respond(res, 404, { error: 'route_not_found' });

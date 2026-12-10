@@ -133,7 +133,7 @@ describe('semantic index on the worker', () => {
     }
     expect(mocks.request).toHaveBeenLastCalledWith('finish', {
       id: 'job', lease: 'lease', status: 'completed', findingCount: 0,
-      severityCounts: { critical: 0, high: 0, medium: 0, low: 0 }, reviewId: undefined,
+      severityCounts: { p0: 0, p1: 0, p2: 0 }, reviewId: undefined,
     });
 
     // The query helper reads the same local index.

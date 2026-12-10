@@ -2,7 +2,7 @@ import { vMcpUser, type McpUser } from "@convex-dev/mcp";
 import { ConvexError, v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import { internalQuery } from "./_generated/server";
-import { jobStatus, severityCounts } from "./schema";
+import { jobStatus, normalizeSeverityCounts, severityCounts } from "./schema";
 
 export const mcpPrincipal = "instance-admin";
 export const reviewReadScope = "reviews:read";
@@ -40,7 +40,7 @@ function metadata(job: Doc<"reviewJobs">) {
     pullRequestUrl,
     ...(reviewId === undefined ? {} : { reviewUrl: pullRequestUrl + "#pullrequestreview-" + reviewId }),
     ...(findingCount === undefined ? {} : { findingCount }),
-    ...(severityCounts === undefined ? {} : { severityCounts }),
+    ...(severityCounts === undefined ? {} : { severityCounts: normalizeSeverityCounts(severityCounts) }),
   };
 }
 

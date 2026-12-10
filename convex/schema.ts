@@ -36,12 +36,36 @@ export const errorCodes = [
 
 export const errorCodeValidator = v.union(...errorCodes.map((code) => v.literal(code)));
 
+// P0/P1/P2 is the current vocabulary (P1-05). The four legacy keys stay optional
+// so documents written before the change still validate; reads normalize them.
 export const severityCounts = v.object({
-  critical: v.number(),
-  high: v.number(),
-  medium: v.number(),
-  low: v.number(),
+  p0: v.optional(v.number()),
+  p1: v.optional(v.number()),
+  p2: v.optional(v.number()),
+  critical: v.optional(v.number()),
+  high: v.optional(v.number()),
+  medium: v.optional(v.number()),
+  low: v.optional(v.number()),
 });
+
+export interface StoredSeverityCounts {
+  p0?: number;
+  p1?: number;
+  p2?: number;
+  critical?: number;
+  high?: number;
+  medium?: number;
+  low?: number;
+}
+
+/** Maps the pre-P1-05 counts on read; medium and low both become P2. */
+export function normalizeSeverityCounts(counts: StoredSeverityCounts) {
+  const p0 = counts.p0 ?? counts.critical;
+  const p1 = counts.p1 ?? counts.high;
+  const p2 = counts.p2 ?? ((counts.medium ?? 0) + (counts.low ?? 0) || undefined);
+  if (p0 === undefined && p1 === undefined && p2 === undefined) return undefined;
+  return { p0: p0 ?? 0, p1: p1 ?? 0, p2: p2 ?? 0 };
+}
 
 export const pullIdentity = {
   repositoryId: v.number(),

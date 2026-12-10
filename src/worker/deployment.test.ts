@@ -166,7 +166,7 @@ async function contractChange() {
 }
 
 const contractFinding = {
-  path: 'lib/rates.ts', line: 2, side: 'RIGHT', severity: 'high', title: 'Rate is now a string',
+  path: 'lib/rates.ts', line: 2, side: 'RIGHT', severity: 'P1', title: 'Rate is now a string',
   body: 'billing.ts adds 5 to this value, which now concatenates instead of adding.',
   evidence: "return '120';", suggestion: null,
 };
@@ -202,7 +202,7 @@ describe('README deployment checks', () => {
 
     const [stored] = await history();
     expect(stored).toMatchObject({ status: 'completed', findingCount: 1, reviewId: 9001 });
-    expect(stored.severityCounts).toEqual({ critical: 0, high: 1, medium: 0, low: 0 });
+    expect(stored.severityCounts).toEqual({ p0: 0, p1: 1, p2: 0 });
     // Convex holds job metadata only.
     expect(JSON.stringify(await convex.run((ctx) => ctx.db.query('reviewJobs').collect())))
       .not.toMatch(/calculateFinalRate|Rate is now a string|billing\.ts/);

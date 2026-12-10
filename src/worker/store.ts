@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { dataDir } from './config.ts';
+import { migrateReviewSeverities } from '../review/severity.ts';
 import { repoKey, type RepoSettings, type StoredReview } from './types.ts';
 
 const db = new DatabaseSync(join(dataDir, 'worker.sqlite'));
@@ -20,7 +21,10 @@ export function saveReview(id: string, result: StoredReview) {
 
 export function loadReview(id: string): StoredReview | undefined {
   const row = db.prepare('SELECT result FROM reviews WHERE id = ?').get(id);
-  return row && JSON.parse(String(row.result)) as StoredReview;
+  if (!row) return undefined;
+  // Reviews stored before P1-05 use critical/high/medium/low. Map on read so the
+  // dashboard and the GitHub body never have to know about the old labels.
+  return migrateReviewSeverities(JSON.parse(String(row.result)) as StoredReview);
 }
 
 export function settingsFor(owner: string, repo: string): RepoSettings {

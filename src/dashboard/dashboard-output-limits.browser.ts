@@ -177,7 +177,7 @@ test("rendered Markdown tables keep their own styling, not the legacy table rule
   const tour = await openTour(page, [
     "| Finding | Severity |",
     "| --- | --- |",
-    "| A retried order can be charged twice | high |",
+    "| A retried order can be charged twice | P1 |",
   ].join("\n"));
   const header = tour.locator("table thead th").first();
   await expect(header).toHaveText("Finding");
