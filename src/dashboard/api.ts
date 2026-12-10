@@ -18,6 +18,8 @@ export interface Job {
   draft?: boolean;
   /** The filter that skipped this pull request, from the worker. */
   filterReason?: string;
+  /** Why the job failed, in the worker's words: the stage and the API message. */
+  failureReason?: string;
 }
 
 export interface Worker {
@@ -139,7 +141,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
       chat_unavailable: "The PR chat could not reach the review provider. Check provider credentials and retry.",
       tour_unavailable: "The code tour could not be generated. Check provider credentials and retry.",
       stale_revision: "This pull request has new commits. Rerun the review before using its chat or tour.",
-      preview_unavailable: "The rule tester needs a reviewed repository on this worker. Review a pull request first.",
+      preview_unavailable: "The rule tester could not read this repository's configuration. Check that the worker can reach GitHub for it, then retry.",
     };
     throw new Error(messages[body.error ?? ""] ?? `The worker returned HTTP ${response.status}.`);
   }

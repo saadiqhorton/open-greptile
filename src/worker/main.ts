@@ -5,17 +5,21 @@ import { z } from 'zod';
 import { coordinator, dataDir, defaultProvider, github, mode as defaultMode, providers } from './config.ts';
 import { demoJobs, demoPolicy, demoReview, demoTimings } from './demo.ts';
 import { badgeFacts, BadgeCache, renderBadge, reviewJobFor } from './badge.ts';
-import { installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, WorkerError } from './github.ts';
+import { defaultBranchHead, installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, WorkerError } from './github.ts';
+import { repositoryPolicy as policyForRepository } from './policy-source.ts';
 import { runKey, runWorker } from './jobs.ts';
 import { listJobs, request } from './remote.ts';
+import { errorDetail, redact } from './redact.ts';
 import { answerForReview } from './chat.ts';
-import { getKnowledge, getOverview, loadBadge, loadFilterReason, loadReview, saveSettings, setKnowledge, settingsFor } from './store.ts';
+import {
+  clearFailureReason, getKnowledge, getOverview, loadBadge, loadFailureReason, loadFilterReason, loadReview, saveSettings,
+  setKnowledge, settingsFor,
+} from './store.ts';
 import { reviewFiles } from './review-files.ts';
 import { receiveWebhook } from './webhook.ts';
 import { configuredEmbedder } from './semantic.ts';
 import { slowReviewMs, summarizeTimings, timingStats } from './timings.ts';
 import { repoKey, type Job } from './types.ts';
-import { Repository } from '../review/git.ts';
 import { ReviewPolicy } from '../review/policy.ts';
 import { policyPreview } from '../review/preview.ts';
 
@@ -75,11 +79,17 @@ async function history() {
   if (demo) return demoJobs;
   if (!configured) return [];
   const jobs = await listJobs();
-  // The reason a job was filtered is worker data: the coordinator stores the
-  // outcome, not the rule that produced it (P2-03).
+  // The reason a job was filtered, and the reason it failed, are worker data: the
+  // coordinator stores the outcome and the fixed error code, not the explanation
+  // (P2-03, first-run doctor).
   return jobs.map((job) => {
     const filterReason = loadFilterReason(job.id);
-    return filterReason ? { ...job, filterReason } : job;
+    const failureReason = job.status === 'failed' ? loadFailureReason(job.id) : undefined;
+    return {
+      ...job,
+      ...(filterReason ? { filterReason } : {}),
+      ...(failureReason ? { failureReason } : {}),
+    };
   });
 }
 
@@ -94,24 +104,18 @@ function historyLimit(value: string | null) {
 }
 
 /**
- * The policy in force for a repository, read from the head of its newest review.
- * The worker keeps a bare clone per repository, so the tester sees the same
- * config a review would (P2-06).
+ * The policy in force for a repository, read from the head of its newest review,
+ * or from the default branch before the repository's first review.
  */
 async function repositoryPolicy(owner: string, repo: string) {
-  if (!/^[\w-]+$/.test(owner) || !/^[\w.-]+$/.test(repo) || ['.', '..'].includes(repo)) return undefined;
   const jobs = (await history()).filter((job) => repoKey(job.owner, job.repo) === repoKey(owner, repo));
-  const job = jobs.find((item) => item.status === 'completed') ?? jobs[0];
-  if (!job) return undefined;
-  try {
-    const repository = new Repository(resolve(dataDir, 'git', owner.toLowerCase(), repo.toLowerCase()));
-    const head = await repository.resolve(job.head);
-    const policy = new ReviewPolicy();
-    await policy.load(repository, await repository.tree(head));
-    return policy;
-  } catch {
-    return undefined;
-  }
+  return policyForRepository({
+    owner,
+    repo,
+    jobs,
+    repositoryPath: resolve(dataDir, 'git', owner.toLowerCase(), repo.toLowerCase()),
+    ...(!demo && configured ? { defaultBranch: async () => (await defaultBranchHead(owner, repo)).ref } : {}),
+  });
 }
 
 async function dashboardRepos() {
@@ -149,7 +153,15 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   if (method === 'POST' && path === '/api/policy/preview') {
     // The rule tester answers from the policy alone, with no model call (P2-06).
     const { owner, repo, diff } = await parseBody(req, previewSchema);
-    const policy = demo ? await demoPolicy() : await repositoryPolicy(owner, repo);
+    let policy: ReviewPolicy | undefined;
+    try {
+      policy = demo ? await demoPolicy() : await repositoryPolicy(owner, repo);
+    } catch (error) {
+      // The reason is worker-side and carries no configuration content.
+      const reason = error instanceof WorkerError ? error.detail ?? error.code : 'the repository configuration could not be read';
+      console.warn(`The rule tester could not read ${owner}/${repo}: ${redact(errorDetail(error))}`);
+      return respond(res, 409, { error: 'preview_unavailable', reason });
+    }
     if (!policy) return respond(res, 409, { error: 'preview_unavailable' });
     return respond(res, 200, policyPreview(policy, diff));
   }
@@ -289,6 +301,9 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
       job.reviewId = undefined;
       job.generation += 1;
     } else {
+      // A rerun starts from a clean diagnostic slate; a stale reason would
+      // describe the previous attempt on the next result.
+      clearFailureReason(id);
       await request('rerun', { id });
     }
     return respond(res, 200, { ok: true });

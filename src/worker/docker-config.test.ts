@@ -10,12 +10,16 @@ const override = read('scripts/compose.smoke.yaml');
 const script = read('scripts/docker-smoke.sh');
 const dockerfile = read('Dockerfile');
 const config = read('src/worker/config.ts');
+const configSchema = read('src/worker/config-schema.ts');
 const main = read('src/worker/main.ts');
 
 describe('docker smoke configuration', () => {
   it('uses one secret path and the env var the worker config reads', () => {
     const envName = 'GITHUB_PRIVATE_KEY_FILE';
-    expect(config).toContain(`process.env.${envName}`);
+    // The variable is read in the pure schema module, which config.ts and the
+    // doctor both use, so the worker and its preflight cannot drift.
+    expect(configSchema).toContain(`env.${envName}`);
+    expect(config).toContain('githubConfig(process.env)');
     const secretPath = compose.match(new RegExp(`${envName}: (\\S+)`))?.[1];
     expect(secretPath).toBe('/run/secrets/github_app_key');
     expect(compose).toMatch(/secrets:\n\s+- github_app_key/);

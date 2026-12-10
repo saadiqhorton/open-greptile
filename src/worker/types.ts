@@ -24,6 +24,8 @@ export interface Job {
   draft?: boolean;
   /** Why this job finished as `filtered`. Worker data, merged in by the worker (P2-03). */
   filterReason?: string;
+  /** Why this job failed, in the operator's words. Worker data, never sent to Convex. */
+  failureReason?: string;
   commentId?: number;
   parentCommentId?: number;
 }

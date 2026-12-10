@@ -1,0 +1,154 @@
+import { z } from 'zod';
+
+/**
+ * The configuration vocabulary, with no import-time side effects.
+ *
+ * `config.ts` reads the environment once at import, creates the data directory
+ * and probes the subscription agents. The checks that must explain a broken
+ * configuration (the doctor, and the friendly `MODEL_PROVIDER` error) need the
+ * same names and rules without those side effects, so they live here.
+ */
+
+export const providerNames = ['ollama', 'openai', 'anthropic', 'codex-agent', 'claude-code'] as const;
+export type ProviderId = (typeof providerNames)[number];
+
+export const providerLabels: Record<ProviderId, string> = {
+  ollama: 'Ollama',
+  openai: 'OpenAI API',
+  anthropic: 'Anthropic API',
+  'codex-agent': 'Codex (ChatGPT subscription)',
+  'claude-code': 'Claude Code',
+};
+
+export const reviewModes = ['preview', 'automatic'] as const;
+export type ReviewMode = (typeof reviewModes)[number];
+
+/**
+ * The provider the worker reviews with. An unknown value is a configuration
+ * mistake, not a crash: the message names the variable, the value and the
+ * accepted values, and every caller can print it as-is.
+ */
+export function parseProviderName(value: string | undefined): ProviderId {
+  const name = (value ?? '').trim() || 'ollama';
+  if (!(providerNames as readonly string[]).includes(name)) {
+    throw new Error(
+      `MODEL_PROVIDER is ${JSON.stringify(value)}, which is not a provider. ` +
+      `Set it to one of: ${providerNames.join(', ')}.`,
+    );
+  }
+  return name as ProviderId;
+}
+
+export function parseReviewMode(value: string | undefined): ReviewMode {
+  return value === 'automatic' ? 'automatic' : 'preview';
+}
+
+export const coordinatorSchema = z.object({
+  url: z.url(),
+  token: z.string().min(32),
+});
+
+export const githubSchema = z.object({
+  appId: z.coerce.number().int().positive(),
+  installationId: z.coerce.number().int().positive(),
+  privateKeyFile: z.string().min(1),
+});
+
+export type CoordinatorConfig = z.infer<typeof coordinatorSchema>;
+export type GithubConfig = z.infer<typeof githubSchema>;
+
+export const coordinatorConfig = (env: Record<string, string | undefined>) => coordinatorSchema.safeParse({
+  url: env.CONVEX_SITE_URL,
+  token: env.WORKER_TOKEN,
+});
+
+export const githubConfig = (env: Record<string, string | undefined>) => githubSchema.safeParse({
+  appId: env.GITHUB_APP_ID,
+  installationId: env.GITHUB_INSTALLATION_ID,
+  privateKeyFile: env.GITHUB_PRIVATE_KEY_FILE,
+});
+
+/**
+ * The variables a provider cannot work without, with the defaults the worker
+ * already applies for the rest.
+ *
+ * `ANTHROPIC_MODEL` is included because the worker treats a key without a model
+ * as an unavailable provider (see `getProvider`), even though the README calls
+ * the model optional. `OLLAMA_MODEL`, `OPENAI_MODEL`, `CODEX_BIN` and
+ * `CLAUDE_BIN` all have defaults, so their absence is not a configuration error.
+ */
+export function requiredProviderEnv(provider: ProviderId): string[] {
+  switch (provider) {
+    case 'ollama':
+    case 'codex-agent':
+    case 'claude-code':
+      return [];
+    case 'openai':
+      return ['OPENAI_API_KEY'];
+    case 'anthropic':
+      return ['ANTHROPIC_API_KEY', 'ANTHROPIC_MODEL'];
+  }
+}
+
+/** Every variable the worker itself needs, whatever the provider is. */
+export const requiredWorkerEnv = [
+  'CONVEX_SITE_URL',
+  'WORKER_TOKEN',
+  'GITHUB_APP_ID',
+  'GITHUB_INSTALLATION_ID',
+  'GITHUB_PRIVATE_KEY_FILE',
+  'GITHUB_BOT_LOGIN',
+  'GITHUB_WEBHOOK_SECRET',
+] as const;
+
+/**
+ * A webhook secret has to be long enough that guessing it is not the weak link.
+ * The README suggests `openssl rand -hex 32` (64 characters); 32 is the floor.
+ */
+export const minimumWebhookSecretLength = 32;
+
+/**
+ * The provider configuration a review call needs, from the environment. It is
+ * the same mapping `getProvider` uses; keeping it here lets the doctor build the
+ * provider without importing the worker's import-time side effects.
+ * Returns undefined when the provider is not usable with this environment.
+ */
+export function providerFromEnv(
+  name: ProviderId,
+  env: Record<string, string | undefined>,
+): import('../review/types.ts').Provider | undefined {
+  switch (name) {
+    case 'ollama':
+      return { kind: 'ollama', model: defaultModel('ollama', env), baseUrl: env.OLLAMA_URL };
+    case 'openai':
+      if (env.OPENAI_API_KEY) {
+        return { kind: 'openai', model: defaultModel('openai', env), apiKey: env.OPENAI_API_KEY, baseUrl: env.OPENAI_BASE_URL };
+      }
+      return undefined;
+    case 'anthropic':
+      if (env.ANTHROPIC_API_KEY && env.ANTHROPIC_MODEL) {
+        return { kind: 'anthropic', model: env.ANTHROPIC_MODEL, apiKey: env.ANTHROPIC_API_KEY, baseUrl: env.ANTHROPIC_BASE_URL };
+      }
+      return undefined;
+    case 'codex-agent':
+      return { kind: 'codex-agent', model: env.CODEX_REVIEW_MODEL };
+    case 'claude-code':
+      return { kind: 'claude-code', model: env.CLAUDE_REVIEW_MODEL };
+  }
+}
+
+/** The model each provider falls back to when its model variable is unset. */
+export function defaultModel(provider: ProviderId, env: Record<string, string | undefined>): string {
+  switch (provider) {
+    case 'ollama':
+      return env.OLLAMA_MODEL?.trim() || 'qwen2.5-coder:7b';
+    case 'openai':
+      return env.OPENAI_MODEL?.trim() || 'gpt-5-mini';
+    case 'anthropic':
+      return env.ANTHROPIC_MODEL?.trim() || '(none)';
+    case 'codex-agent':
+      return env.CODEX_REVIEW_MODEL?.trim() || "the subscription's default";
+    case 'claude-code':
+      return env.CLAUDE_REVIEW_MODEL?.trim() || "the subscription's default";
+  }
+}

@@ -2,7 +2,11 @@ import { z } from 'zod';
 import { defaultProvider, getProvider, mode } from './config.ts';
 import { answerThread, fetchRepository, publishReview, reportReviewCheck, supersedeReviewCheckFor, syncSummaryDescription, WorkerError } from './github.ts';
 import { request } from './remote.ts';
-import { getKnowledge, clearFilterReason, reviewFeedback, saveBadge, saveFilterReason, saveOverview, saveReview, settingsFor } from './store.ts';
+import {
+  getKnowledge, clearFailureReason, clearFilterReason, reviewFeedback, saveBadge, saveFailureReason, saveFilterReason,
+  saveOverview, saveReview, settingsFor,
+} from './store.ts';
+import { errorDetail, redact } from './redact.ts';
 import { recordReviewTimings, stageTimer } from './timings.ts';
 import { badgeFacts } from './badge.ts';
 import { keywordIndexPath, semanticRetriever, snapshotKey, updateSemanticIndex } from './semantic.ts';
@@ -30,13 +34,23 @@ function coordinatorCode(code: string) {
     provider_credentials: 'provider_failed',
     provider_quota: 'provider_unavailable',
     provider_response: 'provider_invalid_response',
+    // The doctor owns the detail of these; Convex keeps the smaller vocabulary.
+    github_auth_failed: 'github_failed',
+    github_private_key: 'github_failed',
+    convex_request_failed: 'review_failed',
+    convex_not_configured: 'review_failed',
   }[code] ?? code;
   return coordinatorCodes.has(mapped) ? mapped : 'review_failed';
 }
 
+/** The stages a review passes through, in order, so a failure can name one. */
+type ReviewStageName = 'fetch' | 'preflight' | 'index' | 'model' | 'publish' | 'save';
+
 export async function processJob(job: Job) {
   const controller = new AbortController();
   const lease = { id: job.id, lease: job.lease };
+  const label = `${job.owner}/${job.repo}#${job.number}`;
+  let stage: ReviewStageName = 'fetch';
   const renew = async () => {
     if (controller.signal.aborted) throw new WorkerError('job_changed');
     await request('renew', lease);
@@ -47,38 +61,51 @@ export async function processJob(job: Job) {
     const provider = getProvider(settings.provider ?? defaultProvider);
     const publicationMode = settings.mode ?? mode;
     if (job.commentId) {
+      stage = 'model';
       if (publicationMode === 'automatic') await answerThread(job, provider, controller.signal, renew);
       await request('finish', { ...lease, status: 'completed' });
+      clearFailureReason(job.id);
       return;
     }
     const timer = stageTimer();
     const { previousDiscussion, checks, facts, ...snapshot } = await fetchRepository(job, controller.signal);
     timer.lap('fetch');
+    stage = 'preflight';
     // Per-PR filters and the draft opt-in are decided here, before any index or
     // model work and before anything is published (P2-03, P2-04). A skipped pull
     // request finishes with the `filtered` outcome and the rule that matched.
+    //
+    // The draft state has two sources: the flag the webhook intake recorded on the
+    // job, and the live pull. The live pull wins when it answers, so a draft that
+    // was promoted to ready is reviewed without the opt-in. When the live pull
+    // carries no draft field at all, the intake flag decides, so a draft is never
+    // reviewed by accident.
+    const draft = facts?.draft === true || (facts?.draft === undefined && job.draft === true);
     const skipped = await reviewPreflight({
       repositoryPath: snapshot.repositoryPath,
       head: job.head,
       policyRef: snapshot.policyRef,
       facts,
-      draft: facts?.draft === true,
+      draft,
       signal: controller.signal,
     });
     if (skipped) {
       saveFilterReason(job.id, skipped);
+      clearFailureReason(job.id);
       await request('finish', { ...lease, status: 'filtered', draft: job.draft === true });
       return;
     }
     // A rerun that no longer matches its filters must not keep the old reason.
     clearFilterReason(job.id);
     const indexPath = keywordIndexPath(job.owner, job.repo);
+    stage = 'index';
     // Optional and worker-local. Failures are logged and leave FTS5 as the only retrieval.
     await updateSemanticIndex(job.owner, job.repo, snapshot, { signal: controller.signal });
     const notes = getKnowledge(job.owner, job.repo);
     const feedback = reviewFeedback(job.owner, job.repo, previousDiscussion.feedback);
     const knowledge = notes ? [{ title: 'Maintainer notes', content: notes }] : [];
     if (feedback.length) knowledge.push({ title: 'Prior review feedback (up/down counts)', content: JSON.stringify(feedback) });
+    stage = 'model';
     const result = await runReview({
       ...snapshot, provider, signal: controller.signal,
       indexPath,
@@ -87,8 +114,15 @@ export async function processJob(job: Job) {
       knowledge,
       relatedRepositories: relatedRepositories[repoKey(job.owner, job.repo)] ?? [],
       extras: process.env.REVIEW_EXTRAS === 'true',
-      record: timer.record,
+      record: (name, ms) => {
+        timer.record(name, ms);
+        // The engine reports index before the model request and model before the
+        // worker publishes, so this keeps the failure stage accurate.
+        if (name === 'index') stage = 'model';
+        if (name === 'model') stage = 'publish';
+      },
     });
+    stage = 'save';
     const seen = new Set(previousDiscussion.unresolved.map((entry) => `${entry.path}:${entry.title.toLowerCase()}`));
     result.findings = result.findings.filter((entry) => !seen.has(`${entry.path}:${entry.title.toLowerCase()}`));
     const finalReview: StoredReview = {
@@ -106,6 +140,7 @@ export async function processJob(job: Job) {
     // The publish stage starts after the engine reported index and model, so the
     // boundary is reset before it is measured (P2-01).
     timer.mark();
+    stage = 'publish';
     const reviewId = publicationMode === 'automatic' && findingCount
       ? await publishReview(job, finalReview, renew)
       : undefined;
@@ -122,12 +157,22 @@ export async function processJob(job: Job) {
     timer.timings.total = timer.elapsed();
     recordReviewTimings(job, timer.timings);
     await request('finish', { ...lease, status: 'completed', findingCount, severityCounts, reviewId });
+    clearFailureReason(job.id);
   } catch (error) {
     if (controller.signal.aborted) return;
     const disposition = error instanceof WorkerError ? error
-      : error instanceof ReviewEngineError ? new WorkerError(error.code, ['provider_unavailable', 'provider_quota'].includes(error.code))
-      : new WorkerError(error instanceof Error && error.message === 'provider_unavailable' ? 'provider_unavailable' : 'review_failed', true);
+      : error instanceof ReviewEngineError ? new WorkerError(error.code, ['provider_unavailable', 'provider_quota'].includes(error.code), error.detail)
+      : new WorkerError(error instanceof Error && error.message === 'provider_unavailable' ? 'provider_unavailable' : 'review_failed', true, errorDetail(error));
     if (disposition.code === 'job_changed') return;
+    // The operator-facing reason: which stage, which code, and the provider's or
+    // API's own message. Secrets are stripped; the coordinator only gets the code.
+    const detail = redact(disposition.detail ?? '');
+    const reason = `failed at ${stage}: ${disposition.code}${detail && detail !== disposition.code ? ` — ${detail}` : ''}`;
+    saveFailureReason(job.id, reason);
+    console.error(
+      `Review of ${label} ${reason}. ` +
+      (disposition.retry ? 'The coordinator will retry it.' : 'It will not be retried; fix the configuration and rerun.'),
+    );
     // A newer head replaced this revision: close the older head's check run so
     // the pull request does not keep a stale verdict (P2-02).
     if (disposition.code === 'stale_revision') await supersedeReviewCheckFor(job);
@@ -139,7 +184,7 @@ export async function processJob(job: Job) {
       });
     } catch {
       // The lease expires in Convex and another claim will recover the job.
-      console.error('Worker could not report a failed review. Check the coordinator connection.');
+      console.error(`Worker could not report the failed review of ${label}. Check the coordinator connection.`);
     }
   } finally {
     clearInterval(heartbeat);
@@ -155,8 +200,8 @@ export function runWorker(signal: AbortSignal) {
           await processJob(job);
           continue;
         }
-      } catch {
-        if (!signal.aborted) console.error('Worker could not reach the review coordinator. Retrying.');
+      } catch (error) {
+        if (!signal.aborted) console.error(`Worker could not reach the review coordinator (${redact(errorDetail(error))}). Retrying.`);
       }
       await wait(15_000);
     }
