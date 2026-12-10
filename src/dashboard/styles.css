@@ -173,7 +173,7 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
 .inbox-row-main:focus-visible { outline-offset: -2px; }
 .inbox-row-title { grid-area: title; overflow: hidden; color: var(--text); font-size: 13px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .inbox-row-meta { grid-area: meta; min-width: 0; display: flex; align-items: center; gap: 6px; margin-top: 1px; overflow: hidden; color: var(--text-3); font: 400 11.5px var(--mono); white-space: nowrap; }
-.inbox-row-top { min-width: 0; display: flex; align-items: center; gap: 4px; }
+.inbox-row-top { min-width: 0; max-width: 65%; flex: 0 0 auto; display: flex; align-items: center; gap: 4px; }
 .inbox-row-top strong { min-width: 0; overflow: hidden; font-weight: 400; text-overflow: ellipsis; }
 .inbox-pr-number { flex: 0 0 auto; }
 .inbox-row-top time { display: none; }
