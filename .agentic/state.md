@@ -102,6 +102,12 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 | T09 | Per-snapshot (or locked) keyword and semantic indexes | done 2026-12-07 (PR #2); `/review-code` pending | T05 | 07 | backend |
 | T10 | Cap rendered model output and explain the 100-review inbox limit | done (2026-12-10, awaiting review) | T07, T08 | 06 | frontend |
 | T11 | Semantic index follow-ups from the T04 review | done 2026-12-10 (PR #4); `/review-code` pending | T04 | 07 | backend |
+| P1-05 | P0/P1/P2 end to end | done 2026-12-10 (Stream B PR, pending) | baseline review | 00, 07 | backend + frontend |
+| P1-06 | One-click suggested fixes | done 2026-12-10 (Stream B PR, pending) | P1-05 | 00, 07 | backend |
+| P1-07 | Configurable summary sections | done 2026-12-10 (Stream B PR, pending) | P1-05 | 00, 07 | backend |
+| P1-08 | Sequence-diagram summary | done 2026-12-10 (Stream B PR, pending) | P1-07 | 07 | backend + frontend |
+| P1-09 | Summary target | done 2026-12-10 (Stream B PR, pending) | P1-07 | 00, 07 | backend |
+| P1-10 | Badge image | done 2026-12-10 (Stream B PR, pending) | P1-05, P1-07 | 00, 07 | backend |
 
 ### T01 — CI workflow for check, test, build, browser
 
@@ -309,11 +315,78 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - The model providers (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `OLLAMA_URL`) have the same cleartext-with-key shape as the embedding provider, and only the embedding path warns. That is what T11 asked for; filing the general case would be a new ticket.
   - The 3000-character cap is not configurable.
 
+### P1-05 — P0/P1/P2 end to end
+
+- Status: done 2026-12-10. Part of the Stream B pull request (Phase 1 output parity), not yet reviewed.
+- Blockers: baseline review
+- Specs: `00-overview.md`, `07-architecture.md`
+- Acceptance criteria:
+  - [x] The model schema, stored reviews, dashboard badges, GitHub comment text and the badge image use `P0`/`P1`/`P2`. `providers.ts` validates the enum; `src/review/severity.ts` owns the type, rank and mapping; `store.loadReview` migrates; `ReviewDetail.tsx` and `styles.css` use P-levels; the summary table and inline comment headers print them; `badge.ts` prints the highest P-level.
+  - [x] A review stored before the change still renders. `migrateReviewSeverities` maps `critical`→`P0`, `high`→`P1`, `medium`/`low`→`P2` on read, so no rewrite is needed. Convex `severityCounts` accepts both shapes and normalizes to `p0`/`p1`/`p2`; old documents keep validating because the legacy keys stay optional.
+  - [x] Tests cover the mapping and the migration. `src/review/severity.test.ts` (4 tests: mapping, ordering/confidence, counts, migration identity), `src/worker/store.test.ts` (a legacy row inserted directly into SQLite is migrated by `loadReview`), `src/worker/github.test.ts` (the published table and comment use P1), `src/dashboard/dashboard-rendering.browser.ts` ("finding cards use P-level severity badges").
+- Decision: `medium` and `low` both map to `P2`, because Greptile's scale has three levels. Strictness 3 still keeps only `P0`; strictness 1 and 2 both keep every P-level. Dropping `P2` by default would have hidden the medium findings the old default kept, so `P1`/`P2` are not used as a new strictness threshold.
+- Convex migration detail: `severityCounts` in `convex/schema.ts` has optional `p0`/`p1`/`p2` and optional legacy keys; `normalizeSeverityCounts` folds `medium + low` into `p2` on read and on the worker finish route.
+
+### P1-06 — One-click suggested fixes
+
+- Status: done 2026-12-10 (Stream B PR, pending).
+- Blockers: P1-05
+- Specs: `00-overview.md`, `07-architecture.md`
+- Acceptance criteria:
+  - [x] A suggestion that maps to a changed line posts a GitHub suggestion block. `renderFindingComment` in `src/review/summary.ts` emits one only for a single-line suggestion on a `RIGHT` line that `isAddedLine` proves is a `+` row of the patch; the fence grows if the suggestion contains backticks.
+  - [x] A multi-line or outside-diff suggestion stays text. A newline, a `LEFT`/deletion anchor, a context line, a missing patch or an anchored finding moved to `outsideDiff` keeps a plain **Suggested fix** paragraph.
+  - [x] Tests cover both cases plus a published-review fixture. `src/review/summary.test.ts` (five suggestion tests, including several hunks and a hostile fence) and `src/worker/github.test.ts` (three published-payload tests: block, multi-line text, outside-diff table with no inline comment).
+
+### P1-07 — Configurable summary sections
+
+- Status: done 2026-12-10 (Stream B PR, pending).
+- Blockers: P1-05
+- Specs: `00-overview.md`, `07-architecture.md`
+- Acceptance criteria:
+  - [x] `.greptile/config.json` can enable/disable and collapse/default-open the text summary, findings table, confidence score and sequence diagram. `summary.<section>` accepts a boolean or `{ enabled, collapsed }`; the zod schema is part of `ReviewPolicy`, next to ignore patterns, strictness and rules. `ReviewPolicy.summary(paths)` cascades from the repository root to the nearest config that applies to a changed file.
+  - [x] The published body changes accordingly, with a test per section. `src/review/summary.test.ts` uses `it.each` over the four sections (disabled removes its marker and content) plus an open/collapsed assertion; `src/review/policy.test.ts` covers defaults, booleans, collapse, cascade, malformed config and strictness; `src/worker/github.test.ts` asserts the default body's sections and table.
+- Note: the effective settings are stored on the review (`ReviewResult.summarySettings`), so publishing uses the same policy revision the review read. A config change applies on the next review; there is no live re-render of an already-stored review.
+
+### P1-08 — Sequence-diagram summary
+
+- Status: done 2026-12-10 (Stream B PR, pending).
+- Blockers: P1-07
+- Specs: `07-architecture.md`
+- Acceptance criteria:
+  - [x] A multi-file PR produces a Mermaid `sequenceDiagram` section (flowchart fallback). The review input sets `diagramRequested` for a change of more than one file when the diagram section is enabled; the prompt asks for a runtime sequence, a flowchart is also accepted, and `verifyResult` stores a source beginning `sequenceDiagram`, `flowchart` or `graph`.
+  - [x] It renders on GitHub and in the dashboard. GitHub gets a fenced `mermaid` block inside the configurable section; the dashboard already renders `result.diagram` through `MermaidDiagram`, and the demo's multi-file review now uses a sequence diagram so the existing browser diagram test exercises it.
+  - [x] Oversized or unsafe source degrades to text. `diagramBlock` refuses `%%{`, `click`, `javascript:`, HTML, a backtick fence break and anything over 4,000 characters, and the summary renders the source in a `text` fence instead of a `mermaid` one. The dashboard keeps its own 4,000-character cap and render-error fallback from T10.
+  - Tests: `src/review/summary.review.test.ts` (a real two-file git fixture and a fake provider: diagram requested and stored, and no request when disabled), `src/review/summary.test.ts` (three diagram tests), `src/dashboard/dashboard-rendering.browser.ts` (the demo diagram renders and its source contains `sequenceDiagram`), plus the existing Mermaid sanitizer/oversize browser tests.
+- Not covered: a real model's diagram quality. A model that returns no diagram still gets a summary without that section.
+
+### P1-09 — Summary target
+
+- Status: done 2026-12-10 (Stream B PR, pending).
+- Blockers: P1-07
+- Specs: `00-overview.md`, `07-architecture.md`
+- Acceptance criteria:
+  - [x] `summaryTarget: review | description | both` posts to the PR description with an idempotent marker that preserves human-written text. `summary.target` in `.greptile/config.json`, with a top-level `summaryTarget` alias for the roadmap's name (`summary.target` wins); `renderDescriptionBlock` wraps the body in `<!-- open-greptile:summary:start/end -->`, and `mergeDescription` removes any earlier block and keeps every line outside it.
+  - [x] Repeated reviews update in place. A repeated publish for the same head finds its review marker and rewrites the same description block; a new head replaces the block instead of appending. `review` and `both` still post inline finding comments; `description` posts a marker-only review body that points at the description.
+  - [x] Stubbed-Octokit tests. `publishReviewWith` takes the narrow `PublishClient` that Octokit is wrapped into, so `src/worker/github.test.ts` asserts the exact `createReview` and `pulls.update` payloads: description-only, both, repeated head, new head and the badge embed.
+- Not covered: a live PR description update; the tests use a stub and the deployment tests still replace `publishReview` with a mock.
+
+### P1-10 — Badge image
+
+- Status: done 2026-12-10 (Stream B PR, pending).
+- Blockers: P1-05, P1-07
+- Specs: `00-overview.md`, `07-architecture.md`
+- Acceptance criteria:
+  - [x] `GET /badge/:owner/:repo/:pr.svg` returns a cached shields-style badge with verdict and finding count and no source text. `src/worker/badge.ts` renders from `{ verdict, findings, highest }` only; `main.ts` looks the job up in the same history the dashboard uses, answers 404 for an unknown/incomplete review, sends `cache-control: public, max-age=60` and an ETag (304 on a match), and caches the response for 60 s.
+  - [x] The summary can embed it. With `summary.badge: true` and `PUBLIC_URL` set, the body embeds `[![Open Greptile: P1 · 2 findings](https://…/badge/owner/repo/pr.svg)](…)`; `PUBLIC_URL`'s host is also added to the dashboard host allow-list so GitHub's image request passes.
+  - Tests: `src/worker/badge.test.ts` (facts, highest P-level across outside-diff findings, clean/incomplete, no path/title/source, TTL cache), `src/worker/github.test.ts` (embed payload), `src/dashboard/dashboard-badge.browser.ts` (SVG content type, ETag 304, clean badge, unknown 404, no source substrings).
+- Note: the badge endpoint is intentionally unauthenticated so GitHub's image proxy can fetch it. It exposes only the verdict, the count and the highest P-level; keep that invariant if the badge is extended.
+
 ## Handoff
 
-- Last agent: implement (worker), T11; implement (worker), T10; implement (dispatched worker), T09. Before that: implement (Claude coordinator), T02, T03, T04, T05, T07, T08
+- Last agent: implement (dispatched worker), P1-05 to P1-10 (Stream B); implement (worker), T11; implement (worker), T10; implement (dispatched worker), T09. Before that: implement (Claude coordinator), T02, T03, T04, T05, T07, T08
 - Date: 2026-12-10
 - How it ran:
+  - P1-05 to P1-10 were implemented by one dispatched worker in the `ogr-p1-output` worktree, branched from `main` at `b1ae60f`, and landed as one pull request rather than six. The diff-view work (P1-01 to P1-04) runs in parallel in `ogr-p1-diff`; this branch keeps its edits to `src/review/index.ts`, `src/worker/main.ts` and `src/dashboard/components/ReviewDetail.tsx` surgical and does not rename their symbols.
   - T10 was implemented by a dispatched worker in its own worktree (`ogr-t10-dashboard`), based on `main` after PR #1 merged (`db92026`). Its branch is `saadiqhorton/ogr-t10-dashboard`, PR #3 against `main`.
   - T11 was implemented by a dispatched worker in its own worktree (`ogr-t11-semantic`), branched from `main` after T09 (`b3e4d60`) and T10 (`e38e255`) merged. Its branch is `saadiqhorton/ogr-t11-semantic`.
   - Earlier tickets each had their own sub-agent worktree under `.claude/worktrees/`.
@@ -321,6 +394,11 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - The coordinator merged each branch into `docs/adopt-agentic-engineering` with `--no-ff`. The only conflict was in README (T02 vs T03), resolved by keeping both texts.
   - A usage-limit stop and a session restart interrupted the agents. They were resumed from their saved worktrees; see T05's status for how it was finished.
   - T09 was implemented in its own worktree (`ogr-t09-index`, branched from the PR #1 branch) and opened as https://github.com/saadiqhorton/open-greptile/pull/2 against `main`, because PR #1 was merged into `main` as `db92026` while T09 was in progress. Its base commit is in `main`, so the PR diff is only T09.
+- Verification for P1-05 to P1-10 on the `ogr-p1-output` worktree, on Node v22.23.5 (Linux; the repo's `engines` asks for 24 and CI runs 24):
+  - `npm ci`, then `npm run check`: exit 0
+  - `npm test`: 24 files, 181/181 passed (136 before Stream B, 45 new)
+  - `npm run build`: ok, 388.64 kB main bundle
+  - `npm run test:browser`: 83/83 passed against a fresh demo data dir and a demo worker started on 4318. Port 4317 was held by the concurrent diff-view worker's demo, so the suite was run with `DASHBOARD_DEMO_URL=http://127.0.0.1:4318`. One existing sanitizer test hardcoded `127.0.0.1:4317` when collecting third-party requests; it now derives the origin from `page.url()`, which is the only test-only change outside the new files. The pre-change baseline was 80/80.
 - Verification for T11 on this worktree, on Node v22.23.5 (Linux; the repo's `engines` asks for 24 and CI runs 24):
   - `npm ci`, then `npm run check`: exit 0
   - `npm test`: 17 files, 136/136 passed (130 before this ticket, 6 new)
@@ -353,7 +431,8 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - T10 is PR https://github.com/saadiqhorton/open-greptile/pull/3 (`saadiqhorton/ogr-t10-dashboard` → `main`), merged 2026-12-10 as `e38e255`.
   - T11 is PR https://github.com/saadiqhorton/open-greptile/pull/4 (`saadiqhorton/ogr-t11-semantic` → `main`), based on `main` at `b3e4d60` (T09 merged).
 - What remains:
-  - T09, T10 and T11 are implemented and waiting for review (`/review-code`). T11 is the last ticket in the list.
+  - P1-05 to P1-10 are implemented and waiting for review (`/review-code`). The Stream B pull request is open against `main`; watch its checks and reviews, then merge after the diff-view pull request if `state.md` conflicts.
+  - T09, T10 and T11 are implemented and waiting for review (`/review-code`).
   - Remove finished worktrees: `git worktree remove` for each one under `.claude/worktrees/` and `ogr-t10-dashboard` / `ogr-t09-index` once merged.
 - Review status: T01 and T06 reviewed 2026-11-29. T02–T05, T07 and T08 reviewed 2026-12-07 (see **Review 2026-12-07**). T09–T11 were filed by that review; T09, T10 and T11 were implemented 2026-12-07, 2026-12-10 and 2026-12-10 and are not yet reviewed.
 
