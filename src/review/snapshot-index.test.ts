@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { INDEX_SNAPSHOTS, retrieveContext, snapshotKey, SourceIndex, type ContextSnippet } from "./context.ts";
 import { Repository } from "./git.ts";
-import { indexSnapshot, searchSemantic, type Embedder } from "./semantic.ts";
+import { indexSnapshot, searchSemantic, SemanticIndex, type Embedder } from "./semantic.ts";
 
 // T09: review context, PR chat and the code tour each sync an index to their own PR head. Before this
 // fix both indexes kept one chunk set per repository, so two heads of one repository overwrote each
@@ -201,6 +201,19 @@ describe("keyword index snapshots", () => {
   });
 });
 
+/** Never answers until its signal aborts, like a provider that hangs. */
+function hangingEmbedder() {
+  const embedder: Embedder = {
+    id: "fake:hanging",
+    batchSize: 4,
+    embed: (_texts, _purpose, signal) => new Promise((_resolve, reject) => {
+      if (signal?.aborted) { reject(signal.reason); return; }
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    }),
+  };
+  return embedder;
+}
+
 describe("semantic index snapshots", () => {
   it("keeps two heads apart while reusing the vectors of files both heads share", async () => {
     const repo = twoHeads();
@@ -276,6 +289,64 @@ describe("semantic index snapshots", () => {
     })).resolves.toMatchObject({ files: 3, embedded: 3 });
     expect(pathsOf(await searchSemantic(path, embedder, "widget", 10, { snapshot: key })))
       .toEqual(["alpha-only.ts", "common.ts", "shared.ts"]);
+  });
+
+  it("stops at the budget while an embedding request is in flight and keeps the progress", async () => {
+    const repo = twoHeads();
+    const path = join(repo.directory, "semantic.sqlite");
+    const key = snapshotKey(repo.alpha);
+    const index = new SemanticIndex(path, hangingEmbedder(), key);
+    try {
+      const repository = new Repository(repo.directory);
+      const started = Date.now();
+      const stats = await index.update(repository, await repository.tree(repo.alpha), { budgetMs: 50 });
+      expect(stats.incomplete).toBe(true);
+      expect(stats.embedded).toBe(0);
+      // The budget cancels the request instead of waiting out the provider timeout.
+      expect(Date.now() - started).toBeLessThan(5_000);
+    } finally {
+      index.close();
+    }
+    // A caller's abort is still an abort, not a quiet stop.
+    const controller = new AbortController();
+    const aborted = new SemanticIndex(path, hangingEmbedder(), key);
+    try {
+      const repository = new Repository(repo.directory);
+      setTimeout(() => controller.abort(), 20);
+      await expect(aborted.update(repository, await repository.tree(repo.alpha), {
+        budgetMs: 60_000, signal: controller.signal,
+      })).rejects.toBeDefined();
+    } finally {
+      aborted.close();
+    }
+  }, 30_000);
+
+  it("registers a snapshot before it can fail, so a failing provider cannot grow the file", async () => {
+    const repo = twoHeads();
+    const path = join(repo.directory, "semantic.sqlite");
+    const failing: Embedder = {
+      id: "fake:broken",
+      batchSize: 4,
+      embed: async () => { throw new Error("down"); },
+    };
+    const repository = new Repository(repo.directory);
+    const tree = await repository.tree(repo.alpha);
+    for (let index = 0; index < INDEX_SNAPSHOTS + 2; index++) {
+      const index_ = new SemanticIndex(path, failing, "snap-" + index);
+      try {
+        await expect(index_.update(repository, tree)).rejects.toThrow("down");
+      } finally {
+        index_.close();
+      }
+    }
+    const db = new DatabaseSync(path);
+    try {
+      // Every failed build registered itself, and retention still pruned the oldest.
+      expect(db.prepare("SELECT COUNT(*) AS snapshots FROM snapshot_meta").get()?.snapshots).toBe(INDEX_SNAPSHOTS);
+      expect(db.prepare("SELECT COUNT(*) AS members FROM snapshot_files").get()?.members).toBe(0);
+    } finally {
+      db.close();
+    }
   });
 
   it("uses WAL for a file-backed semantic index", async () => {

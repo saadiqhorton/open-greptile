@@ -51,6 +51,7 @@ Deploy uses Docker: the two-stage `Dockerfile` plus `compose.yaml`, which binds 
 - Both schemas are versioned by inspection: an index file written before T09 (tables without a `snapshot`/`oid` column) is dropped and rebuilt, because an index is a cache.
 - Semantic vectors are content-addressed by `(path, blob oid)` and shared by every retained snapshot, so a new head of a pull request embeds only what it changed. `snapshot_files` records which files belong to which snapshot and is what a search joins through.
 - Both files run in WAL journal mode with `busy_timeout = 5000`, because review, chat and tour read them at the same time.
+- `SemanticIndex.update` treats `budgetMs` as a hard deadline: it cancels the embedding requests in flight (one request may otherwise take two minutes) and returns `incomplete` with the groups already committed. A snapshot is registered in `snapshot_meta` before any progress is written, so a build that fails half way is still evictable and cannot grow the file without limit.
 - Interfaces that changed in T09: `new SourceIndex(path, snapshot)`, `new SemanticIndex(path, embedder, snapshot)`, `indexSnapshot({ ..., snapshot })`, `searchSemantic(indexPath, embedder, query, k, { snapshot, ... })`, and on the worker `semanticRetriever(owner, repo, snapshot)`, `updateSemanticIndex(owner, repo, snapshot, { signal, embedder, budgetMs })` plus the `snapshotKey` re-export. `retrieveContext`, `RetrievalRequest` and `SemanticSearch` are unchanged.
 
 ## Intended (approved 2026-11-29)

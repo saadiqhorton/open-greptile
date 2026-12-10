@@ -245,6 +245,10 @@ export class SemanticIndex {
     tree: Map<string, BlobEntry>,
     options: { allowed?: (path: string) => boolean; signal?: AbortSignal; budgetMs?: number } = {},
   ): Promise<SemanticUpdateStats> {
+    // The budget cancels the embeddings in flight, not just the next group: one embedding request is
+    // allowed two minutes, which is longer than a dashboard request waits for its answer.
+    const budget = options.budgetMs === undefined ? undefined : AbortSignal.timeout(Math.max(1, options.budgetMs));
+    const signal = budget && options.signal ? AbortSignal.any([budget, options.signal]) : budget ?? options.signal;
     const deadline = options.budgetMs === undefined ? Infinity : Date.now() + options.budgetMs;
     if (!this.matchesEmbedder()) {
       this.transaction(() => {
@@ -257,6 +261,10 @@ export class SemanticIndex {
         setMeta.run("chunker", CHUNKER_VERSION);
       });
     }
+    // Register the snapshot and prune before any progress is committed. Retention only considers the
+    // snapshots it knows, so a build that fails half way must already be evictable, or a provider that
+    // keeps failing on new heads would grow the file without limit.
+    this.touch();
     const files = indexableFiles(tree, options.allowed ?? sourceAllowed);
     const selected = new Set(files.map((file) => file.path));
     const previous = new Map(this.db.prepare("SELECT path, oid FROM snapshot_files WHERE snapshot = ?").all(this.snapshot)
@@ -295,11 +303,22 @@ export class SemanticIndex {
       }
       const chunks = updates.flatMap((update) => update.chunks);
       const vectors: Float32Array[] = [];
-      for (let batch = 0; batch < chunks.length; batch += this.embedder.batchSize) {
-        const texts = chunks.slice(batch, batch + this.embedder.batchSize).map((chunk) => chunk.path + "\n" + chunk.content);
-        const embedded = await this.embedder.embed(texts, "document", options.signal);
-        if (embedded.length !== texts.length) throw new ReviewEngineError("provider_response");
-        vectors.push(...embedded.map(normalize));
+      try {
+        for (let batch = 0; batch < chunks.length; batch += this.embedder.batchSize) {
+          const texts = chunks.slice(batch, batch + this.embedder.batchSize).map((chunk) => chunk.path + "\n" + chunk.content);
+          const embedded = await this.embedder.embed(texts, "document", signal);
+          if (embedded.length !== texts.length) throw new ReviewEngineError("provider_response");
+          vectors.push(...embedded.map(normalize));
+        }
+      } catch (error) {
+        // An aborted caller is a real abort; an exhausted budget just stops this run and keeps the
+        // groups already committed, which the next request continues.
+        if (options.signal?.aborted) throw error;
+        if (budget?.aborted) {
+          stats.incomplete = true;
+          break;
+        }
+        throw error;
       }
       const stored = this.meta("dimensions");
       const dimensions = vectors[0]?.length ?? Number(stored ?? 0);
@@ -328,6 +347,12 @@ export class SemanticIndex {
       stats.embedded += updates.length;
       stats.chunks += chunks.length;
     }
+    this.touch();
+    return stats;
+  }
+
+  /** Records this snapshot as the most recently used one, and keeps the file's disk use bounded. */
+  private touch(): void {
     this.transaction(() => {
       this.db.prepare(
         "INSERT INTO snapshot_meta(snapshot, seq) VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM snapshot_meta)) " +
@@ -335,7 +360,6 @@ export class SemanticIndex {
       ).run(this.snapshot);
       this.retain();
     });
-    return stats;
   }
 
   /**
