@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   syncDescription: vi.fn(),
   answerThread: vi.fn(),
   save: vi.fn(),
+  saveBadge: vi.fn(),
   review: vi.fn(),
   settings: vi.fn(),
   fetch: vi.fn(),
@@ -26,6 +27,7 @@ vi.mock('./store.ts', () => ({
   reviewFeedback: () => [],
   settingsFor: mocks.settings,
   saveReview: mocks.save,
+  saveBadge: mocks.saveBadge,
   saveOverview: vi.fn(),
 }));
 vi.mock('../review/index.ts', () => ({
@@ -51,7 +53,7 @@ beforeEach(() => {
     repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
     previousDiscussion: { unresolved: [], feedback: [] },
   });
-  mocks.review.mockResolvedValue({ summary: 'Private summary', findings: [finding], outsideDiff: [] });
+  mocks.review.mockResolvedValue({ summary: 'Private summary', verdict: 'findings', findings: [finding], outsideDiff: [] });
   mocks.request.mockResolvedValue({ ok: true });
   mocks.publish.mockResolvedValue(12);
 });
@@ -60,6 +62,7 @@ describe('worker and coordinator boundary', () => {
   it('stores review content on the worker and reports only counts to Convex', async () => {
     await processJob(job);
     expect(mocks.save).toHaveBeenCalledWith('job:1', expect.objectContaining({ findings: [finding] }));
+    expect(mocks.saveBadge).toHaveBeenCalledWith('acme', 'app', 42, { verdict: 'findings', findings: 1, highest: 'P1' });
     expect(mocks.publish).not.toHaveBeenCalled();
     expect(mocks.request.mock.calls).toEqual([
       ['renew', { id: 'job', lease: 'lease' }],

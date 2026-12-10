@@ -87,4 +87,14 @@ describe("summary configuration (P1-07, P1-09)", () => {
     expect(verbose.minimumSeverity("src/a.ts")).toBe("P2");
     expect(unset.minimumSeverity("src/a.ts")).toBe("P2");
   });
+
+  it("applies the root summary settings even when there are no reviewed paths", async () => {
+    const policy = await load({
+      ".greptile/config.json": { summary: { target: "description", text: false } },
+      "src/.greptile/config.json": { summary: { text: true } },
+    });
+    const summary = policy.summary([]);
+    expect(summary.target).toBe("description");
+    expect(summary.sections.text.enabled).toBe(false);
+  });
 });

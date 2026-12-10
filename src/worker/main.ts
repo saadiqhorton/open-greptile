@@ -9,7 +9,7 @@ import { installedRepositories, pullMergeStatus, pullRequestSummary, publishRevi
 import { runKey, runWorker } from './jobs.ts';
 import { listJobs, request } from './remote.ts';
 import { answerForReview } from './chat.ts';
-import { getKnowledge, getOverview, loadReview, saveSettings, setKnowledge, settingsFor } from './store.ts';
+import { getKnowledge, getOverview, loadBadge, loadReview, saveSettings, setKnowledge, settingsFor } from './store.ts';
 import { receiveWebhook } from './webhook.ts';
 import { configuredEmbedder } from './semantic.ts';
 import { repoKey, type Job } from './types.ts';
@@ -308,13 +308,18 @@ async function badge(req: IncomingMessage, res: ServerResponse, url: URL) {
     res.end(cached.body);
     return;
   }
-  const job = reviewJobFor(await history(), owner, repo, Number(number));
-  const result = job && (demo ? demoReview(job) : loadReview(runKey(job)));
-  if (!job || !result) return respond(res, 404, { error: 'review_not_found' });
-  const facts = badgeFacts(result);
+  // A review writes its badge facts to the worker store, so an old badge keeps
+  // working even after the coordinator's 100-job history window has moved on.
+  let facts = demo ? undefined : loadBadge(owner, repo, Number(number));
+  if (!facts) {
+    const job = reviewJobFor(await history(), owner, repo, Number(number));
+    const result = job && (demo ? demoReview(job) : loadReview(runKey(job)));
+    if (!result) return respond(res, 404, { error: 'review_not_found' });
+    facts = badgeFacts(result);
+  }
   const value = {
     body: renderBadge(facts),
-    etag: `"${job.head.slice(0, 12)}-${facts.verdict}-${facts.findings}-${facts.highest ?? 'none'}"`,
+    etag: `"${facts.verdict}-${facts.findings}-${facts.highest ?? 'none'}"`,
   };
   badgeCache.set(key, value);
   if (req.headers['if-none-match'] === value.etag) {

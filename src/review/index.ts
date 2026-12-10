@@ -74,7 +74,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
       outsideDiff: [],
       filesReviewed: 0,
       knowledgeOverview,
-      summarySettings: policy.summary([]),
+      summarySettings: policy.summary(changes.flatMap(({ path, basePath }) => [path, basePath])),
     };
   }
 
@@ -281,7 +281,11 @@ function verifyResult(
     if (seen.has(key)) continue;
     seen.add(key);
 
-    const suggestion = suggestionText(finding.suggestion);
+    const source = suggestionText(finding.suggestion);
+    // A replacement longer than the stored cap is cut for storage, so it must
+    // never stay marked as a one-click applicable edit.
+    const suggestion = source?.slice(0, 1000);
+    const replacement = source !== undefined && source === suggestion;
     const normalized: Finding = {
       path: finding.path,
       line: finding.line,
@@ -290,7 +294,7 @@ function verifyResult(
       body: finding.body.trim().slice(0, 2000),
       suggestion,
       // A stored review without this flag keeps its suggestion as plain text.
-      ...(suggestion && finding.suggestionIsReplacement === true ? { suggestionIsReplacement: true } : {}),
+      ...(suggestion && replacement && finding.suggestionIsReplacement === true ? { suggestionIsReplacement: true } : {}),
     };
     if (finding.side === "OUTSIDE") outsideDiff.push(normalized);
     else findings.push({ ...normalized, side: finding.side });
@@ -329,7 +333,7 @@ export function suggestionText(value: string | null | undefined) {
   const lines = value.replace(/\r\n?/g, "\n").split("\n");
   while (lines.length && !lines[0].trim()) lines.shift();
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
-  const text = lines.join("\n").slice(0, 1000);
+  const text = lines.join("\n");
   return text.trim() ? text : undefined;
 }
 

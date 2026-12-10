@@ -133,7 +133,9 @@ export class ReviewPolicy {
    */
   summary(paths: string[]): SummarySettings {
     const result = defaultSummarySettings();
-    const directoriesInOrder = [...new Set(paths.flatMap((path) => directories(path)))]
+    // The root config always applies, including a review with no reviewable
+    // patches (only ignored or binary changes), which still needs its target.
+    const directoriesInOrder = [...new Set([...paths.flatMap((path) => directories(path)), "."])]
       .sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b));
     for (const dir of directoriesInOrder) {
       const settings = this.configs.get(dir)?.settings;

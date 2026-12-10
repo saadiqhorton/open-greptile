@@ -345,7 +345,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 - Acceptance criteria:
   - [x] `.greptile/config.json` can enable/disable and collapse/default-open the text summary, findings table, confidence score and sequence diagram. `summary.<section>` accepts a boolean or `{ enabled, collapsed }`; the zod schema is part of `ReviewPolicy`, next to ignore patterns, strictness and rules. `ReviewPolicy.summary(paths)` cascades from the repository root to the nearest config that applies to a changed file.
   - [x] The published body changes accordingly, with a test per section. `src/review/summary.test.ts` uses `it.each` over the four sections (disabled removes its marker and content) plus an open/collapsed assertion; `src/review/policy.test.ts` covers defaults, booleans, collapse, cascade, malformed config and strictness; `src/worker/github.test.ts` asserts the default body's sections and table. An outside-diff finding keeps its body and suggested fix under the table, because it gets no inline comment (Codex review P2 on PR #6).
-- Note: the effective settings are stored on the review (`ReviewResult.summarySettings`), so publishing uses the same policy revision the review read. A config change applies on the next review; there is no live re-render of an already-stored review.
+- Note: the effective settings are stored on the review (`ReviewResult.summarySettings`), so publishing uses the same policy revision the review read. A config change applies on the next review; there is no live re-render of an already-stored review. The root config also applies to a revision with no reviewable patches, because such a review still needs its `target` for the clean description sync (Codex review P2 on PR #6).
 
 ### P1-08 — Sequence-diagram summary
 
@@ -379,7 +379,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - [x] `GET /badge/:owner/:repo/:pr.svg` returns a cached shields-style badge with verdict and finding count and no source text. `src/worker/badge.ts` renders from `{ verdict, findings, highest }` only; `reviewJobFor` selects the completed review job and skips follow-up comment jobs, which save no review (Codex review P2 on PR #6); `main.ts` answers 404 for an unknown/incomplete review, sends `cache-control: public, max-age=60` and an ETag (304 on a match), and caches the response for 60 s.
   - [x] The summary can embed it. With `summary.badge: true` and `PUBLIC_URL` set, the body embeds `[![Open Greptile: P1 · 2 findings](https://…/badge/owner/repo/pr.svg)](…)`; `PUBLIC_URL`'s host is also added to the dashboard host allow-list so GitHub's image request passes.
   - Tests: `src/worker/badge.test.ts` (facts, highest P-level across outside-diff findings, clean/incomplete, no path/title/source, TTL cache), `src/worker/github.test.ts` (embed payload), `src/dashboard/dashboard-badge.browser.ts` (SVG content type, ETag 304, clean badge, unknown 404, no source substrings).
-- Note: the badge endpoint is intentionally unauthenticated so GitHub's image proxy can fetch it. It exposes only the verdict, the count and the highest P-level; keep that invariant if the badge is extended.
+- Note: the badge endpoint is intentionally unauthenticated so GitHub's image proxy can fetch it. It exposes only the verdict, the count and the highest P-level; keep that invariant if the badge is extended. The worker stores those facts per PR in a local `badges` table, so the badge does not depend on the coordinator's 100-job history window; the history lookup remains as a fallback for reviews written before this change (Codex review P2 on PR #6).
 
 ## Handoff
 
@@ -396,7 +396,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - T09 was implemented in its own worktree (`ogr-t09-index`, branched from the PR #1 branch) and opened as https://github.com/saadiqhorton/open-greptile/pull/2 against `main`, because PR #1 was merged into `main` as `db92026` while T09 was in progress. Its base commit is in `main`, so the PR diff is only T09.
 - Verification for P1-05 to P1-10 on the `ogr-p1-output` worktree, on Node v22.23.5 (Linux; the repo's `engines` asks for 24 and CI runs 24):
   - `npm ci`, then `npm run check`: exit 0
-  - `npm test`: 24 files, 186/186 passed (136 before Stream B, 50 new)
+  - `npm test`: 24 files, 189/189 passed (136 before Stream B, 53 new)
   - `npm run build`: ok, 388.64 kB main bundle
   - `npm run test:browser`: 83/83 passed against a fresh demo data dir and a demo worker started on 4318. Port 4317 was held by the concurrent diff-view worker's demo, so the suite was run with `DASHBOARD_DEMO_URL=http://127.0.0.1:4318`. One existing sanitizer test hardcoded `127.0.0.1:4317` when collecting third-party requests; it now derives the origin from `page.url()`, which is the only test-only change outside the new files. The pre-change baseline was 80/80.
 - Codex review on PR #6 found three issues, all fixed on the branch before merge:
@@ -405,6 +405,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - P2: the badge could select a follow-up comment job, which completes without saving a review. `reviewJobFor` now picks a completed review job (`commentId === undefined`).
   - Second review, P1: a one-line remediation sentence could be applied as source because the schema did not distinguish literal replacement code from prose. The model now sets `suggestionIsReplacement`, the renderer requires it, and a missing or false flag keeps the suggestion as text (old stored reviews included).
   - Second review, P2: a clean automatic review never refreshed a description summary. `jobs.ts` now calls `syncSummaryDescription` for a clean automatic review when the target includes the description.
+  - Third review, P2s: the summary config is applied from the root even when a revision has no reviewable patches; badge facts are stored per PR in the worker database instead of relying on the 100-job history window; and a replacement over the 1,000-character storage cap is no longer marked as one-click applicable.
 - Verification for T11 on this worktree, on Node v22.23.5 (Linux; the repo's `engines` asks for 24 and CI runs 24):
   - `npm ci`, then `npm run check`: exit 0
   - `npm test`: 17 files, 136/136 passed (130 before this ticket, 6 new)

@@ -85,6 +85,23 @@ describe("sequence diagram and P-levels on a multi-file review (P1-05, P1-08)", 
     expect(result.summarySettings?.sections.diagram.enabled).toBe(true);
   });
 
+  it("does not mark a replacement that had to be truncated as one-click applicable", async () => {
+    const changes = fixture();
+    const model = await ollama({
+      summary: "Changed the retry path.",
+      findings: [{
+        path: "src/charge.ts", line: 2, side: "RIGHT", severity: "P1", title: "Unstable key",
+        body: "The key now includes the attempt.", evidence: "  return key + attempt;",
+        suggestion: "x".repeat(1_500), suggestionIsReplacement: true,
+      }],
+      diagram: null,
+      draftTests: null,
+    });
+    const result = await runReview({ ...changes, provider: model.provider });
+    expect(result.findings[0].suggestion).toHaveLength(1_000);
+    expect(result.findings[0].suggestionIsReplacement).toBeUndefined();
+  });
+
   it("does not request a diagram when the summary disables it", async () => {
     const changes = fixture({ summary: { diagram: false } });
     const model = await ollama({ summary: "Changed two files.", findings: [], diagram: sequence, draftTests: null });

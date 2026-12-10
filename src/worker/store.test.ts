@@ -11,7 +11,7 @@ vi.mock("./config.ts", async () => {
   return { dataDir: state.dataDir };
 });
 
-const { loadReview } = await import("./store.ts");
+const { loadBadge, loadReview, saveBadge } = await import("./store.ts");
 const { DatabaseSync } = await import("node:sqlite");
 
 afterAll(async () => {
@@ -43,5 +43,11 @@ describe("stored review migration (P1-05)", () => {
     expect(loaded?.findings.map(({ severity }) => severity)).toEqual(["P0", "P1", "P2", "P2"]);
     expect(loaded?.outsideDiff[0].severity).toBe("P1");
     expect(loaded?.summary).toBe(stored.summary);
+  });
+
+  it("stores badge facts by pull request, not by the coordinator history window", () => {
+    saveBadge("acme", "app", 7, { verdict: "findings", findings: 2, highest: "P1" });
+    expect(loadBadge("ACME", "App", 7)).toEqual({ verdict: "findings", findings: 2, highest: "P1" });
+    expect(loadBadge("acme", "app", 8)).toBeUndefined();
   });
 });

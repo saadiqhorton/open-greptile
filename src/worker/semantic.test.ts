@@ -30,6 +30,7 @@ vi.mock('./store.ts', () => ({
   reviewFeedback: () => [],
   settingsFor: () => ({}),
   saveReview: vi.fn(),
+  saveBadge: vi.fn(),
   saveOverview: vi.fn(),
 }));
 vi.mock('../review/index.ts', () => ({
