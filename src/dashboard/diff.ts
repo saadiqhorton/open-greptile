@@ -139,3 +139,14 @@ export function findingReferences(text: string, findings: Finding[]): FindingRef
   }
   return [...found.values()].sort((first, second) => first.index - second.index);
 }
+
+/**
+ * The few rows around the line a finding cites, for the mini diff inside its card. Hunk headers and "no newline"
+ * notes are dropped; a finding whose line is not in the persisted hunks has no snippet.
+ */
+export function snippetRows(file: ReviewDiffFile, finding: Pick<Finding, "line" | "side">, radius = 3): DiffRow[] {
+  const rows = parsePatch(file.patch);
+  const at = findRow(rows, finding);
+  if (at < 0) return [];
+  return rows.slice(Math.max(0, at - radius), at + radius + 1).filter((row) => row.kind !== "hunk" && row.kind !== "note");
+}

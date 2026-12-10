@@ -37,3 +37,26 @@ export function jobOutcome(job: Job): { label: string; tone: string } {
   }
   return { label: jobStatus(job), tone: statusTone(job) };
 }
+
+const severityWords: Record<string, string> = { P0: "critical", P1: "high", P2: "medium", P3: "low" };
+const severityCodes: Record<string, string> = { critical: "P0", high: "P1", medium: "P2", low: "P3" };
+
+/**
+ * One label for a finding: "P1 high". The worker stores P0/P1/P2 once stream B lands; until then it stores
+ * critical/high/medium/low, so the code is derived here at render time. Unknown values show as written.
+ */
+export function severityLabel(severity: string): { code: string; word: string } {
+  const value = severity.trim();
+  const upper = value.toUpperCase();
+  if (severityWords[upper]) return { code: upper, word: severityWords[upper] };
+  const code = severityCodes[value.toLowerCase()];
+  return code ? { code, word: value.toLowerCase() } : { code: "", word: value };
+}
+
+const clockFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const dayFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+
+/** The inbox's compact time: a clock time for today, a month and day before that. */
+export function shortTime(value: number, now = Date.now()): string {
+  return new Date(value).toDateString() === new Date(now).toDateString() ? clockFormat.format(value) : dayFormat.format(value);
+}

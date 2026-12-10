@@ -42,45 +42,33 @@ async function gateStyles(page: Page) {
   });
 }
 
-test("merge gates render flush with no dividers on desktop", async ({ page }) => {
+test("readiness gates sit in one hairline band on desktop", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openPullRequest(page, /northstar\/web-console #88/, "Preserve query state across navigation");
   await expect(page.locator(".merge-gate .gate-label")).toHaveText(["Conflicts", "CI checks", "Approvals"]);
   await expect(page.locator(".merge-gate .badge")).toHaveText(["No merge conflict detected", "1 passing", "Rules in GitHub"]);
 
   const { grid, gates } = await gateStyles(page);
-  expect(grid).toEqual({ borderTop: "0px", borderBottom: "0px", borderLeft: "0px", borderRight: "0px", radius: "0px", background: "rgba(0, 0, 0, 0)" });
-  expect(gates.map((gate) => gate.paddingLeft)).toEqual(["0px", "12px", "12px"]);
-  expect(gates.map((gate) => gate.paddingRight)).toEqual(["12px", "12px", "12px"]);
+  // The grid wrapper dissolves into the band; the band owns the hairlines and no gate has a box of its own.
+  expect(grid).toMatchObject({ borderLeft: "0px", borderRight: "0px", radius: "0px", background: "rgba(0, 0, 0, 0)" });
   expect(gates.map((gate) => gate.borderRight)).toEqual(["0px", "0px", "0px"]);
   expect(gates.map((gate) => gate.borderBottom)).toEqual(["0px", "0px", "0px"]);
-  // Three columns in one row.
   expect(new Set(gates.map((gate) => gate.y)).size).toBe(1);
   expect(gates[0].x).toBeLessThan(gates[1].x);
   expect(gates[1].x).toBeLessThan(gates[2].x);
-  // The first gate is aligned with the band's content edge, not inset by gate padding.
-  const contentEdge = await page.locator(".merge-status").evaluate((band) => {
-    const box = band.getBoundingClientRect();
-    return Math.round(box.x + parseFloat(getComputedStyle(band).paddingLeft));
+  const band = await page.locator(".merge-status").evaluate((node) => {
+    const style = getComputedStyle(node);
+    return { top: style.borderTopWidth, bottom: style.borderBottomWidth, radius: style.borderTopLeftRadius, shadow: style.boxShadow, x: Math.round(node.getBoundingClientRect().x + parseFloat(style.paddingLeft)) };
   });
-  expect(gates[0].x).toBe(contentEdge);
+  expect(band).toMatchObject({ top: "1px", bottom: "1px", radius: "0px", shadow: "none" });
+  expect(gates[0].x).toBe(band.x);
 });
 
-test("merge gates stack at phone width and keep the flush first gate", async ({ page }) => {
+test("readiness gates wrap at phone width without horizontal scroll", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await openPullRequest(page, /northstar\/web-console #88/, "Preserve query state across navigation");
-
-  const { grid, gates } = await gateStyles(page);
-  expect(grid.borderTop).toBe("0px");
-  expect(grid.borderBottom).toBe("0px");
-  // 640 px rule: label and value side by side, gates flush with the band edge.
-  expect(gates.map((gate) => gate.paddingLeft)).toEqual(["0px", "0px", "0px"]);
-  expect(gates.map((gate) => gate.paddingTop)).toEqual(["6px", "6px", "6px"]);
+  const { gates } = await gateStyles(page);
   expect(gates.map((gate) => gate.borderRight)).toEqual(["0px", "0px", "0px"]);
-  expect(gates.map((gate) => gate.borderBottom)).toEqual(["0px", "0px", "0px"]);
-  // One column: gates stack vertically.
-  expect(gates[0].y).toBeLessThan(gates[1].y);
-  expect(gates[1].y).toBeLessThan(gates[2].y);
   const { layout, viewport } = await page.evaluate(() => ({ layout: document.documentElement.scrollWidth, viewport: window.innerWidth }));
   expect(layout).toBe(viewport);
 });
@@ -91,28 +79,28 @@ test("inbox row title and byline use the design tokens", async ({ page }) => {
 
   const tokens = await page.evaluate(() => {
     const root = getComputedStyle(document.documentElement);
-    return { secondary: root.getPropertyValue("--text-secondary").trim(), faint: root.getPropertyValue("--text-faint").trim() };
+    return { secondary: root.getPropertyValue("--text-2").trim(), faint: root.getPropertyValue("--text-3").trim(), canvas: root.getPropertyValue("--canvas").trim() };
   });
-  expect(tokens).toEqual({ secondary: "#3d4d41", faint: "#5e6c61" });
+  expect(tokens).toEqual({ secondary: "#a1a1aa", faint: "#7e7e88", canvas: "#0a0a0b" });
 
   const row = page.locator(".inbox-row").filter({ hasText: "northstar/web-console#88" });
   await expect(row.locator(".inbox-row-title")).toHaveText("Preserve query state across navigation");
   await expect(row.locator(".inbox-row-byline")).toHaveText("· sam-rivera · 6 files · Published");
-  // Three lines: repository and time, title, outcome and byline.
-  await expect(row.locator(".inbox-row-main > span")).toHaveClass(["inbox-row-top", "inbox-row-title", "inbox-row-meta"]);
-  expect((await row.boundingBox())!.height).toBeLessThanOrEqual(76);
+  // A 52 px table row: title and meta on the left, outcome on the right.
+  await expect(row.locator(".inbox-row-main > span")).toHaveClass(["inbox-row-title", "inbox-row-meta", "inbox-status"]);
+  expect((await row.boundingBox())!.height).toBeLessThanOrEqual(56);
 
   const title = await row.locator(".inbox-row-title").evaluate((node) => {
     const style = getComputedStyle(node);
     return { color: style.color, fontSize: style.fontSize, overflow: style.overflowX, textOverflow: style.textOverflow, whiteSpace: style.whiteSpace };
   });
-  expect(title).toEqual({ color: "rgb(61, 77, 65)", fontSize: "13px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+  expect(title).toEqual({ color: "rgb(237, 237, 239)", fontSize: "13px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 
   const byline = await row.locator(".inbox-row-byline").evaluate((node) => {
     const style = getComputedStyle(node);
     return { color: style.color, fontSize: style.fontSize };
   });
-  expect(byline).toEqual({ color: "rgb(86, 101, 89)", fontSize: "12px" });
+  expect(byline).toEqual({ color: "rgb(126, 126, 136)", fontSize: "11.5px" });
 
   // A long title is truncated on one line instead of wrapping.
   await page.setViewportSize({ width: 375, height: 812 });
@@ -131,7 +119,7 @@ test("no element under the root has an inline style", async ({ page }) => {
 
   await openPullRequest(page, /northstar\/web-console #88/, "Preserve query state across navigation");
   expect(await inlineStyles()).toEqual([]);
-  await page.getByRole("tab", { name: /Code tour/ }).click();
+  await page.getByRole("tab", { name: "Tour" }).click();
   await page.getByRole("button", { name: "Generate code tour" }).click();
   await expect(page.locator(".tour-content")).toContainText("src/orders/reconcile.ts");
   expect(await inlineStyles()).toEqual([]);
@@ -158,7 +146,7 @@ test("review tabs support arrow-key navigation with a roving tabindex", async ({
   await openPullRequest(page, /northstar\/web-console #88/, "Preserve query state across navigation");
   const tablist = page.getByRole("tablist", { name: "Pull request review views" });
   const tabs = tablist.getByRole("tab");
-  await expect(tabs).toHaveText(["Review 1", "Full diff", "Code tour", "Chat"]);
+  await expect(tabs).toHaveText(["Findings 1", "Code", "Tour", "Chat"]);
   await expect(tabs.nth(0)).toHaveAttribute("id", "review-tab-demo-1");
 
   async function expectActive(index: number) {
@@ -201,7 +189,7 @@ test("asking about a finding opens chat with the finding context", async ({ page
   await openPullRequest(page, /northstar\/web-console #88/, "Preserve query state across navigation");
   const finding = page.locator(".finding-card").first();
   await expect(finding.locator(".finding-location")).toHaveText("src/orders/reconcile.ts:74");
-  await finding.getByRole("button", { name: "Ask in PR chat" }).click();
+  await finding.getByRole("button", { name: "Ask in chat" }).click();
 
   await expect(page.getByRole("tab", { name: "Chat" })).toHaveAttribute("aria-selected", "true");
   const chat = page.locator("#chat-panel-demo-1");
@@ -226,10 +214,10 @@ test("asking about a finding opens chat with the finding context", async ({ page
 test("asking from the tour empty state prefills a full-PR chat", async ({ page }) => {
   await openPullRequest(page, /northstar\/web-console #88/, "Preserve query state across navigation");
   // Focus a finding first so the tour action has to clear it.
-  await page.getByRole("button", { name: "Ask in PR chat" }).first().click();
+  await page.getByRole("button", { name: "Ask in chat" }).first().click();
   await expect(page.locator(".chat-context")).toBeVisible();
 
-  await page.getByRole("tab", { name: /Code tour/ }).click();
+  await page.getByRole("tab", { name: "Tour" }).click();
   const tour = page.locator("#tour-panel-demo-1");
   await expect(tour.locator(".feature-empty strong")).toHaveText("Tour the change with repository context");
   await tour.getByRole("button", { name: "Ask in PR chat instead" }).click();

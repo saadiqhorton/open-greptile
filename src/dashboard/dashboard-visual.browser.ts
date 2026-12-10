@@ -23,7 +23,7 @@ for (const { name, width, height } of widths) {
     await page.setViewportSize({ width, height });
     await page.goto("/");
     await expect(page.locator(".inbox-row")).toHaveCount(20);
-    await expect(page.getByRole("tab", { name: /Review/ })).toBeVisible();
+    await expect(page.getByRole("tab", { name: /Findings/ })).toBeVisible();
     await settle(page);
     await expect(page).toHaveScreenshot(`inbox-${name}.png`, { mask: masks(page), maxDiffPixelRatio: 0.03 });
   });

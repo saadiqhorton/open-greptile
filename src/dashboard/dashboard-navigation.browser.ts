@@ -33,7 +33,7 @@ test("load more appends older reviews and keeps keyboard focus", async ({ page }
   await expect(rows.filter({ hasText: "northstar/billing#60" })).toHaveCount(0);
 
   const loadMore = page.getByRole("button", { name: "Load more reviews" });
-  await expect(loadMore).toHaveClass("button secondary");
+  await expect(loadMore).toHaveClass("button");
   await loadMore.click();
   await expect(rows).toHaveCount(26);
   await expect(page.locator(".inbox-heading p")).toHaveText("26 of 26 reviews");
@@ -65,23 +65,23 @@ test("a deep link restores an older review and its tab after reload", async ({ p
   await expect(page.getByRole("tab", { name: "Chat" })).toHaveAttribute("aria-selected", "true");
 
   // Tab changes rewrite the URL.
-  await page.getByRole("tab", { name: /Code tour/ }).click();
+  await page.getByRole("tab", { name: "Tour" }).click();
   await expect.poll(() => params(page)).toEqual({ review: "demo-25", tab: "tour" });
-  await page.getByRole("tab", { name: /Review/ }).click();
+  await page.getByRole("tab", { name: /Findings/ }).click();
   await expect.poll(() => params(page)).toEqual({ review: "demo-25" });
-  await page.getByRole("button", { name: "Ask in PR chat" }).first().click();
+  await page.getByRole("button", { name: "Ask in chat" }).first().click();
   await expect.poll(() => params(page)).toEqual({ review: "demo-25", tab: "chat" });
 });
 
 test("back and forward move between selected reviews and pages", async ({ page }) => {
   await page.goto("/?review=demo-1&tab=tour");
   await expect(page.locator(".pr-title")).toHaveText("Preserve query state across navigation");
-  await expect(page.getByRole("tab", { name: /Code tour/ })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "Tour" })).toHaveAttribute("aria-selected", "true");
 
   await page.getByRole("button", { name: /northstar\/billing #139/ }).click();
   await expect(page.locator(".pr-title")).toHaveText("Add ledger export for monthly close");
   expect(params(page)).toEqual({ review: "demo-2" });
-  await expect(page.getByRole("tab", { name: /Review/ })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: /Findings/ })).toHaveAttribute("aria-selected", "true");
 
   await page.getByRole("button", { name: "Settings" }).click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Settings");
@@ -94,7 +94,7 @@ test("back and forward move between selected reviews and pages", async ({ page }
   await expect(page.locator(".pr-title")).toHaveText("Add ledger export for monthly close");
   await page.goBack();
   await expect(page.locator(".pr-title")).toHaveText("Preserve query state across navigation");
-  await expect(page.getByRole("tab", { name: /Code tour/ })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "Tour" })).toHaveAttribute("aria-selected", "true");
   await page.goForward();
   await expect(page.locator(".pr-title")).toHaveText("Add ledger export for monthly close");
 

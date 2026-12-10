@@ -89,7 +89,7 @@ test.describe("hostile URL params", () => {
   test("an encoded valid id selects that review and the hash is preserved", async ({ page }) => {
     await page.goto("/?review=demo%2D1&tab=tour#section");
     await expect(page.locator(".pr-title")).toHaveText("Preserve query state across navigation");
-    await expect(page.getByRole("tab", { name: /Code tour/ })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("tab", { name: "Tour" })).toHaveAttribute("aria-selected", "true");
     await page.getByRole("tab", { name: "Chat" }).click();
     await expect.poll(() => new URL(page.url()).hash).toBe("#section");
     expect(params(page)).toEqual({ review: "demo-1", tab: "chat" });

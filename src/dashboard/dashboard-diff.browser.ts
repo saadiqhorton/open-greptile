@@ -112,7 +112,7 @@ test("a deep link to a file and line survives a reload", async ({ page }) => {
   await expect(record.locator(".finding-card")).toBeInViewport();
 
   await page.reload();
-  await expect(page.getByRole("tab", { name: "Full diff" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: /^Code/ })).toHaveAttribute("aria-selected", "true");
   await expect(page.locator(".diff-file[data-path='src/orders/record.ts'] .finding-card")).toHaveAttribute("data-target", "finding");
   await expect(page.locator(".diff-file[data-path='src/orders/record.ts'] .finding-card")).toBeInViewport();
   const params = new URL(page.url()).searchParams;
@@ -129,14 +129,14 @@ test("a tour file heading opens the diff at the finding", async ({ page }) => {
   await expect(page.locator(".tour-section")).toHaveCount(2);
   // The heading links into the diff at the file's first finding.
   await section.getByRole("button", { name: /View in diff/ }).click();
-  await expect(page.getByRole("tab", { name: "Full diff" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: /^Code/ })).toHaveAttribute("aria-selected", "true");
   const params = new URL(page.url()).searchParams;
   expect([params.get("tab"), params.get("file"), params.get("line")]).toEqual(["diff", "src/orders/reconcile.ts", "74"]);
   const finding = page.locator(".diff-file[data-path='src/orders/reconcile.ts'] .finding-card");
   await expect(finding).toHaveAttribute("data-target", "finding");
   await expect(finding).toBeInViewport();
   // The tour itself is still there, and its summary is unchanged.
-  await page.getByRole("tab", { name: /Code tour/ }).click();
+  await page.getByRole("tab", { name: "Tour" }).click();
   await expect(page.locator(".tour-content")).toContainText("src/orders/reconcile.ts");
 });
 
@@ -147,7 +147,7 @@ test("a chat reference jumps to the finding in the diff", async ({ page }) => {
   const links = page.locator(".chat-finding-link");
   await expect(links.first()).toHaveText("src/orders/reconcile.ts:74");
   await links.first().click();
-  await expect(page.getByRole("tab", { name: "Full diff" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: /^Code/ })).toHaveAttribute("aria-selected", "true");
   const finding = page.locator(".diff-file[data-path='src/orders/reconcile.ts'] .finding-card");
   await expect(finding).toHaveAttribute("data-target", "finding");
   await expect(finding).toBeInViewport();
@@ -205,9 +205,9 @@ test("leaving a code tab before its diff arrives does not strand the viewer", as
   });
   await page.goto("/?review=demo-1&tab=diff");
   await expect(page.locator("#diff-panel-demo-1")).toContainText("Loading the reviewed diff");
-  await page.getByRole("tab", { name: /Review/ }).click();
+  await page.getByRole("tab", { name: /Findings/ }).click();
   release();
-  await page.getByRole("tab", { name: "Full diff" }).click();
+  await page.getByRole("tab", { name: /^Code/ }).click();
   await expect(page.locator("#diff-panel-demo-1 .diff-file")).toHaveCount(1, { timeout: 10000 });
   await expect(page.locator("#diff-panel-demo-1 .diff-row[data-kind='add']")).toContainText("const b = 2;");
   expect(calls).toBeGreaterThanOrEqual(2);

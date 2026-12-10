@@ -3,6 +3,8 @@ import type { KeyboardEvent } from "react";
 import { errorMessage, githubUrl, request, update } from "../api";
 import type { Finding, Job, Review, ReviewDiff } from "../api";
 import { dateFormat } from "../format";
+import { snippetRows, languageForPath } from "../diff";
+import { useHotkeys } from "../hotkeys";
 import type { ReviewTab } from "../location";
 import { CodeTour } from "./CodeTour";
 import { DiffViewer } from "./DiffViewer";
@@ -60,7 +62,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
   }, [job.id, job.status, reviewLoadAttempt]);
 
   // The diff is only fetched by the tabs that show code, and only once per job.
-  const needsDiff = activeTab === "diff" || activeTab === "tour";
+  const needsDiff = Boolean(review) || activeTab === "diff" || activeTab === "tour";
   useEffect(() => {
     if (!needsDiff || diff || diffRequested.current === job.id) return;
     diffRequested.current = job.id;
@@ -137,41 +139,71 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
     }
   }
 
+  // Shortcuts act on the card that has focus; with none focused, on the tab or the chat context already chosen.
+  const activeCard = useRef<number>(undefined);
+  const cardContext = (index: number) => {
+    setFocusedFinding(index);
+    setChatPrompt("");
+  };
+  useHotkeys((key) => {
+    if (!review) return;
+    if (key === "h" || key === "l") {
+      const current = tabs.indexOf(activeTab);
+      const next = tabs[(current + (key === "l" ? 1 : tabs.length - 1)) % tabs.length];
+      setActiveTab(next);
+      window.requestAnimationFrame(() => document.getElementById(`${next}-tab-${job.id}`)?.focus());
+      return true;
+    }
+    if (key === "shift+c") {
+      if (activeCard.current !== undefined && allFindings[activeCard.current]) cardContext(activeCard.current);
+      setActiveTab("chat");
+      return true;
+    }
+    if (key === "shift+s" || key === "f") {
+      const finding = activeCard.current === undefined ? undefined : allFindings[activeCard.current];
+      if (!finding) return;
+      if (key === "f") void copyFixPrompt([finding]);
+      else if (focusedFinding === activeCard.current) { setFocusedFinding(undefined); setNotice("Chat context cleared."); }
+      else { cardContext(activeCard.current!); setNotice(`Chat context: ${finding.title}`); }
+      return true;
+    }
+  });
+
   return (
     <div className="review-detail">
       <div className="detail-header">
         <div>
-          <span className="eyebrow">PULL REQUEST REVIEW</span>
+          <p className="pr-repository"><span>{job.owner}/{job.repo}</span><span>#{job.number}</span>{mergeStatus?.author && <span>by {typeof mergeStatus.author === "string" ? mergeStatus.author : mergeStatus.author.login}</span>}{!mergeStatus && job.author && <span>by {job.author}</span>}</p>
           <h2 className="pr-title">{mergeStatus?.title ?? job.title ?? `${job.owner}/${job.repo}`}</h2>
-          <p className="pr-repository">{job.owner}/{job.repo} <span>#{job.number}</span>{mergeStatus?.author && <> · by {typeof mergeStatus.author === "string" ? mergeStatus.author : mergeStatus.author.login}</>}</p>
           <p className="branch-meta">
-            <code>{mergeStatus?.baseBranch ?? "base"}</code><span aria-hidden="true">←</span><code>{mergeStatus?.headBranch ?? job.head.slice(0, 7)}</code>
-            {mergeStatus && <span className="diff-stat">{mergeStatus.changedFiles} files · <span className="diff-additions">+{mergeStatus.additions}</span> <span className="diff-deletions">−{mergeStatus.deletions}</span></span>}
+            <code>{mergeStatus?.baseBranch ?? job.baseBranch ?? "base"}</code><span aria-hidden="true">←</span><code>{mergeStatus?.headBranch ?? job.head.slice(0, 7)}</code>
+            {mergeStatus && <span className="diff-stat">{mergeStatus.changedFiles} files <span className="diff-additions">+{mergeStatus.additions}</span> <span className="diff-deletions">−{mergeStatus.deletions}</span></span>}
             {!mergeStatus && <time dateTime={new Date(job.createdAt).toISOString()}>{dateFormat.format(job.createdAt)}</time>}
           </p>
           {job.errorCode && <p className="message error-message" role="alert">Review could not complete · {job.errorCode.replaceAll("_", " ")}</p>}
         </div>
         <div className="detail-actions">
-          <a className="button primary" href={githubUrl(job)} target="_blank" rel="noreferrer">Open PR <span aria-hidden="true">↗</span></a>
+          <a className="button" href={githubUrl(job)} target="_blank" rel="noreferrer">Open PR <span aria-hidden="true">↗</span></a>
+          {review && <button className="button" type="button" onClick={() => setActiveTab("chat")}>Chat with PR <kbd aria-hidden="true">⇧C</kbd></button>}
           {["completed", "failed", "superseded"].includes(job.status) && (
-            <button className="button secondary" type="button" onClick={() => void act("rerun")} disabled={pending}>{pending ? "Queuing…" : "Rerun review"}</button>
+            <button className="button" type="button" onClick={() => void act("rerun")} disabled={pending}>{pending ? "Queuing…" : "Rerun review"}</button>
           )}
           {job.status === "completed" && !job.reviewId && (job.findingCount ?? 0) > 0 && review && (
-            <button className="button secondary" type="button" onClick={() => void act("publish")} disabled={pending}>{pending ? "Publishing…" : "Publish review"}</button>
+            <button className="button primary" type="button" onClick={() => void act("publish")} disabled={pending}>{pending ? "Publishing…" : "Publish review"}</button>
           )}
         </div>
       </div>
       {loading && <div className="review-loading" role="status"><span className="loading-pulse" /><span>Loading review details…</span></div>}
       {error && <p className="message error-message" role="alert">{error}</p>}
       {notice && <p className="message success-message" role="status">{notice}</p>}
-      {!loading && !review && job.status === "completed" && <div className="feature-empty"><strong>Review details could not be loaded</strong><p>Try loading this review again. The job history and merge status are still available above.</p><button className="button secondary" type="button" onClick={() => setReviewLoadAttempt((attempt) => attempt + 1)}>Retry loading review</button></div>}
+      {!loading && !review && job.status === "completed" && <div className="feature-empty"><strong>Review details could not be loaded</strong><p>Try loading this review again. The job history and merge status are still available above.</p><button className="button" type="button" onClick={() => setReviewLoadAttempt((attempt) => attempt + 1)}>Retry loading review</button></div>}
       <MergeStatusPanel job={job} review={review} onStatus={setMergeStatus} />
       {review && (
         <>
           <div className="review-tabs" role="tablist" aria-label="Pull request review views">
-            <button id={`review-tab-${job.id}`} type="button" role="tab" tabIndex={activeTab === "review" ? 0 : -1} aria-selected={activeTab === "review"} aria-controls={`review-panel-${job.id}`} onKeyDown={navigateTabs} onClick={() => setActiveTab("review")}>Review <span>{allFindings.length}</span></button>
-            <button id={`diff-tab-${job.id}`} type="button" role="tab" tabIndex={activeTab === "diff" ? 0 : -1} aria-selected={activeTab === "diff"} aria-controls={`diff-panel-${job.id}`} onKeyDown={navigateTabs} onClick={() => setActiveTab("diff")}>Full diff</button>
-            <button id={`tour-tab-${job.id}`} type="button" role="tab" tabIndex={activeTab === "tour" ? 0 : -1} aria-selected={activeTab === "tour"} aria-controls={`tour-panel-${job.id}`} onKeyDown={navigateTabs} onClick={() => setActiveTab("tour")}>Code tour</button>
+            <button id={`review-tab-${job.id}`} type="button" role="tab" tabIndex={activeTab === "review" ? 0 : -1} aria-selected={activeTab === "review"} aria-controls={`review-panel-${job.id}`} onKeyDown={navigateTabs} onClick={() => setActiveTab("review")}>Findings <span>{allFindings.length}</span></button>
+            <button id={`diff-tab-${job.id}`} type="button" role="tab" tabIndex={activeTab === "diff" ? 0 : -1} aria-selected={activeTab === "diff"} aria-controls={`diff-panel-${job.id}`} onKeyDown={navigateTabs} onClick={() => setActiveTab("diff")}>Code{diff && <span>{diff.files.length}</span>}</button>
+            <button id={`tour-tab-${job.id}`} type="button" role="tab" tabIndex={activeTab === "tour" ? 0 : -1} aria-selected={activeTab === "tour"} aria-controls={`tour-panel-${job.id}`} onKeyDown={navigateTabs} onClick={() => setActiveTab("tour")}>Tour</button>
             <button id={`chat-tab-${job.id}`} type="button" role="tab" tabIndex={activeTab === "chat" ? 0 : -1} aria-selected={activeTab === "chat"} aria-controls={`chat-panel-${job.id}`} onKeyDown={navigateTabs} onClick={() => setActiveTab("chat")}>Chat</button>
           </div>
           <section className="review-tab-panel" id={`review-panel-${job.id}`} role="tabpanel" aria-labelledby={`review-tab-${job.id}`} tabIndex={0} hidden={activeTab !== "review"}>
@@ -183,13 +215,16 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
               <div><span className="eyebrow">PR SUMMARY</span>{review.summary && <Markdown className="review-summary" source={review.summary} />}</div>
               {review.confidence !== undefined && <div className="confidence-panel"><span>Confidence score</span><strong>{review.confidence}<small>/5</small></strong><span>{review.verdict === "clean" ? "No actionable findings" : review.verdict === "findings" ? "Review findings before merge" : "Coverage incomplete"}</span></div>}
             </div>
-            <div className="findings-heading"><div><h3>Findings</h3><p>{allFindings.length ? `${allFindings.length} item${allFindings.length === 1 ? "" : "s"} need attention` : "No actionable issues found"}</p></div>{allFindings.length > 1 && <button className="button secondary" type="button" onClick={() => void copyFixPrompt(allFindings)}>Copy all fix prompts</button>}</div>
+            <div className="findings-heading"><div><h3>Findings</h3><p>{allFindings.length ? `${allFindings.length} item${allFindings.length === 1 ? "" : "s"} need attention` : "No actionable issues found"}</p></div>{allFindings.length > 1 && <button className="button" type="button" onClick={() => void copyFixPrompt(allFindings)}>Copy all fix prompts</button>}</div>
             {allFindings.length === 0 && <div className="clean-review-state"><strong>Nothing to fix from this review</strong><p>The reviewer checked {review.filesReviewed ?? 0} files and found no actionable regressions.</p></div>}
             <ul className="findings">
               {allFindings.map((finding, index) => (
                 <FindingCard
                   key={`${finding.path}:${finding.line}:${index}`}
                   finding={finding}
+                  snippet={(() => { const file = diff?.files.find((entry) => entry.path === finding.path); return file ? snippetRows(file, finding) : undefined; })()}
+                  language={languageForPath(finding.path)}
+                  onActive={(active) => { if (active) activeCard.current = index; else if (activeCard.current === index) activeCard.current = undefined; }}
                   outside={index >= inlineCount}
                   onViewInDiff={() => openFinding(finding.path, finding.line)}
                   onAsk={() => { setChatPrompt(""); setFocusedFinding(index); setActiveTab("chat"); }}

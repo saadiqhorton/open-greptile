@@ -17,7 +17,7 @@ test("reviews, editor prompts, publishing, and reruns from the demo", async ({ p
   await page.getByRole("button", { name: /northstar\/billing #142/ }).click();
   await expect(page.getByText("A retried order can be charged twice")).toBeVisible();
 
-  await page.getByRole("tab", { name: /Code tour/ }).click();
+  await page.getByRole("tab", { name: "Tour" }).click();
   await page.getByRole("button", { name: "Generate code tour" }).click();
   await expect(page.locator(".tour-content")).toContainText("src/orders/reconcile.ts");
   await expect(page.getByText("Demo fixture").last()).toBeVisible();
@@ -26,7 +26,7 @@ test("reviews, editor prompts, publishing, and reruns from the demo", async ({ p
   await page.getByRole("button", { name: "What should I fix first?" }).click();
   await expect(page.getByText("A retried order can be charged twice").last()).toBeVisible();
   await expect(page.getByText("demo fixture").last()).toBeVisible();
-  await page.getByRole("tab", { name: /Review/ }).click();
+  await page.getByRole("tab", { name: /Findings/ }).click();
 
   await page.getByRole("button", { name: "Copy all fix prompts" }).click();
   await expect(page.getByText("Fix prompts copied.")).toBeVisible();
