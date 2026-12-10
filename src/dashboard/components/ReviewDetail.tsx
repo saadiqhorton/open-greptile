@@ -1,18 +1,31 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { errorMessage, githubUrl, request, update } from "../api";
-import type { Finding, Job, Review } from "../api";
+import type { Finding, Job, Review, ReviewDiff } from "../api";
 import { dateFormat } from "../format";
 import type { ReviewTab } from "../location";
 import { CodeTour } from "./CodeTour";
+import { DiffViewer } from "./DiffViewer";
+import { FindingCard } from "./FindingCard";
 import { MergeStatusPanel } from "./MergeStatusPanel";
 import type { MergeStatus } from "./MergeStatusPanel";
 import { PRChat } from "./PRChat";
 import { Markdown } from "./Markdown";
 import { ReviewExtras } from "./ReviewExtras";
 
-export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setActiveTab }: { job: Job; refresh: () => Promise<void>; tab: ReviewTab; onTabChange: (tab: ReviewTab) => void }) {
+export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setActiveTab, file, line, onOpenFinding }: {
+  job: Job;
+  refresh: () => Promise<void>;
+  tab: ReviewTab;
+  onTabChange: (tab: ReviewTab) => void;
+  /** The file and line the URL deep-links to on the diff tab. */
+  file?: string;
+  line?: number;
+  onOpenFinding: (review: string, file: string, line?: number) => void;
+}) {
   const [review, setReview] = useState<Review>();
+  const [diff, setDiff] = useState<ReviewDiff>();
+  const [diffError, setDiffError] = useState("");
   const [mergeStatus, setMergeStatus] = useState<MergeStatus>();
   const [loading, setLoading] = useState(job.status === "completed");
   const [error, setError] = useState("");
@@ -21,9 +34,13 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
   const [focusedFinding, setFocusedFinding] = useState<number>();
   const [chatPrompt, setChatPrompt] = useState("");
   const [reviewLoadAttempt, setReviewLoadAttempt] = useState(0);
+  const diffRequested = useRef<string | undefined>(undefined);
 
   useEffect(() => {
     setReview(undefined);
+    setDiff(undefined);
+    setDiffError("");
+    diffRequested.current = undefined;
     setLoading(job.status === "completed");
     setError("");
     if (job.status !== "completed") return;
@@ -42,6 +59,22 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
     return () => controller.abort();
   }, [job.id, job.status, reviewLoadAttempt]);
 
+  // The diff is only fetched by the tabs that show code, and only once per job.
+  const needsDiff = activeTab === "diff" || activeTab === "tour";
+  useEffect(() => {
+    if (!needsDiff || diff || diffRequested.current === job.id) return;
+    diffRequested.current = job.id;
+    const controller = new AbortController();
+    request<ReviewDiff>(`/api/reviews/${encodeURIComponent(job.id)}/files`, { signal: controller.signal })
+      .then((result) => {
+        if (!controller.signal.aborted) setDiff(result);
+      })
+      .catch((reason: unknown) => {
+        if (!controller.signal.aborted) setDiffError(errorMessage(reason));
+      });
+    return () => controller.abort();
+  }, [needsDiff, diff, job.id]);
+
   async function act(action: "publish" | "rerun") {
     setPending(true);
     setError("");
@@ -58,8 +91,9 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
   }
 
   const allFindings = review ? [...review.findings, ...(review.outsideDiff ?? [])] : [];
+  const inlineCount = review?.findings.length ?? 0;
   const verdicts: Record<string, string> = { clean: "No issues found", findings: "Findings to review", incomplete: "Incomplete review" };
-  const tabs = ["review", "tour", "chat"] as const;
+  const tabs = ["review", "diff", "tour", "chat"] as const;
 
   function navigateTabs(event: KeyboardEvent<HTMLButtonElement>) {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
@@ -68,6 +102,10 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
     const next = tabs[(current + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
     setActiveTab(next);
     window.requestAnimationFrame(() => document.getElementById(`${next}-tab-${job.id}`)?.focus());
+  }
+
+  function openFinding(file: string, line?: number) {
+    onOpenFinding(job.id, file, line);
   }
 
   async function copyFixPrompt(findings: Finding[]) {
@@ -126,6 +164,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
         <>
           <div className="review-tabs" role="tablist" aria-label="Pull request review views">
             <button id={`review-tab-${job.id}`} type="button" role="tab" tabIndex={activeTab === "review" ? 0 : -1} aria-selected={activeTab === "review"} aria-controls={`review-panel-${job.id}`} onKeyDown={navigateTabs} onClick={() => setActiveTab("review")}>Review <span>{allFindings.length}</span></button>
+            <button id={`diff-tab-${job.id}`} type="button" role="tab" tabIndex={activeTab === "diff" ? 0 : -1} aria-selected={activeTab === "diff"} aria-controls={`diff-panel-${job.id}`} onKeyDown={navigateTabs} onClick={() => setActiveTab("diff")}>Full diff</button>
             <button id={`tour-tab-${job.id}`} type="button" role="tab" tabIndex={activeTab === "tour" ? 0 : -1} aria-selected={activeTab === "tour"} aria-controls={`tour-panel-${job.id}`} onKeyDown={navigateTabs} onClick={() => setActiveTab("tour")}>Code tour</button>
             <button id={`chat-tab-${job.id}`} type="button" role="tab" tabIndex={activeTab === "chat" ? 0 : -1} aria-selected={activeTab === "chat"} aria-controls={`chat-panel-${job.id}`} onKeyDown={navigateTabs} onClick={() => setActiveTab("chat")}>Chat</button>
           </div>
@@ -142,23 +181,44 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
             {allFindings.length === 0 && <div className="clean-review-state"><strong>Nothing to fix from this review</strong><p>The reviewer checked {review.filesReviewed ?? 0} files and found no actionable regressions.</p></div>}
             <ul className="findings">
               {allFindings.map((finding, index) => (
-                <li className="finding-card" key={`${finding.path}:${finding.line}:${index}`} data-severity={finding.severity}>
-                  <div className="finding-title">
-                    <span className="badge" data-tone={finding.severity === "P0" || finding.severity === "P1" ? "error" : "attention"}>{finding.severity}</span>
-                    {index >= review.findings.length && <span className="badge">Outside diff</span>}
-                    <strong>{finding.title}</strong>
-                  </div>
-                  <code className="finding-location">{finding.path}:{finding.line}</code>
-                  <p>{finding.detail}</p>
-                  {finding.suggestion && <pre>{finding.suggestion}</pre>}
-                  <div className="finding-actions"><button className="button secondary finding-ask" type="button" onClick={() => { setChatPrompt(""); setFocusedFinding(index); setActiveTab("chat"); }}>Ask in PR chat</button><button className="text-action" type="button" onClick={() => void copyFixPrompt([finding])}>Copy fix prompt</button></div>
-                </li>
+                <FindingCard
+                  key={`${finding.path}:${finding.line}:${index}`}
+                  finding={finding}
+                  outside={index >= inlineCount}
+                  onViewInDiff={() => openFinding(finding.path, finding.line)}
+                  onAsk={() => { setChatPrompt(""); setFocusedFinding(index); setActiveTab("chat"); }}
+                  onCopy={() => void copyFixPrompt([finding])}
+                />
               ))}
             </ul>
             <ReviewExtras review={review} />
           </section>
-          <CodeTour job={job} hidden={activeTab !== "tour"} onAsk={(prompt) => { setChatPrompt(prompt); setFocusedFinding(undefined); setActiveTab("chat"); }} id={`tour-panel-${job.id}`} labelledBy={`tour-tab-${job.id}`} />
-          <PRChat job={job} findings={allFindings} findingIndex={focusedFinding} initialPrompt={chatPrompt} hidden={activeTab !== "chat"} id={`chat-panel-${job.id}`} labelledBy={`chat-tab-${job.id}`} />
+          <section className="diff-panel" id={`diff-panel-${job.id}`} role="tabpanel" aria-labelledby={`diff-tab-${job.id}`} tabIndex={0} hidden={activeTab !== "diff"}>
+            {diffError && <p className="message error-message" role="alert">{diffError}</p>}
+            {!diff && !diffError && <p className="review-loading" role="status"><span className="loading-pulse" /><span>Loading the reviewed diff…</span></p>}
+            {diff && diff.files.length === 0 && <div className="feature-empty"><strong>No diff was stored for this review</strong><p>Reviews completed before diffs were persisted have only findings and the summary. Rerun the review to store the reviewed diff on this worker.</p></div>}
+            {diff && diff.files.length > 0 && <DiffViewer
+              diff={diff}
+              findings={allFindings}
+              inlineCount={inlineCount}
+              visible={activeTab === "diff"}
+              target={{ file, line }}
+              onOpenFile={(nextFile, nextLine) => onOpenFinding(job.id, nextFile, nextLine)}
+              onAsk={(index) => { setChatPrompt(""); setFocusedFinding(index); setActiveTab("chat"); }}
+              onCopy={(finding) => void copyFixPrompt([finding])}
+            />}
+          </section>
+          <CodeTour
+            job={job}
+            findings={allFindings}
+            files={diff?.files.map((entry) => entry.path) ?? []}
+            onOpen={(path, nextLine) => onOpenFinding(job.id, path, nextLine)}
+            hidden={activeTab !== "tour"}
+            onAsk={(prompt) => { setChatPrompt(prompt); setFocusedFinding(undefined); setActiveTab("chat"); }}
+            id={`tour-panel-${job.id}`}
+            labelledBy={`tour-tab-${job.id}`}
+          />
+          <PRChat job={job} findings={allFindings} findingIndex={focusedFinding} initialPrompt={chatPrompt} onOpenFinding={(path, nextLine) => onOpenFinding(job.id, path, nextLine)} hidden={activeTab !== "chat"} id={`chat-panel-${job.id}`} labelledBy={`chat-tab-${job.id}`} />
         </>
       )}
     </div>

@@ -60,6 +60,10 @@ export function App() {
   const selectTab = useCallback((tab: ReviewTab) => {
     navigate({ page: "reviews", review: location.review, tab }, "replace");
   }, [navigate, location.review]);
+  // A tour heading, a chat reference or a "View in diff" action opens the diff at that file and line.
+  const openFinding = useCallback((review: string, file: string, line?: number) => {
+    navigate({ page: "reviews", review, tab: "diff", file, ...(line === undefined ? {} : { line }) }, "replace");
+  }, [navigate]);
   const showPage = (next: typeof page) => {
     if (next === page) return;
     navigate(next === "settings" ? { page: "settings", tab: "review" } : { page: "reviews", review: lastReview.current, tab: "review" });
@@ -94,8 +98,11 @@ export function App() {
             refresh={refresh}
             selectedId={location.review}
             tab={location.tab}
+            file={location.file}
+            line={location.line}
             onSelect={selectReview}
             onTabChange={selectTab}
+            onOpenFinding={openFinding}
             resolving={resolvingReview}
             hasMore={hasMore}
             loadingMore={loadingMore}

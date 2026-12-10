@@ -158,11 +158,11 @@ test("review tabs support arrow-key navigation with a roving tabindex", async ({
   await openPullRequest(page, /northstar\/web-console #88/, "Preserve query state across navigation");
   const tablist = page.getByRole("tablist", { name: "Pull request review views" });
   const tabs = tablist.getByRole("tab");
-  await expect(tabs).toHaveText(["Review 1", "Code tour", "Chat"]);
+  await expect(tabs).toHaveText(["Review 1", "Full diff", "Code tour", "Chat"]);
   await expect(tabs.nth(0)).toHaveAttribute("id", "review-tab-demo-1");
 
   async function expectActive(index: number) {
-    for (let tab = 0; tab < 3; tab++) {
+    for (let tab = 0; tab < 4; tab++) {
       const selected = tab === index;
       await expect(tabs.nth(tab)).toHaveAttribute("aria-selected", String(selected));
       await expect(tabs.nth(tab)).toHaveAttribute("tabindex", selected ? "0" : "-1");
@@ -183,7 +183,11 @@ test("review tabs support arrow-key navigation with a roving tabindex", async ({
   await page.keyboard.press("ArrowRight");
   await expectActive(2);
   await page.keyboard.press("ArrowRight");
+  await expectActive(3);
+  await page.keyboard.press("ArrowRight");
   await expectActive(0);
+  await page.keyboard.press("ArrowLeft");
+  await expectActive(3);
   await page.keyboard.press("ArrowLeft");
   await expectActive(2);
   await page.keyboard.press("ArrowLeft");

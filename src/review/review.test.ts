@@ -98,6 +98,28 @@ describe("review engine", () => {
     expect(JSON.stringify(input)).not.toContain("must-not-send");
   });
 
+  it("persists the reviewed diff with per-file status and leaves secret paths out", async () => {
+    const changes = fixture();
+    const valid = {
+      path: "lib/rates.ts", line: 2, side: "RIGHT", severity: "high", title: "Return numeric cents",
+      body: "Billing callers expect an integer.", evidence: "return '120';", suggestion: null,
+    };
+    const model = await ollama({
+      summary: "Changed the rate return type.", findings: [valid], diagram: null, draftTests: null,
+    });
+    const result = await runReview({ ...changes, provider: model.provider, indexPath: join(changes.repositoryPath, "index.sqlite") });
+
+    // The dashboard needs the artefact under review: per-file status, counts and the unified patch.
+    const file = result.diff?.files.find((entry) => entry.path === "lib/rates.ts");
+    expect(file).toMatchObject({ status: "M", additions: 1, deletions: 1 });
+    expect(file?.patch).toContain("@@ -1,3 +1,3 @@");
+    expect(file?.patch).toContain("return '120';");
+    // The finding's line is inside the persisted hunk, so the viewer can anchor it.
+    expect(file?.patch).toContain("-  return 120;");
+    expect(result.diff?.files.some((entry) => entry.path.includes(".env"))).toBe(false);
+    expect(JSON.stringify(result.diff)).not.toContain("must-not-send");
+  });
+
   it("returns a quiet result for an unchanged revision without a provider connection", async () => {
     const changes = fixture();
     const result = await runReview({

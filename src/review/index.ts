@@ -3,6 +3,7 @@ import {
   diffQuery, questionTerms, repositoryKnowledge, retrieveContext, rulesFor, searchTerms, snapshotKey, sourceAllowed,
   SourceIndex, type ContextSnippet, type SemanticSearch,
 } from "./context.ts";
+import { buildReviewDiff } from "./diff.ts";
 import { ReviewPolicy } from "./policy.ts";
 import { answerReviewQuestion, modelReview, type ModelResponse } from "./providers.ts";
 import { severityRank, severityWeight } from "./severity.ts";
@@ -12,6 +13,7 @@ import type { Finding, InlineFinding, ReviewOptions, ReviewResult } from "./type
 export { answerReviewQuestion } from "./providers.ts";
 export { ReviewEngineError } from "./types.ts";
 export type { Finding, InlineFinding, Provider, ReviewOptions, ReviewResult } from "./types.ts";
+export type { ReviewDiff, ReviewDiffFile } from "./diff.ts";
 export type { SemanticSearch } from "./context.ts";
 
 const MAX_PATCH_CHARS = 24000;
@@ -75,6 +77,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
       filesReviewed: 0,
       knowledgeOverview,
       summarySettings: policy.summary(changes.flatMap(({ path, basePath }) => [path, basePath])),
+      diff: buildReviewDiff([], skipped),
     };
   }
 
@@ -130,7 +133,12 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
     extrasRequested: options.extras === true,
   }), options.signal);
 
-  return { ...verifyResult(patches, snippets, result, policy, skipped, options.extras === true, summarySettings), knowledgeOverview };
+  return {
+    ...verifyResult(patches, snippets, result, policy, skipped, options.extras === true, summarySettings),
+    knowledgeOverview,
+    // The reviewed patch travels with the review so the dashboard can show it, and stays on this worker.
+    diff: buildReviewDiff(patches, skipped),
+  };
 }
 
 export async function answerPullRequestQuestion(options: {
