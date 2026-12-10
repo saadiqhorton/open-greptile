@@ -387,6 +387,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 - Date: 2026-12-10
 - How it ran:
   - P1-05 to P1-10 were implemented by one dispatched worker in the `ogr-p1-output` worktree, branched from `main` at `b1ae60f`, and landed as one pull request rather than six. The diff-view work (P1-01 to P1-04) runs in parallel in `ogr-p1-diff`; this branch keeps its edits to `src/review/index.ts`, `src/worker/main.ts` and `src/dashboard/components/ReviewDetail.tsx` surgical and does not rename their symbols.
+  - The branch was rebased onto `a57a396` (PR #7, the dashboard design pass) before merge. The only conflict was `src/dashboard/styles.css`; main's restyle won, and this branch's severity work stayed semantic: the `P0`/`P1`/`P2` labels, the `data-severity`/`data-tone` attributes in `ReviewDetail.tsx`, and one mapping in `src/review/severity.ts`, with no colour or badge markup in the review output.
   - T10 was implemented by a dispatched worker in its own worktree (`ogr-t10-dashboard`), based on `main` after PR #1 merged (`db92026`). Its branch is `saadiqhorton/ogr-t10-dashboard`, PR #3 against `main`.
   - T11 was implemented by a dispatched worker in its own worktree (`ogr-t11-semantic`), branched from `main` after T09 (`b3e4d60`) and T10 (`e38e255`) merged. Its branch is `saadiqhorton/ogr-t11-semantic`.
   - Earlier tickets each had their own sub-agent worktree under `.claude/worktrees/`.
@@ -397,9 +398,10 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 - Verification for P1-05 to P1-10 on the `ogr-p1-output` worktree, on Node v22.23.5 (Linux; the repo's `engines` asks for 24 and CI runs 24):
   - `npm ci`, then `npm run check`: exit 0
   - `npm test`: 24 files, 191/191 passed (136 before Stream B, 55 new)
-  - `npm run build`: ok, 388.64 kB main bundle
-  - `npm run test:browser`: 83/83 passed against a fresh demo data dir and a demo worker started on 4318. Port 4317 was held by the concurrent diff-view worker's demo, so the suite was run with `DASHBOARD_DEMO_URL=http://127.0.0.1:4318`. One existing sanitizer test hardcoded `127.0.0.1:4317` when collecting third-party requests; it now derives the origin from `page.url()`, which is the only test-only change outside the new files. The pre-change baseline was 80/80.
-- Codex review on PR #6 found three issues, all fixed on the branch before merge:
+  - `npm run build`: ok
+  - `npm run test:browser`: 87/87 passed against a fresh demo data dir and a demo worker started on 4318, after the rebase (80 before Stream B, 3 new Stream B tests, 4 visual tests from PR #7). Port 4317 was held by the concurrent diff-view worker's demo, so the suite was run with `DASHBOARD_DEMO_URL=http://127.0.0.1:4318`. One existing sanitizer test hardcoded `127.0.0.1:4317` when collecting third-party requests; it now derives the origin from `page.url()`, which is the only test-only change outside the new files.
+  - One full unit run after the rebase failed `deployment.challenge.test.ts` ("supersedes an older head...") under heavy load; the test passed on its own and the full suite passed 191/191 on the next run. That test is unchanged by this branch.
+- Codex reviewed PR #6 four times; every finding was fixed on the branch before merge:
   - P1: `verifyResult` trimmed a suggestion's leading whitespace, so a one-click suggestion could lose the indentation that matters in Python and other indentation-sensitive code. `suggestionText` now keeps the replacement's indentation and only drops blank lines at the ends.
   - P2: outside-diff findings lost their explanation because they get no inline comment. The findings section now adds an "Outside the diff" list with body and suggested fix.
   - P2: the badge could select a follow-up comment job, which completes without saving a review. `reviewJobFor` now picks a completed review job (`commentId === undefined`).
