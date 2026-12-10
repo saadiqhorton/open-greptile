@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorMessage, request } from "./api";
 import type { History } from "./api";
-import { ReviewTable } from "./components/ReviewTable";
+import { BoardSkeleton, ReviewTable } from "./components/ReviewTable";
 import { WorkerSettings } from "./components/WorkerSettings";
 import { WorkerStatus } from "./components/WorkerStatus";
 import { useDashboardLocation } from "./location";
@@ -79,12 +79,11 @@ export function App() {
         </nav>
         <div className="side-nav-footer"><WorkerStatus worker={history?.worker} connectionProblem={Boolean(error)} /><span className="privacy-note">Review data stays with this instance.</span></div>
       </aside>
-      <main className="workspace" id="main">
+      <main className="workspace" id="main" data-page={page}>
         <header className="workspace-header">
           <div>
-            <span className="eyebrow">OPEN GREPTILE <span aria-hidden="true">/</span> {page === "reviews" ? "REVIEWS" : "SETTINGS"}</span>
             <h1>{page === "reviews" ? "Review inbox" : "Settings"}</h1>
-            <p>{page === "reviews" ? "Triage pull requests, inspect review findings, and decide what to fix." : "Manage review providers and publication settings."}</p>
+            {page === "settings" && <p>Manage review providers and publication settings.</p>}
           </div>
           {page === "reviews" && <div className="workspace-actions"><button className="button secondary refresh" type="button" onClick={() => void refresh()} aria-label="Refresh reviews">Refresh</button></div>}
         </header>
@@ -102,7 +101,8 @@ export function App() {
             loadingMore={loadingMore}
             onLoadMore={loadMore}
             windowLimit={maxLimit}
-          /> : !error && <p className="subtle" role="status">Loading review history…</p>
+            onConnect={() => showPage("settings")}
+          /> : !error && <BoardSkeleton />
         ) : <WorkerSettings worker={history?.worker} refresh={refresh} />}
       </main>
     </div>

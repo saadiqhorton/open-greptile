@@ -1,0 +1,39 @@
+import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
+
+// Screenshot baselines of the demo dashboard (P1-12). Inter is bundled, so text renders the same
+// everywhere; the clock-dependent dates and the system monospace face are masked. To accept an
+// intended visual change, run `npm run test:browser -- dashboard-visual --update-snapshots` and
+// commit the new PNGs.
+const widths = [
+  { name: "375", width: 375, height: 812 },
+  { name: "900", width: 900, height: 900 },
+  { name: "1440", width: 1440, height: 900 },
+];
+
+async function settle(page: Page) {
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForTimeout(150);
+}
+
+const masks = (page: Page) => [page.locator("time"), page.locator("code, pre")];
+
+for (const { name, width, height } of widths) {
+  test(`inbox and review pane at ${name}px match the baseline`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await page.goto("/");
+    await expect(page.locator(".inbox-row")).toHaveCount(20);
+    await expect(page.getByRole("tab", { name: /Review/ })).toBeVisible();
+    await settle(page);
+    await expect(page).toHaveScreenshot(`inbox-${name}.png`, { mask: masks(page), maxDiffPixelRatio: 0.03 });
+  });
+}
+
+test("first-run empty state at 1440px matches the baseline", async ({ page }) => {
+  await page.route("**/api/history*", (route) => route.fulfill({ json: { jobs: [], hasMore: false, worker: { demo: true, configured: false, active: true } } }));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "No reviews yet" })).toBeVisible();
+  await settle(page);
+  await expect(page).toHaveScreenshot("first-run-1440.png", { maxDiffPixelRatio: 0.03 });
+});

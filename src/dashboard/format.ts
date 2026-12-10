@@ -28,3 +28,12 @@ export function statusTone(job: Job): string {
   if (job.status === "running" || job.status === "leased" || job.status === "retry") return "attention";
   return "neutral";
 }
+
+/** One outcome per row: what happened, or how many findings it left, never both. */
+export function jobOutcome(job: Job): { label: string; tone: string } {
+  if (job.status === "completed") {
+    const count = job.findingCount ?? 0;
+    return count ? { label: `${count} ${count === 1 ? "finding" : "findings"}`, tone: "attention" } : { label: "Clean", tone: "success" };
+  }
+  return { label: jobStatus(job), tone: statusTone(job) };
+}

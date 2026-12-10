@@ -46,12 +46,12 @@ test("merge gates render flush with no dividers on desktop", async ({ page }) =>
   await page.setViewportSize({ width: 1440, height: 900 });
   await openPullRequest(page, /northstar\/web-console #88/, "Preserve query state across navigation");
   await expect(page.locator(".merge-gate .gate-label")).toHaveText(["Conflicts", "CI checks", "Approvals"]);
-  await expect(page.locator(".merge-gate .badge")).toHaveText(["No merge conflict detected", "Passing · 1", "Rules in GitHub"]);
+  await expect(page.locator(".merge-gate .badge")).toHaveText(["No merge conflict detected", "1 passing", "Rules in GitHub"]);
 
   const { grid, gates } = await gateStyles(page);
   expect(grid).toEqual({ borderTop: "0px", borderBottom: "0px", borderLeft: "0px", borderRight: "0px", radius: "0px", background: "rgba(0, 0, 0, 0)" });
-  expect(gates.map((gate) => gate.paddingLeft)).toEqual(["0px", "11px", "11px"]);
-  expect(gates.map((gate) => gate.paddingRight)).toEqual(["11px", "11px", "11px"]);
+  expect(gates.map((gate) => gate.paddingLeft)).toEqual(["0px", "12px", "12px"]);
+  expect(gates.map((gate) => gate.paddingRight)).toEqual(["12px", "12px", "12px"]);
   expect(gates.map((gate) => gate.borderRight)).toEqual(["0px", "0px", "0px"]);
   expect(gates.map((gate) => gate.borderBottom)).toEqual(["0px", "0px", "0px"]);
   // Three columns in one row.
@@ -73,11 +73,11 @@ test("merge gates stack at phone width and keep the flush first gate", async ({ 
   const { grid, gates } = await gateStyles(page);
   expect(grid.borderTop).toBe("0px");
   expect(grid.borderBottom).toBe("0px");
-  // 720 px rule: padding 8px 10px, with the first gate's left padding still removed.
-  expect(gates.map((gate) => gate.paddingLeft)).toEqual(["0px", "10px", "10px"]);
-  expect(gates.map((gate) => gate.paddingTop)).toEqual(["8px", "8px", "8px"]);
+  // 640 px rule: label and value side by side, gates flush with the band edge.
+  expect(gates.map((gate) => gate.paddingLeft)).toEqual(["0px", "0px", "0px"]);
+  expect(gates.map((gate) => gate.paddingTop)).toEqual(["6px", "6px", "6px"]);
   expect(gates.map((gate) => gate.borderRight)).toEqual(["0px", "0px", "0px"]);
-  expect(gates.map((gate) => gate.borderBottom)).toEqual(["1px", "1px", "0px"]);
+  expect(gates.map((gate) => gate.borderBottom)).toEqual(["0px", "0px", "0px"]);
   // One column: gates stack vertically.
   expect(gates[0].y).toBeLessThan(gates[1].y);
   expect(gates[1].y).toBeLessThan(gates[2].y);
@@ -93,27 +93,26 @@ test("inbox row title and byline use the design tokens", async ({ page }) => {
     const root = getComputedStyle(document.documentElement);
     return { secondary: root.getPropertyValue("--text-secondary").trim(), faint: root.getPropertyValue("--text-faint").trim() };
   });
-  expect(tokens).toEqual({ secondary: "#46564a", faint: "#879188" });
+  expect(tokens).toEqual({ secondary: "#3d4d41", faint: "#5e6c61" });
 
   const row = page.locator(".inbox-row").filter({ hasText: "northstar/web-console#88" });
   await expect(row.locator(".inbox-row-title")).toHaveText("Preserve query state across navigation");
-  await expect(row.locator(".inbox-row-byline")).toHaveText("sam-rivera · 6 files");
-  // Child order inside the row button is unchanged.
-  await expect(row.locator(".inbox-row-main > span")).toHaveClass([
-    "inbox-row-top", "inbox-row-title", "inbox-row-meta", "inbox-row-bottom", "inbox-row-byline",
-  ]);
+  await expect(row.locator(".inbox-row-byline")).toHaveText("· sam-rivera · 6 files · Published");
+  // Three lines: repository and time, title, outcome and byline.
+  await expect(row.locator(".inbox-row-main > span")).toHaveClass(["inbox-row-top", "inbox-row-title", "inbox-row-meta"]);
+  expect((await row.boundingBox())!.height).toBeLessThanOrEqual(76);
 
   const title = await row.locator(".inbox-row-title").evaluate((node) => {
     const style = getComputedStyle(node);
-    return { color: style.color, fontSize: style.fontSize, lineHeight: style.lineHeight, overflow: style.overflowX, textOverflow: style.textOverflow, whiteSpace: style.whiteSpace };
+    return { color: style.color, fontSize: style.fontSize, overflow: style.overflowX, textOverflow: style.textOverflow, whiteSpace: style.whiteSpace };
   });
-  expect(title).toEqual({ color: "rgb(70, 86, 74)", fontSize: "11px", lineHeight: "14.85px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+  expect(title).toEqual({ color: "rgb(61, 77, 65)", fontSize: "13px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 
   const byline = await row.locator(".inbox-row-byline").evaluate((node) => {
     const style = getComputedStyle(node);
     return { color: style.color, fontSize: style.fontSize };
   });
-  expect(byline).toEqual({ color: "rgb(135, 145, 136)", fontSize: "9px" });
+  expect(byline).toEqual({ color: "rgb(86, 101, 89)", fontSize: "12px" });
 
   // A long title is truncated on one line instead of wrapping.
   await page.setViewportSize({ width: 375, height: 812 });
@@ -122,7 +121,7 @@ test("inbox row title and byline use the design tokens", async ({ page }) => {
     return { scroll: node.scrollWidth, client: node.clientWidth, height: node.getBoundingClientRect().height };
   });
   expect(truncation.scroll).toBeGreaterThan(truncation.client);
-  expect(truncation.height).toBeLessThan(16);
+  expect(truncation.height).toBeLessThan(20);
 });
 
 test("no element under the root has an inline style", async ({ page }) => {
@@ -294,7 +293,6 @@ test("settings show worker defaults and toggle the knowledge editor", async ({ p
   await expect(nav.getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
   await expect(nav.getByRole("button", { name: "Reviews" })).not.toHaveAttribute("aria-current");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Settings");
-  await expect(page.locator(".workspace-header .eyebrow")).toHaveText("OPEN GREPTILE / SETTINGS");
   await expect(page.getByRole("button", { name: "Refresh reviews" })).toHaveCount(0);
   await expect(page.locator(".settings-pairs dt")).toHaveText(["Connection", "Default provider", "Default publication"]);
   await expect(page.locator(".worker-card")).toContainText("Demo mode");

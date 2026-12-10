@@ -204,7 +204,7 @@ test("Load more works from the keyboard and moves focus to the first new row", a
   await expect(rows.nth(20).locator(".inbox-open-github")).toBeFocused();
   // Space activates the row button too.
   const target = rows.nth(21);
-  const label = (await target.locator(".inbox-row-top").innerText()).replace(/\s+/g, "");
+  const label = (await target.locator(".inbox-row-top strong, .inbox-pr-number").allInnerTexts()).join("").replace(/\s+/g, "");
   await target.locator(".inbox-row-main").focus();
   await page.keyboard.press("Space");
   await expect(selectedRow(page).locator(".inbox-row-top")).toContainText(label.split("#")[0].split("/")[1]);
