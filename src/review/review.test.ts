@@ -70,7 +70,7 @@ describe("review engine", () => {
     const changes = fixture();
     const valid = {
       path: "lib/rates.ts", line: 2, side: "RIGHT", severity: "P1", title: "Return numeric cents",
-      body: "Billing callers expect an integer.", evidence: "return '120';", suggestion: null, suggestionIsReplacement: null, suggestionIsReplacement: null,
+      body: "Billing callers expect an integer.", evidence: "return '120';", suggestion: null, suggestionIsReplacement: null,
     };
     const model = await ollama({
       summary: "Changed the rate return type.",
