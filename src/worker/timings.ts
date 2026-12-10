@@ -14,7 +14,10 @@ import type { Job } from './types.ts';
 export const stages = ['fetch', 'index', 'model', 'publish'] as const;
 export type { ReviewStage };
 
-export type StageTimings = Partial<Record<ReviewStage, number>>;
+export type StageTimings = Partial<Record<ReviewStage, number>> & {
+  /** Wall-clock review time. Falls back to the stage sum for rows without it. */
+  total?: number;
+};
 
 /** The review budget the README quotes. A slower review is logged and counted. */
 export const slowReviewMs = 180_000;
@@ -42,8 +45,13 @@ export interface TimingSummary {
   stages: Record<ReviewStage | 'total', StageStats>;
 }
 
-export function total(timings: StageTimings): number {
+/** The sum of the recorded stages, which is what a row without a wall clock has. */
+export function stageSum(timings: StageTimings): number {
   return stages.reduce((sum, stage) => sum + (timings[stage] ?? 0), 0);
+}
+
+export function rowTotal(timings: StageTimings): number {
+  return timings.total ?? stageSum(timings);
 }
 
 export function summarizeTimings(rows: readonly StageTimings[]): TimingSummary {
@@ -55,9 +63,9 @@ export function summarizeTimings(rows: readonly StageTimings[]): TimingSummary {
       const value = row[stage];
       if (value !== undefined) buckets.get(stage)!.push(value);
     }
-    const rowTotal = total(row);
-    buckets.get('total')!.push(rowTotal);
-    if (rowTotal > slowReviewMs) slowReviews++;
+    const elapsed = rowTotal(row);
+    buckets.get('total')!.push(elapsed);
+    if (elapsed > slowReviewMs) slowReviews++;
   }
   const summary = {} as Record<ReviewStage | 'total', StageStats>;
   for (const [stage, values] of buckets) {
@@ -68,20 +76,33 @@ export function summarizeTimings(rows: readonly StageTimings[]): TimingSummary {
 }
 
 /** Tracks the worker's own stages and collects the review engine's, in order. */
-export function stageTimer() {
+export function stageTimer(now: () => number = () => performance.now()) {
   const timings: StageTimings = {};
-  let mark = performance.now();
+  const startedAt = now();
+  let mark = startedAt;
   return {
     timings,
     /** Closes the stage that started at the previous mark. */
     lap(stage: ReviewStage) {
-      const now = performance.now();
-      timings[stage] = Math.round(now - mark);
-      mark = now;
+      const at = now();
+      timings[stage] = Math.round(at - mark);
+      mark = at;
     },
-    /** The review engine reports an internal stage that this timer did not wrap. */
+    /**
+     * The review engine reports a stage this timer did not wrap, so it cannot
+     * advance the boundary. Reset it before the next `lap()` instead, or the
+     * next stage would include the engine's work a second time.
+     */
     record(stage: ReviewStage, ms: number) {
       timings[stage] = Math.round(ms);
+    },
+    /** Starts the next stage now. Call it before a stage that follows engine work. */
+    mark() {
+      mark = now();
+    },
+    /** Wall-clock time since the review started, for the total. */
+    elapsed() {
+      return Math.round(now() - startedAt);
     },
   };
 }
@@ -92,8 +113,9 @@ export function stageTimer() {
  * log line.
  */
 export function recordReviewTimings(job: Job, timings: StageTimings) {
-  saveTimings(`${job.id}:${job.generation}`, job, timings);
-  const elapsed = total(timings);
+  const recorded: StageTimings = { ...timings, total: rowTotal(timings) };
+  saveTimings(`${job.id}:${job.generation}`, job, recorded);
+  const elapsed = recorded.total ?? 0;
   if (elapsed > slowReviewMs) {
     const breakdown = stages
       .filter((stage) => timings[stage] !== undefined)
@@ -103,7 +125,7 @@ export function recordReviewTimings(job: Job, timings: StageTimings) {
       `Review of ${job.owner}/${job.repo}#${job.number} took ${Math.round(elapsed / 1000)}s, over the ${slowReviewMs / 1000}s budget (${breakdown}).`,
     );
   }
-  return timings;
+  return recorded;
 }
 
 /** The recent window `GET /api/stats` reports over. */

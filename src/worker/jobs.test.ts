@@ -15,7 +15,6 @@ const mocks = vi.hoisted(() => ({
   preflight: vi.fn(),
   filterReason: vi.fn(),
   clearReason: vi.fn(),
-  facts: vi.fn(),
   settings: vi.fn(),
   fetch: vi.fn(),
 }));
@@ -47,7 +46,6 @@ vi.mock('./store.ts', () => ({
   saveBadge: mocks.saveBadge,
   saveTimings: mocks.timings,
   saveOverview: vi.fn(),
-  loadPullFacts: mocks.facts,
   saveFilterReason: mocks.filterReason,
   clearFilterReason: mocks.clearReason,
 }));
@@ -74,6 +72,7 @@ beforeEach(() => {
   mocks.fetch.mockResolvedValue({
     repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
     previousDiscussion: { unresolved: [], feedback: [] },
+    facts: { labels: ['wip'], author: 'octocat', baseBranch: 'main', title: 'Fix the total', description: 'Body', draft: false },
   });
   mocks.review.mockResolvedValue({
     summary: 'Private summary', verdict: 'findings', findings: [finding], outsideDiff: [],
@@ -82,7 +81,6 @@ beforeEach(() => {
   mocks.request.mockResolvedValue({ ok: true });
   mocks.publish.mockResolvedValue(12);
   mocks.preflight.mockResolvedValue(undefined);
-  mocks.facts.mockReturnValue({ labels: ['wip'], author: 'octocat', baseBranch: 'main', title: 'Fix the total', description: 'Body' });
 });
 
 describe('worker and coordinator boundary', () => {
@@ -142,8 +140,12 @@ describe('worker and coordinator boundary', () => {
     const [id, recordedJob, timings] = mocks.timings.mock.calls[0] as [string, Job, Record<string, number>];
     expect(id).toBe('job:1');
     expect(recordedJob).toEqual(job);
-    expect(timings).toMatchObject({ index: 4_200, model: 51_000, publish: expect.any(Number) });
+    expect(timings).toMatchObject({ index: 4_200, model: 51_000, publish: expect.any(Number), total: expect.any(Number) });
     expect(timings.fetch).toBeGreaterThanOrEqual(0);
+    // The total is wall-clock and publish starts from a fresh boundary, so the
+    // 51 s the engine reported is never counted a second time.
+    expect(timings.total).toBeGreaterThanOrEqual(0);
+    expect(timings.publish ?? 0).toBeLessThan(1_000);
     // Percentiles are computed from these numbers; Convex still sees counts and codes only.
     expect(JSON.stringify(mocks.request.mock.calls)).not.toMatch(/index|model|publish/);
   });
@@ -167,9 +169,9 @@ describe('worker and coordinator boundary', () => {
     mocks.preflight.mockResolvedValue('label: wip');
     await processJob(job);
 
-    // The decision is made from the worker-held PR facts and the base-branch policy.
+    // The decision is made from the live pull-request facts and the base-branch policy.
     expect(mocks.preflight).toHaveBeenCalledWith(expect.objectContaining({
-      head: job.head, draft: false, facts: expect.objectContaining({ labels: ['wip'] }),
+      head: job.head, draft: false, facts: expect.objectContaining({ labels: ['wip'], author: 'octocat' }),
     }));
     expect(mocks.filterReason).toHaveBeenCalledWith('job', 'label: wip');
     expect(mocks.review).not.toHaveBeenCalled();

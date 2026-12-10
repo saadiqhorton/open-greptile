@@ -28,7 +28,6 @@ vi.mock('./store.ts', () => ({
   saveBadge: vi.fn(),
   saveOverview: vi.fn(),
   saveTimings: vi.fn(),
-  loadPullFacts: () => undefined,
   saveFilterReason: vi.fn(),
   clearFilterReason: vi.fn(),
 }));

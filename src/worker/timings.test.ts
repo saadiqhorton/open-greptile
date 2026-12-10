@@ -12,7 +12,7 @@ vi.mock('./config.ts', async () => {
   return { dataDir: state.dataDir };
 });
 
-const { percentile, recordReviewTimings, slowReviewMs, summarizeTimings, timingStats } = await import('./timings.ts');
+const { percentile, recordReviewTimings, slowReviewMs, stageSum, stageTimer, summarizeTimings, timingStats } = await import('./timings.ts');
 const { DatabaseSync } = await import('node:sqlite');
 
 afterAll(() => rmSync(state.dataDir, { recursive: true, force: true }));
@@ -49,6 +49,28 @@ describe('stage timings (P2-01)', () => {
     expect(summary.slowReviews).toBe(1);
   });
 
+  it('does not double-count the engine stages in the publish stage or the total', () => {
+    // A controllable clock, so the boundary reset is tested exactly.
+    let clock = 0;
+    const timer = stageTimer(() => clock);
+    clock = 100;
+    timer.lap('fetch');                 // fetch = 100
+    clock = 150;
+    timer.record('index', 50);          // the engine reported it, so the mark did not move
+    clock = 350;
+    timer.record('model', 200);
+    clock = 380;
+    timer.mark();                       // the boundary is reset before publication
+    clock = 390;
+    timer.lap('publish');               // publish = 10, not 290
+    timer.timings.total = timer.elapsed();
+    expect(timer.timings).toEqual({ fetch: 100, index: 50, model: 200, publish: 10, total: 390 });
+    // A row without a wall clock falls back to the stage sum; one with it wins.
+    expect(stageSum(timer.timings)).toBe(360);
+    expect(summarizeTimings([{ fetch: 100, publish: 10, total: 390 }]).stages.total).toEqual({ p50: 390, p95: 390 });
+    expect(summarizeTimings([{ fetch: 100, publish: 10 }]).stages.total).toEqual({ p50: 110, p95: 110 });
+  });
+
   it('records a review and warns past three minutes without any source in the line', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     recordReviewTimings(job, { fetch: 4_000, index: 2_000, model: 120_000, publish: 2_000 });
@@ -76,6 +98,6 @@ describe('stage timings (P2-01)', () => {
     expect(rows).toHaveLength(2);
     const stored = JSON.stringify(rows);
     expect(stored).not.toMatch(/diff --git|findings|src\//);
-    expect(JSON.parse(String(rows[0].stages))).toEqual({ fetch: 4_000, index: 2_000, model: 120_000, publish: 2_000 });
+    expect(JSON.parse(String(rows[0].stages))).toEqual({ fetch: 4_000, index: 2_000, model: 120_000, publish: 2_000, total: 128_000 });
   });
 });

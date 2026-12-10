@@ -69,6 +69,7 @@ type PullData = {
   url: string;
   title?: string;
   user?: { login?: string } | null;
+  labels?: Array<{ name?: string }>;
   additions?: number;
   deletions?: number;
   changed_files?: number;
@@ -144,6 +145,9 @@ export async function fetchRepository(job: Job, signal?: AbortSignal) {
     base: stdout.trim(),
     policyRef: pull.base.sha,
     head: job.head,
+    // The per-PR filters read these, from the live pull, so removing a label or
+    // editing the title is visible to the next review or rerun (P2-03).
+    facts: pullFacts(pull),
     checks: checks.filter((check) => check.url?.startsWith('https://github.com/')).map((check) => ({ ...check, url: check.url! })),
     ciEvidence: checks.length ? JSON.stringify(checks) : undefined,
     previousDiscussion: discussion,
@@ -233,6 +237,22 @@ async function previousDiscussion(job: Job, octokit: Octokit) {
   } catch {
     return { unresolved: [], feedback: [] };
   }
+}
+
+/** The pull-request facts the per-PR filters and the draft opt-in read (P2-03, P2-04). */
+function pullFacts(pull: PullData) {
+  return {
+    labels: (pull.labels ?? [])
+      .map((label) => label.name)
+      .filter((name): name is string => typeof name === 'string')
+      .slice(0, 50)
+      .map((name) => name.slice(0, 100)),
+    author: pull.user?.login?.slice(0, 100),
+    baseBranch: pull.base.ref?.slice(0, 200),
+    title: pull.title?.slice(0, 300),
+    description: (pull.body ?? '').slice(0, 4_000),
+    draft: pull.draft === true,
+  };
 }
 
 function admitsAnchor(patch: string, side: 'LEFT' | 'RIGHT', line: number) {

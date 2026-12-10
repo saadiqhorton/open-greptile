@@ -24,7 +24,10 @@ const installationId = 44;
 const state = vi.hoisted(() => ({
   dataDir: '',
   providerUrl: '',
-  snapshots: new Map<string, { repositoryPath: string; base: string; head: string }>(),
+  snapshots: new Map<string, {
+    repositoryPath: string; base: string; head: string;
+    facts: { labels: string[]; author?: string; baseBranch?: string; title?: string; description?: string; draft: boolean };
+  }>(),
   publish: undefined as unknown as ReturnType<typeof import('vitest').vi.fn>,
   check: undefined as unknown as ReturnType<typeof import('vitest').vi.fn>,
   supersede: undefined as unknown as ReturnType<typeof import('vitest').vi.fn>,
@@ -175,7 +178,10 @@ async function contractChange(extra: Record<string, string> = {}) {
   const base = repo.commit('baseline');
   repo.write('lib/rates.ts', "export function calculateFinalRate() {\n  return '120';\n}\n");
   const head = repo.commit('return the rate as a string');
-  state.snapshots.set(head, { repositoryPath: repo.directory, base, head });
+  state.snapshots.set(head, {
+    repositoryPath: repo.directory, base, head,
+    facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fixture PR', description: 'Fixture body', draft: false },
+  });
   return head;
 }
 
@@ -265,8 +271,10 @@ describe('T02 challenge: queue invariants through the real routes', () => {
     expect(await history()).toHaveLength(0);
 
     // A draft is enqueued with the flag (P2-04) and finishes as filtered without a
-    // model call, so the default still ignores drafts.
+    // model call, so the default still ignores drafts. The live pull the worker
+    // re-reads is the draft the webhook described.
     await fakeProvider(callerAwareModel);
+    state.snapshots.get(head)!.facts.draft = true;
     expect((await deliverWebhook(body.replace('"draft":false', '"draft":true'))).status).toBe(204);
     const jobs = await history();
     expect(jobs).toHaveLength(1);

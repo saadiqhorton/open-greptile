@@ -24,6 +24,8 @@ describe("per-PR filters (P2-03)", () => {
     expect(matchFilter({ baseBranches: ["release/*"] }, { baseBranch: "release/2.0" })?.field).toBe("baseBranches");
     expect(matchFilter({ title: ["WIP*"] }, { title: "WIP: refactor" })?.field).toBe("title");
     expect(matchFilter({ description: ["*skip-review*"] }, { description: "Please skip-review this one." })?.field).toBe("description");
+    // A description is multi-line, so `*` has to cross line breaks.
+    expect(matchFilter({ description: ["*skip-review*"] }, { description: "Summary\nPlease skip-review this one.\nTests" })?.field).toBe("description");
     // A missing value or an empty pattern list never skips.
     expect(matchFilter({ authors: ["*"] }, {})).toBeUndefined();
     expect(matchFilter({ labels: [] }, { labels: ["wip"] })).toBeUndefined();

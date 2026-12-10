@@ -23,7 +23,10 @@ const installationId = 44;
 const state = vi.hoisted(() => ({
   dataDir: '',
   providerUrl: '',
-  snapshot: undefined as undefined | { repositoryPath: string; base: string; head: string },
+  snapshot: undefined as undefined | {
+    repositoryPath: string; base: string; head: string;
+    facts?: { labels: string[]; author?: string; baseBranch?: string; title?: string; description?: string; draft: boolean };
+  },
   publish: undefined as unknown as ReturnType<typeof import('vitest').vi.fn>,
   check: undefined as unknown as ReturnType<typeof import('vitest').vi.fn>,
   supersede: undefined as unknown as ReturnType<typeof import('vitest').vi.fn>,
@@ -327,7 +330,10 @@ describe('Phase 2 automation through the real routes', () => {
     const base = repo.commit('baseline');
     repo.write('lib/config.ts', '// note\nexport const maxRetries = 3;\n');
     const draftHead = repo.commit('comment');
-    state.snapshot = { repositoryPath: repo.directory, base, head: draftHead };
+    state.snapshot = {
+      repositoryPath: repo.directory, base, head: draftHead,
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fixture PR', description: 'Fixture body', draft: true },
+    };
     const inputs = await fakeProvider(() => ({ summary: 'Documented a constant.', findings: [], diagram: null, draftTests: null }));
     await deliverWebhook(pullRequestEvent(draftHead, '2026-11-28T12:00:00Z', { draft: true }));
     const draftJob = await claim();
@@ -345,7 +351,10 @@ describe('Phase 2 automation through the real routes', () => {
     const optedBase = optedIn.commit('baseline');
     optedIn.write('lib/config.ts', '// note\nexport const maxRetries = 3;\n');
     const optedHead = optedIn.commit('comment');
-    state.snapshot = { repositoryPath: optedIn.directory, base: optedBase, head: optedHead };
+    state.snapshot = {
+      repositoryPath: optedIn.directory, base: optedBase, head: optedHead,
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fixture PR', description: 'Fixture body', draft: true },
+    };
     await deliverWebhook(pullRequestEvent(optedHead, '2026-11-28T13:00:00Z', { draft: true }));
     const reviewed = await claim();
     expect(reviewed).toMatchObject({ head: optedHead, draft: true });
@@ -394,7 +403,10 @@ describe('Phase 2 automation through the real routes', () => {
     const base = repo.commit('baseline');
     repo.write('lib/config.ts', '// keep the retry allowance small\nexport const maxRetries = 3;\n');
     const skippedHead = repo.commit('comment on the retry allowance');
-    state.snapshot = { repositoryPath: repo.directory, base, head: skippedHead };
+    state.snapshot = {
+      repositoryPath: repo.directory, base, head: skippedHead,
+      facts: { labels: ['wip'], author: 'octocat', baseBranch: 'main', title: 'Fixture PR', description: 'Fixture body', draft: false },
+    };
     const inputs = await fakeProvider(() => ({ summary: 'Documented a constant.', findings: [], diagram: null, draftTests: null }));
 
     await deliverWebhook(pullRequestEvent(skippedHead, '2026-11-28T12:00:00Z', { labels: ['wip'] }));
@@ -417,7 +429,12 @@ describe('Phase 2 automation through the real routes', () => {
     // Control: the same change without the label is reviewed normally.
     repo.write('lib/config.ts', '// keep the retry allowance small, again\nexport const maxRetries = 3;\n');
     const reviewedHead = repo.commit('comment again');
-    state.snapshot = { repositoryPath: repo.directory, base, head: reviewedHead };
+    // The label was removed from the pull request; the live facts are what the
+    // preflight reads, so the rerun is reviewed (Codex review P2 on the Phase 2 PR).
+    state.snapshot = {
+      repositoryPath: repo.directory, base, head: reviewedHead,
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fixture PR', description: 'Fixture body', draft: false },
+    };
     await deliverWebhook(pullRequestEvent(reviewedHead, '2026-11-28T12:05:00Z'));
     const reviewed = await claim();
     await processJob(reviewed!);

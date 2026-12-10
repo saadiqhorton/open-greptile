@@ -5,7 +5,6 @@ import { migrateReviewSeverities } from '../review/severity.ts';
 import { repoKey, type RepoSettings, type StoredReview } from './types.ts';
 import type { BadgeFacts } from './badge.ts';
 import type { StageTimings } from './timings.ts';
-import type { PullRequestFacts } from '../review/filters.ts';
 
 const db = new DatabaseSync(join(dataDir, 'worker.sqlite'));
 db.exec(`
@@ -21,7 +20,6 @@ db.exec(`
     id TEXT PRIMARY KEY, owner TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL,
     head TEXT NOT NULL, recorded_at INTEGER NOT NULL, stages TEXT NOT NULL
   );
-  CREATE TABLE IF NOT EXISTS pull_facts (name TEXT PRIMARY KEY, facts TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS filter_reasons (id TEXT PRIMARY KEY, reason TEXT NOT NULL);
 `);
 
@@ -105,33 +103,6 @@ export function saveTimings(id: string, job: { owner: string; repo: string; numb
 export function recentTimings(limit = 200): StageTimings[] {
   const rows = db.prepare('SELECT stages FROM timings ORDER BY recorded_at DESC, id DESC LIMIT ?').all(limit);
   return rows.map((row) => JSON.parse(String(row.stages)) as StageTimings).reverse();
-}
-
-/**
- * The pull-request facts the webhook saw (title, description, labels, author,
- * base branch, draft), kept on this worker because a title, a body and a label
- * set are not job metadata for Convex (P2-03, P2-04). One row per PR and head.
- */
-export interface StoredPullFacts extends PullRequestFacts {
-  owner: string;
-  repo: string;
-  number: number;
-  head: string;
-  draft: boolean;
-  receivedAt: number;
-}
-
-export function savePullFacts(facts: StoredPullFacts) {
-  const name = `${repoKey(facts.owner, facts.repo)}#${facts.number}@${facts.head}`;
-  db.prepare('INSERT OR REPLACE INTO pull_facts VALUES (?, ?)').run(name, JSON.stringify(facts));
-  // Only the newest head of each pull request is useful for a preflight decision.
-  // GLOB keeps a repository name containing `_` from matching another one.
-  db.prepare('DELETE FROM pull_facts WHERE name <> ? AND name GLOB ?').run(name, `${repoKey(facts.owner, facts.repo)}#${facts.number}@*`);
-}
-
-export function loadPullFacts(owner: string, repo: string, number: number, head: string): PullRequestFacts | undefined {
-  const row = db.prepare('SELECT facts FROM pull_facts WHERE name = ?').get(`${repoKey(owner, repo)}#${number}@${head}`);
-  return row && JSON.parse(String(row.facts)) as PullRequestFacts;
 }
 
 /** Why a job finished as `filtered`, shown on its inbox row. Worker-only data. */

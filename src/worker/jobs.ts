@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { defaultProvider, getProvider, mode } from './config.ts';
 import { answerThread, fetchRepository, publishReview, reportReviewCheck, supersedeReviewCheckFor, syncSummaryDescription, WorkerError } from './github.ts';
 import { request } from './remote.ts';
-import { getKnowledge, clearFilterReason, loadPullFacts, reviewFeedback, saveBadge, saveFilterReason, saveOverview, saveReview, settingsFor } from './store.ts';
+import { getKnowledge, clearFilterReason, reviewFeedback, saveBadge, saveFilterReason, saveOverview, saveReview, settingsFor } from './store.ts';
 import { recordReviewTimings, stageTimer } from './timings.ts';
 import { badgeFacts } from './badge.ts';
 import { keywordIndexPath, semanticRetriever, snapshotKey, updateSemanticIndex } from './semantic.ts';
@@ -52,7 +52,7 @@ export async function processJob(job: Job) {
       return;
     }
     const timer = stageTimer();
-    const { previousDiscussion, checks, ...snapshot } = await fetchRepository(job, controller.signal);
+    const { previousDiscussion, checks, facts, ...snapshot } = await fetchRepository(job, controller.signal);
     timer.lap('fetch');
     // Per-PR filters and the draft opt-in are decided here, before any index or
     // model work and before anything is published (P2-03, P2-04). A skipped pull
@@ -61,8 +61,8 @@ export async function processJob(job: Job) {
       repositoryPath: snapshot.repositoryPath,
       head: job.head,
       policyRef: snapshot.policyRef,
-      facts: loadPullFacts(job.owner, job.repo, job.number, job.head),
-      draft: job.draft === true,
+      facts,
+      draft: facts?.draft === true,
       signal: controller.signal,
     });
     if (skipped) {
@@ -103,6 +103,9 @@ export async function processJob(job: Job) {
     const allFindings = [...result.findings, ...result.outsideDiff];
     const findingCount = allFindings.length;
     const severityCounts = countSeverities(allFindings);
+    // The publish stage starts after the engine reported index and model, so the
+    // boundary is reset before it is measured (P2-01).
+    timer.mark();
     const reviewId = publicationMode === 'automatic' && findingCount
       ? await publishReview(job, finalReview, renew)
       : undefined;
@@ -114,8 +117,9 @@ export async function processJob(job: Job) {
     // A clean automatic review posts no inline review, so nothing has published a
     // check run for this head yet (P2-02).
     if (publicationMode === 'automatic' && !findingCount) await reportReviewCheck(job, finalReview);
-    // Stage timings are worker data: Convex receives counts and codes only (P2-01).
     if (reviewId !== undefined || publicationMode === 'automatic') timer.lap('publish');
+    // Stage timings are worker data: Convex receives counts and codes only (P2-01).
+    timer.timings.total = timer.elapsed();
     recordReviewTimings(job, timer.timings);
     await request('finish', { ...lease, status: 'completed', findingCount, severityCounts, reviewId });
   } catch (error) {

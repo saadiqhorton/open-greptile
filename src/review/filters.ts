@@ -32,7 +32,11 @@ export interface MatchedFilter {
 /** Field order decides which reason is reported when more than one filter matches. */
 export const filterFields: FilterField[] = ["labels", "authors", "baseBranches", "title", "description"];
 
-/** `*` matches any run of characters, `?` one character. Everything else is literal. */
+/**
+ * `*` matches any run of characters, `?` one character. Everything else is
+ * literal. The `s` flag matters for a pull-request description, where `*` has to
+ * cross line breaks: `*skip-review*` must match a multi-line body.
+ */
 export function globMatch(pattern: string, value: string) {
   if (!pattern) return false;
   let source = "";
@@ -41,7 +45,7 @@ export function globMatch(pattern: string, value: string) {
     else if (character === "?") source += ".";
     else source += character.replace(/[.+^${}()|[\]\\]/g, "\\$&");
   }
-  return new RegExp("^" + source + "$").test(value);
+  return new RegExp("^" + source + "$", "s").test(value);
 }
 
 function valuesFor(field: FilterField, facts: PullRequestFacts): string[] {
