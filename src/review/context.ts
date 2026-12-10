@@ -10,7 +10,9 @@ const CHUNK_LINES = 24;
 const PARALLEL_BLOB_READS = 12;
 const SOURCE_EXTENSION = /\.(?:astro|c|cc|clj|cpp|cs|dart|ex|exs|go|graphql|h|hcl|hpp|html|java|js|json|jsx|kt|lua|md|mjs|php|proto|py|rb|rs|scala|sh|sql|svelte|swift|toml|ts|tsx|vue|xml|yaml|yml|zig)$/i;
 const SKIP_INDEX = /(?:^|\/)(?:\.[^/]+|node_modules|vendor|dist|coverage|testdata|build|target|secrets?)(?:\/|$)|(?:^|\/)(?:package-lock\.json|.*\.lock|.*\.min\.js|.*\.pem|.*\.key)$/i;
-const SECRET_PATH = /(?:^|\/)(?:\.env(?:\.[^/]*)?|secrets?(?:\.[^/]*)?|credentials(?:\.[^/]*)?|id_(?:rsa|ed25519)(?:\.[^/]*)?|\.npmrc|\.pypirc|\.netrc)(?:\/|$)|\.(?:pem|pfx|key|p12|keystore)$/i;
+// Shared by both indexes and by finding validation. `service-account*.json` is a Google Cloud service
+// account key, so it is treated like `credentials*.json` (T11).
+const SECRET_PATH = /(?:^|\/)(?:\.env(?:\.[^/]*)?|secrets?(?:\.[^/]*)?|credentials(?:\.[^/]*)?|id_(?:rsa|ed25519)(?:\.[^/]*)?|\.npmrc|\.pypirc|\.netrc)(?:\/|$)|(?:^|\/)[^/]*service[-_]?accounts?[^/]*\.json$|\.(?:pem|pfx|key|p12|keystore)$/i;
 const STOP_WORDS = new Set(
   "abstract async await boolean break catch class const constructor continue default delete element else enum error export false finally float function import integer interface length module namespace never null number object package private protected public readonly return static string super switch target throw true try typeof undefined unknown value values while yield".split(" "),
 );

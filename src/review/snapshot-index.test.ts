@@ -244,6 +244,55 @@ describe("semantic index snapshots", () => {
       .toEqual([]);
   });
 
+  it("moves the vectors of a pure rename instead of embedding it again", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "semantic-rename-"));
+    directories.push(directory);
+    const git = (...args: string[]) => execFileSync("git", [
+      "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args,
+    ], { cwd: directory, encoding: "utf8" }).trim();
+    const write = (path: string, text: string) => {
+      mkdirSync(join(directory, path, ".."), { recursive: true });
+      writeFileSync(join(directory, path), text);
+    };
+    git("init", "--quiet");
+    write("lib/rates.ts", "export function invoiceRate() {\n  return 120;\n}\n");
+    write("lib/other.ts", "export const other = 1;\n");
+    git("add", ".");
+    git("commit", "--quiet", "-m", "base");
+    const before = git("rev-parse", "HEAD");
+    git("mv", "lib/rates.ts", "lib/pricing.ts");
+    git("commit", "--quiet", "-m", "rename");
+    const after = git("rev-parse", "HEAD");
+
+    const path = join(directory, "semantic.sqlite");
+    const { embedder, calls } = flatEmbedder();
+    const first = await indexSnapshot({ repositoryPath: directory, head: before, indexPath: path, snapshot: snapshotKey(before), embedder });
+    expect(first).toMatchObject({ files: 2, embedded: 2 });
+    const embeddedBefore = calls.length;
+
+    // The head after the rename is a new snapshot whose file has an oid the cache already holds, so it
+    // costs no provider call (before T11 the cache was keyed by (path, oid) and this re-embedded).
+    const second = await indexSnapshot({ repositoryPath: directory, head: after, indexPath: path, snapshot: snapshotKey(after), embedder });
+    expect(second).toMatchObject({ files: 2, embedded: 0, removed: 0 });
+    expect(calls).toHaveLength(embeddedBefore);
+
+    // Each snapshot reports the file under its own path, from one cached vector set.
+    expect(pathsOf(await searchSemantic(path, embedder, "invoice rate", 10, { snapshot: snapshotKey(before) })))
+      .toEqual(["lib/other.ts", "lib/rates.ts"]);
+    expect(pathsOf(await searchSemantic(path, embedder, "invoice rate", 10, { snapshot: snapshotKey(after) })))
+      .toEqual(["lib/other.ts", "lib/pricing.ts"]);
+    const db = new DatabaseSync(path);
+    try {
+      // Two blob oids (the renamed file and other.ts), not one row set per path.
+      expect(db.prepare("SELECT COUNT(*) AS files FROM semantic_files").get()?.files).toBe(2);
+      expect(db.prepare("SELECT COUNT(*) AS members FROM snapshot_files").get()?.members).toBe(4);
+      // Content in two files of one snapshot is embedded once and joined by oid.
+      expect(db.prepare("SELECT COUNT(*) AS chunks FROM semantic_chunks").get()?.chunks).toBe(2);
+    } finally {
+      db.close();
+    }
+  });
+
   it("drops the vectors of evicted snapshots so one repository's index file stays bounded", async () => {
     const repo = twoHeads();
     const path = join(repo.directory, "semantic.sqlite");
