@@ -6,6 +6,7 @@ import { Octokit } from '@octokit/rest';
 import { createAppAuth } from '@octokit/auth-app';
 import { dataDir, github } from './config.ts';
 import { beginPublication, cancelPublication, publication, recordPublication } from './store.ts';
+import { severityRank } from '../review/severity.ts';
 import type { Job, StoredReview } from './types.ts';
 import { answerReviewQuestion, type Provider } from '../review/index.ts';
 import {
@@ -68,6 +69,7 @@ type PullData = {
   url: string;
   title?: string;
   user?: { login?: string } | null;
+  labels?: Array<{ name?: string }>;
   additions?: number;
   deletions?: number;
   changed_files?: number;
@@ -75,14 +77,29 @@ type PullData = {
   mergeable_state?: string;
 };
 
-async function freshPull(job: Job, get: (params: object) => Promise<{ data: PullData }>) {
+/**
+ * Re-reads the pull request before any work and before any write. A draft is
+ * only stale for a job that was not opened from a draft, because reviewing a
+ * draft requires the repository's `reviewDrafts` opt-in (P2-04).
+ */
+async function freshPull(
+  job: Job,
+  get: (params: object) => Promise<{ data: PullData }>,
+  options: { allowDraft?: boolean } = {},
+) {
   const { data } = await get(params(job));
-  if (data.head.sha !== job.head || data.state !== 'open' || data.draft) throw new WorkerError('stale_revision');
+  if (data.head.sha !== job.head || data.state !== 'open' || (data.draft && !options.allowDraft)) {
+    throw new WorkerError('stale_revision');
+  }
   return data;
 }
 
 async function currentPull(job: Job, octokit: Octokit) {
-  return freshPull(job, (query) => octokit.rest.pulls.get(query as never) as unknown as Promise<{ data: PullData }>);
+  return freshPull(
+    job,
+    (query) => octokit.rest.pulls.get(query as never) as unknown as Promise<{ data: PullData }>,
+    { allowDraft: job.draft === true },
+  );
 }
 
 /** Reads the title out of a bot comment written by either the P-level or the legacy header. */
@@ -128,6 +145,9 @@ export async function fetchRepository(job: Job, signal?: AbortSignal) {
     base: stdout.trim(),
     policyRef: pull.base.sha,
     head: job.head,
+    // The per-PR filters read these, from the live pull, so removing a label or
+    // editing the title is visible to the next review or rerun (P2-03).
+    facts: pullFacts(pull),
     checks: checks.filter((check) => check.url?.startsWith('https://github.com/')).map((check) => ({ ...check, url: check.url! })),
     ciEvidence: checks.length ? JSON.stringify(checks) : undefined,
     previousDiscussion: discussion,
@@ -219,6 +239,22 @@ async function previousDiscussion(job: Job, octokit: Octokit) {
   }
 }
 
+/** The pull-request facts the per-PR filters and the draft opt-in read (P2-03, P2-04). */
+function pullFacts(pull: PullData) {
+  return {
+    labels: (pull.labels ?? [])
+      .map((label) => label.name)
+      .filter((name): name is string => typeof name === 'string')
+      .slice(0, 50)
+      .map((name) => name.slice(0, 100)),
+    author: pull.user?.login?.slice(0, 100),
+    baseBranch: pull.base.ref?.slice(0, 200),
+    title: pull.title?.slice(0, 300),
+    description: (pull.body ?? '').slice(0, 4_000),
+    draft: pull.draft === true,
+  };
+}
+
 function admitsAnchor(patch: string, side: 'LEFT' | 'RIGHT', line: number) {
   let left = 0;
   let right = 0;
@@ -239,8 +275,24 @@ function admitsAnchor(patch: string, side: 'LEFT' | 'RIGHT', line: number) {
 
 type FilePages = (query: object) => AsyncIterable<{ data: Array<{ filename: string; patch?: string }> }>;
 
+export interface CheckRunRecord {
+  id: number;
+  name: string;
+  head_sha: string;
+  status: string;
+  conclusion: string | null;
+}
+
+/** The Checks API surface a review status check needs (P2-02). */
+export interface CheckClient {
+  listCheckRuns(query: object): Promise<{ data: { check_runs: CheckRunRecord[] } }>;
+  createCheckRun(query: object): Promise<{ data: { id: number } }>;
+  updateCheckRun(query: object): Promise<{ data: { id: number } }>;
+}
+
 /** A client shape that a stubbed Octokit can satisfy in tests. */
 export interface PublishClient {
+  checks?: CheckClient;
   listReviews(query: object): Promise<Array<{ id: number; body?: string | null; user?: { login?: string } | null }>>;
   listFiles(query: object): AsyncIterable<{ data: Array<{ filename: string; patch?: string }> }>;
   getPull(query: object): Promise<{ data: PullData }>;
@@ -250,6 +302,11 @@ export interface PublishClient {
 
 function publishClient(octokit: Octokit): PublishClient {
   return {
+    checks: {
+      listCheckRuns: (query) => octokit.rest.checks.listForRef(query as never) as unknown as ReturnType<CheckClient['listCheckRuns']>,
+      createCheckRun: (query) => octokit.rest.checks.create(query as never),
+      updateCheckRun: (query) => octokit.rest.checks.update(query as never),
+    },
     listReviews: (query) => octokit.paginate(octokit.rest.pulls.listReviews, query as never) as unknown as Promise<Array<{ id: number; body?: string | null; user?: { login?: string } | null }>>,
     listFiles: (query) => octokit.paginate.iterator(octokit.rest.pulls.listFiles, query as never),
     getPull: (query) => octokit.rest.pulls.get(query as never) as unknown as Promise<{ data: PullData }>,
@@ -287,6 +344,140 @@ export async function publishReview(job: Job, result: StoredReview, beforePost: 
 }
 
 /**
+ * The review status check (P2-02).
+ *
+ * One check run per head commit, always named the same, so GitHub shows a
+ * decision next to the pull request instead of only a comment. The conclusion
+ * follows the verdict: success for a clean review, failure for findings, and
+ * neutral for a review that could not cover everything. A rerun updates the run
+ * it already has instead of opening a second one, and a newer head closes the
+ * older revision's run as superseded.
+ *
+ * The output carries the count and the highest P-level only: a check run is
+ * visible to anyone who can read the pull request, and no path, title or source
+ * line may reach it.
+ */
+export const reviewCheckName = 'Open Greptile';
+
+export interface ReviewCheckFacts {
+  conclusion: 'success' | 'neutral' | 'failure';
+  title: string;
+  summary: string;
+}
+
+export function reviewCheckFacts(review: Pick<StoredReview, 'verdict' | 'findings' | 'outsideDiff'>): ReviewCheckFacts {
+  const all = [...review.findings, ...review.outsideDiff];
+  const highest = [...all].sort((a, b) => severityRank[a.severity] - severityRank[b.severity])[0]?.severity;
+  if (review.verdict === 'clean') {
+    return {
+      conclusion: 'success',
+      title: 'Open Greptile: no actionable findings',
+      summary: 'This revision was reviewed and no actionable regressions were found.',
+    };
+  }
+  if (review.verdict === 'incomplete') {
+    return {
+      conclusion: 'neutral',
+      title: 'Open Greptile: review incomplete',
+      summary: 'Not every changed file could be reviewed, so this check neither passes nor fails the revision.',
+    };
+  }
+  const count = all.length;
+  // A review whose only findings were already reported as unresolved threads has
+  // no new finding to count, but it must not claim a clean result either.
+  if (count === 0) {
+    return {
+      conclusion: 'failure',
+      title: 'Open Greptile: earlier findings are still unresolved',
+      summary: 'This revision has unresolved findings from an earlier review. See the review comments and the dashboard.',
+    };
+  }
+  return {
+    conclusion: 'failure',
+    title: `Open Greptile: ${count} finding${count === 1 ? '' : 's'} to review`,
+    summary: `${count} finding${count === 1 ? '' : 's'} ${count === 1 ? 'needs' : 'need'} attention before merge${highest ? ` (highest severity ${highest})` : ''}. The details are in the review comments and on the dashboard.`,
+  };
+}
+
+function checkTarget(job: Job) {
+  return { owner: job.owner, repo: job.repo };
+}
+
+async function existingReviewCheck(client: CheckClient, job: Job) {
+  const { data } = await client.listCheckRuns({ ...checkTarget(job), ref: job.head, filter: 'all', per_page: 100 });
+  // GitHub lists newest first; taking the highest id keeps a second run created
+  // by GitHub's own "re-run" button from being left stale forever.
+  return data.check_runs
+    .filter((run) => run.name === reviewCheckName && run.head_sha === job.head)
+    .sort((a, b) => b.id - a.id)[0];
+}
+
+/** Creates the head's check run, or updates the one it already has. */
+export async function upsertReviewCheck(
+  client: CheckClient,
+  job: Job,
+  review: Pick<StoredReview, 'verdict' | 'findings' | 'outsideDiff'>,
+) {
+  const facts = reviewCheckFacts(review);
+  const details = process.env.PUBLIC_URL
+    ? `${process.env.PUBLIC_URL.replace(/\/+$/, '')}/?review=${encodeURIComponent(job.id)}&tab=review`
+    : undefined;
+  const existing = await existingReviewCheck(client, job);
+  if (existing) {
+    await client.updateCheckRun({
+      ...checkTarget(job), check_run_id: existing.id, status: 'completed', conclusion: facts.conclusion,
+      output: { title: facts.title, summary: facts.summary },
+      ...(details ? { details_url: details } : {}),
+    });
+    return { id: existing.id, created: false };
+  }
+  const { data } = await client.createCheckRun({
+    ...checkTarget(job), name: reviewCheckName, head_sha: job.head, status: 'completed',
+    conclusion: facts.conclusion, output: { title: facts.title, summary: facts.summary },
+    ...(details ? { details_url: details } : {}),
+  });
+  return { id: data.id, created: true };
+}
+
+/** Closes the older revision's check run when a newer head has arrived. */
+export async function supersedeReviewCheck(client: CheckClient, job: Job) {
+  const existing = await existingReviewCheck(client, job);
+  if (!existing) return false;
+  await client.updateCheckRun({
+    ...checkTarget(job), check_run_id: existing.id, status: 'completed', conclusion: 'neutral',
+    output: {
+      title: 'Open Greptile: superseded',
+      summary: 'A newer commit replaced this revision, so its review result no longer applies.',
+    },
+  });
+  return true;
+}
+
+/** Live-mode wrapper: a check-run failure must never fail the review itself. */
+export async function reportReviewCheck(job: Job, review: Pick<StoredReview, 'verdict' | 'findings' | 'outsideDiff'>) {
+  try {
+    const { octokit } = await connection(job);
+    const { checks } = publishClient(octokit);
+    return checks ? await upsertReviewCheck(checks, job, review) : undefined;
+  } catch {
+    console.warn(`The review check run for ${job.owner}/${job.repo}#${job.number} could not be updated.`);
+    return undefined;
+  }
+}
+
+/** Live-mode wrapper used when a stale job finds that a newer head has arrived. */
+export async function supersedeReviewCheckFor(job: Job) {
+  try {
+    const { octokit } = await connection(job);
+    const { checks } = publishClient(octokit);
+    return checks ? await supersedeReviewCheck(checks, job) : false;
+  } catch {
+    console.warn(`The superseded review check for ${job.owner}/${job.repo}#${job.number} could not be updated.`);
+    return false;
+  }
+}
+
+/**
  * Updates the PR description block for a clean automatic review, which posts no
  * inline review. Without this, a description summary would keep the findings of
  * the last failing review after they are fixed.
@@ -303,7 +494,7 @@ async function syncDescription(
     ? publicBadgeUrl(process.env.PUBLIC_URL, job.owner, job.repo, job.number)
     : undefined;
   const block = renderDescriptionBlock(result, { settings, badgeUrl });
-  const pull = await freshPull(job, (query) => client.getPull(query));
+  const pull = await freshPull(job, (query) => client.getPull(query), { allowDraft: job.draft === true });
   const next = mergeDescription(pull.body, block);
   if (next === pull.body) return false;
   await beforePost?.();
@@ -346,10 +537,20 @@ export async function publishReviewWith(
   // is regenerated from the anchored result before it is written.
   let syncTarget = result;
   const sync = () => syncDescription(client, job, syncTarget, beforePost);
+  /** Publishing also reports the verdict as a check run, whatever path publishes (P2-02). */
+  const reportCheck = async () => {
+    if (!client.checks) return;
+    try {
+      await upsertReviewCheck(client.checks, job, syncTarget);
+    } catch {
+      console.warn(`The review check run for ${job.owner}/${job.repo}#${job.number} could not be updated.`);
+    }
+  };
 
   const saved = publication(key);
   if (typeof saved?.review_id === 'number') {
     if (settings.target !== 'review') await sync();
+    await reportCheck();
     return saved.review_id;
   }
   const priorReviews = await client.listReviews({ ...params(job), per_page: 100 });
@@ -358,13 +559,14 @@ export async function publishReviewWith(
   if (previous) {
     recordPublication(key, previous.id);
     if (settings.target !== 'review') await sync();
+    await reportCheck();
     return previous.id;
   }
-  await freshPull(job, (query) => client.getPull(query));
+  await freshPull(job, (query) => client.getPull(query), { allowDraft: job.draft === true });
   const anchored = await githubAnchors((query) => client.listFiles(query), job, result);
   body = renderSummary(anchored.result, { marker, settings, badgeUrl });
   syncTarget = anchored.result;
-  await freshPull(job, (query) => client.getPull(query));
+  await freshPull(job, (query) => client.getPull(query), { allowDraft: job.draft === true });
   // Sync the description before reserving the review. Its block is idempotent,
   // and a failed GET or PATCH must not strand a publication reservation that
   // would then block every retry for this head.
@@ -383,6 +585,8 @@ export async function publishReviewWith(
       })),
     });
     recordPublication(key, data.id);
+    syncTarget = anchored.result;
+    await reportCheck();
     return data.id;
   } catch (error) {
     const status = (error as { status?: number }).status;

@@ -528,3 +528,19 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
   .diff-lines > .finding-card { padding: 10px 12px; }
   .diff-row[data-kind="note"] { padding-left: 12px; }
 }
+
+/* Rule tester (P2-06). New classes only; it reuses the settings card, button and token system. */
+.policy-tester { display: grid; gap: 10px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.policy-tester label { display: grid; gap: 6px; color: var(--text-2); font-size: 12px; }
+.policy-tester select, .policy-tester textarea { width: 100%; }
+.policy-tester textarea { resize: vertical; font-family: var(--mono); font-size: 12px; line-height: 1.5; }
+.policy-tester button { width: max-content; }
+.policy-preview { display: grid; gap: 8px; margin-top: 12px; }
+.policy-summary { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--text-2); font-size: 12px; }
+.policy-rules { margin: 0; padding-left: 16px; color: var(--text); font-size: 12px; }
+.policy-rule-scope { color: var(--text-3); }
+.policy-samples { display: grid; margin: 0; padding: 0; list-style: none; }
+.policy-samples li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--line); font-size: 12px; }
+.policy-samples li:last-child { border-bottom: 0; }
+.policy-samples li > span:last-child { color: var(--text-2); }
+.policy-comment { margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); color: var(--code-text); font: 400 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -27,6 +27,9 @@ vi.mock('./store.ts', () => ({
   saveReview: vi.fn(),
   saveBadge: vi.fn(),
   saveOverview: vi.fn(),
+  saveTimings: vi.fn(),
+  saveFilterReason: vi.fn(),
+  clearFilterReason: vi.fn(),
 }));
 
 import { answerForReview } from './chat.ts';

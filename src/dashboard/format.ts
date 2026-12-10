@@ -15,6 +15,7 @@ const statusLabels: Record<string, string> = {
   retry: "Retrying",
   failed: "Failed",
   superseded: "Superseded",
+  filtered: "Filtered",
 };
 
 export function jobStatus(job: Job): string {
@@ -31,6 +32,8 @@ export function statusTone(job: Job): string {
 
 /** One outcome per row: what happened, or how many findings it left, never both. */
 export function jobOutcome(job: Job): { label: string; tone: string } {
+  // A per-PR filter or the draft opt-in skipped this pull request (P2-03, P2-04).
+  if (job.status === "filtered") return { label: "Filtered", tone: "neutral" };
   if (job.status === "completed") {
     const count = job.findingCount ?? 0;
     return count ? { label: `${count} ${count === 1 ? "finding" : "findings"}`, tone: "attention" } : { label: "Clean", tone: "success" };

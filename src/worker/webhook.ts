@@ -15,6 +15,8 @@ type Projection = {
   number: number;
   head: string;
   sourceAt: number;
+  /** True when the pull request is a draft. The worker decides whether to review it (P2-04). */
+  draft?: true;
   commentId?: number;
   parentCommentId?: number;
 };
@@ -57,11 +59,16 @@ export function projectEvent(raw: unknown, allowedInstallationId: number, reply 
     typeof owner !== 'string' || !githubName.test(owner) ||
     typeof repo !== 'string' || !githubName.test(repo) || repo === '.' || repo === '..' ||
     typeof head !== 'string' || !validSha.test(head) || !Number.isFinite(sourceAt) ||
-    pull?.state !== 'open' || pull.draft !== false) {
+    pull?.state !== 'open') {
     return null;
   }
 
-  const metadata = { installationId, repositoryId, owner, repo, number, head, sourceAt };
+  // A draft is enqueued so the worker can decide from the repository policy
+  // (P2-04). Without `reviewDrafts` it finishes as `filtered` without a review.
+  const metadata: Projection = {
+    installationId, repositoryId, owner, repo, number, head, sourceAt,
+    ...(pull.draft === true ? { draft: true as const } : {}),
+  };
   if (!reply) return metadata;
 
   const comment = object(payload.comment);

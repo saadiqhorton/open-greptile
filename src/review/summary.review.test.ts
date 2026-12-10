@@ -67,7 +67,7 @@ describe("sequence diagram and P-levels on a multi-file review (P1-05, P1-08)", 
       summary: "Changed the retry path.",
       findings: [{
         path: "src/charge.ts", line: 2, side: "RIGHT", severity: "P1", title: "Unstable key",
-        body: "The key now includes the attempt.", evidence: "  return key + attempt;",
+        body: "The key now includes the attempt.", evidence: "  return key + attempt;", category: "logic", nitpick: false,
         // The replacement is applied as source by a suggestion block, so its indentation must survive.
         suggestion: "    return key;", suggestionIsReplacement: true,
       }],
@@ -91,7 +91,7 @@ describe("sequence diagram and P-levels on a multi-file review (P1-05, P1-08)", 
       summary: "Changed the retry path.",
       findings: [{
         path: "src/charge.ts", line: 2, side: "RIGHT", severity: "P1", title: "Unstable key",
-        body: "The key now includes the attempt.", evidence: "  return key + attempt;",
+        body: "The key now includes the attempt.", evidence: "  return key + attempt;", category: "logic", nitpick: false,
         suggestion: "x".repeat(1_500), suggestionIsReplacement: true,
       }],
       diagram: null,

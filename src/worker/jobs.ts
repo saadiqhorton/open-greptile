@@ -1,11 +1,12 @@
 import { z } from 'zod';
 import { defaultProvider, getProvider, mode } from './config.ts';
-import { answerThread, fetchRepository, publishReview, syncSummaryDescription, WorkerError } from './github.ts';
+import { answerThread, fetchRepository, publishReview, reportReviewCheck, supersedeReviewCheckFor, syncSummaryDescription, WorkerError } from './github.ts';
 import { request } from './remote.ts';
-import { getKnowledge, reviewFeedback, saveBadge, saveOverview, saveReview, settingsFor } from './store.ts';
+import { getKnowledge, clearFilterReason, reviewFeedback, saveBadge, saveFilterReason, saveOverview, saveReview, settingsFor } from './store.ts';
+import { recordReviewTimings, stageTimer } from './timings.ts';
 import { badgeFacts } from './badge.ts';
 import { keywordIndexPath, semanticRetriever, snapshotKey, updateSemanticIndex } from './semantic.ts';
-import { ReviewEngineError, runReview } from '../review/index.ts';
+import { ReviewEngineError, reviewPreflight, runReview } from '../review/index.ts';
 import { severityCounts as countSeverities } from '../review/severity.ts';
 import { repoKey, type Job, type StoredReview } from './types.ts';
 
@@ -50,7 +51,27 @@ export async function processJob(job: Job) {
       await request('finish', { ...lease, status: 'completed' });
       return;
     }
-    const { previousDiscussion, checks, ...snapshot } = await fetchRepository(job, controller.signal);
+    const timer = stageTimer();
+    const { previousDiscussion, checks, facts, ...snapshot } = await fetchRepository(job, controller.signal);
+    timer.lap('fetch');
+    // Per-PR filters and the draft opt-in are decided here, before any index or
+    // model work and before anything is published (P2-03, P2-04). A skipped pull
+    // request finishes with the `filtered` outcome and the rule that matched.
+    const skipped = await reviewPreflight({
+      repositoryPath: snapshot.repositoryPath,
+      head: job.head,
+      policyRef: snapshot.policyRef,
+      facts,
+      draft: facts?.draft === true,
+      signal: controller.signal,
+    });
+    if (skipped) {
+      saveFilterReason(job.id, skipped);
+      await request('finish', { ...lease, status: 'filtered', draft: job.draft === true });
+      return;
+    }
+    // A rerun that no longer matches its filters must not keep the old reason.
+    clearFilterReason(job.id);
     const indexPath = keywordIndexPath(job.owner, job.repo);
     // Optional and worker-local. Failures are logged and leave FTS5 as the only retrieval.
     await updateSemanticIndex(job.owner, job.repo, snapshot, { signal: controller.signal });
@@ -66,6 +87,7 @@ export async function processJob(job: Job) {
       knowledge,
       relatedRepositories: relatedRepositories[repoKey(job.owner, job.repo)] ?? [],
       extras: process.env.REVIEW_EXTRAS === 'true',
+      record: timer.record,
     });
     const seen = new Set(previousDiscussion.unresolved.map((entry) => `${entry.path}:${entry.title.toLowerCase()}`));
     result.findings = result.findings.filter((entry) => !seen.has(`${entry.path}:${entry.title.toLowerCase()}`));
@@ -81,6 +103,9 @@ export async function processJob(job: Job) {
     const allFindings = [...result.findings, ...result.outsideDiff];
     const findingCount = allFindings.length;
     const severityCounts = countSeverities(allFindings);
+    // The publish stage starts after the engine reported index and model, so the
+    // boundary is reset before it is measured (P2-01).
+    timer.mark();
     const reviewId = publicationMode === 'automatic' && findingCount
       ? await publishReview(job, finalReview, renew)
       : undefined;
@@ -89,6 +114,13 @@ export async function processJob(job: Job) {
     if (publicationMode === 'automatic' && !findingCount && finalReview.summarySettings && finalReview.summarySettings.target !== 'review') {
       await syncSummaryDescription(job, finalReview, renew);
     }
+    // A clean automatic review posts no inline review, so nothing has published a
+    // check run for this head yet (P2-02).
+    if (publicationMode === 'automatic' && !findingCount) await reportReviewCheck(job, finalReview);
+    if (reviewId !== undefined || publicationMode === 'automatic') timer.lap('publish');
+    // Stage timings are worker data: Convex receives counts and codes only (P2-01).
+    timer.timings.total = timer.elapsed();
+    recordReviewTimings(job, timer.timings);
     await request('finish', { ...lease, status: 'completed', findingCount, severityCounts, reviewId });
   } catch (error) {
     if (controller.signal.aborted) return;
@@ -96,6 +128,9 @@ export async function processJob(job: Job) {
       : error instanceof ReviewEngineError ? new WorkerError(error.code, ['provider_unavailable', 'provider_quota'].includes(error.code))
       : new WorkerError(error instanceof Error && error.message === 'provider_unavailable' ? 'provider_unavailable' : 'review_failed', true);
     if (disposition.code === 'job_changed') return;
+    // A newer head replaced this revision: close the older head's check run so
+    // the pull request does not keep a stale verdict (P2-02).
+    if (disposition.code === 'stale_revision') await supersedeReviewCheckFor(job);
     try {
       await request('finish', {
         ...lease,

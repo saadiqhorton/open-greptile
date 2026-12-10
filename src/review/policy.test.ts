@@ -98,3 +98,104 @@ describe("summary configuration (P1-07, P1-09)", () => {
     expect(summary.sections.text.enabled).toBe(false);
   });
 });
+
+describe("per-PR filters and the draft opt-in (P2-03, P2-04)", () => {
+  it("reads the root filters and ignores a nested config's filter list", async () => {
+    const policy = await load({
+      ".greptile/config.json": {
+        filters: {
+          labels: ["wip"], authors: ["dependabot*"], baseBranches: ["release/*"],
+          title: ["WIP*"], description: ["*skip-review*"],
+        },
+      },
+      "src/.greptile/config.json": { filters: { labels: ["docs-only"] } },
+    });
+    expect(policy.filter({ labels: ["wip"] })).toEqual({ field: "labels", pattern: "wip", value: "wip" });
+    expect(policy.filter({ author: "dependabot[bot]" })?.field).toBe("authors");
+    expect(policy.filter({ baseBranch: "release/2.0" })?.field).toBe("baseBranches");
+    expect(policy.filter({ title: "WIP: tidy" })?.field).toBe("title");
+    expect(policy.filter({ description: "please skip-review this" })?.field).toBe("description");
+    // Filters are pull-request level, so a nested config cannot skip a whole PR.
+    expect(policy.filter({ labels: ["docs-only"] })).toBeUndefined();
+    expect(policy.filter({ labels: ["bug"] })).toBeUndefined();
+  });
+
+  it("ignores drafts unless the root config opts in", async () => {
+    expect((await load({ ".greptile/config.json": {} })).reviewDrafts()).toBe(false);
+    expect((await load({ ".greptile/config.json": { reviewDrafts: false } })).reviewDrafts()).toBe(false);
+    expect((await load({ ".greptile/config.json": { reviewDrafts: true } })).reviewDrafts()).toBe(true);
+    expect((await load({ ".greptile/config.json": {}, "src/.greptile/config.json": { reviewDrafts: true } })).reviewDrafts()).toBe(false);
+  });
+
+  it("ignores a malformed filter block instead of failing the review", async () => {
+    const policy = await load({ ".greptile/config.json": { filters: { labels: [42] } } });
+    expect(policy.filter({ labels: ["42"] })).toBeUndefined();
+  });
+});
+
+describe("comment types and nitpick levels (P2-05)", () => {
+  it("keeps every type and nitpick by default, and filters by the nearest config", async () => {
+    const plain = await load({ ".greptile/config.json": {} });
+    expect([...plain.commentTypes("src/a.ts")].sort()).toEqual(["logic", "style", "syntax"]);
+    expect(plain.nitpickLimit("src/a.ts")).toBe(Number.POSITIVE_INFINITY);
+
+    const configured = await load({
+      ".greptile/config.json": { commentTypes: ["logic", "syntax"], nitpickLevel: "low" },
+      "src/.greptile/config.json": { commentTypes: ["logic"], nitpickLevel: "off" },
+    });
+    expect([...configured.commentTypes("src/a.ts")]).toEqual(["logic"]);
+    expect(configured.nitpickLimit("src/a.ts")).toBe(0);
+    // A file outside the nested config keeps the root setting.
+    expect([...configured.commentTypes("docs/a.md")].sort()).toEqual(["logic", "syntax"]);
+    expect(configured.nitpickLimit("docs/a.md")).toBe(1);
+  });
+
+  it("maps the nitpick level to a cap and ignores a malformed value", async () => {
+    expect((await load({ ".greptile/config.json": { nitpickLevel: "off" } })).nitpickLimit("a.ts")).toBe(0);
+    expect((await load({ ".greptile/config.json": { nitpickLevel: "high" } })).nitpickLimit("a.ts")).toBe(Number.POSITIVE_INFINITY);
+    const malformed = await load({ ".greptile/config.json": { nitpickLevel: "sometimes", commentTypes: [] } });
+    expect(malformed.nitpickLimit("a.ts")).toBe(Number.POSITIVE_INFINITY);
+    expect([...malformed.commentTypes("a.ts")]).toHaveLength(3);
+  });
+});
+
+describe("rule severity filters findings (P2-06)", () => {
+  it("raises the minimum severity for the paths a rule covers", async () => {
+    const policy = await load({
+      ".greptile/config.json": {
+        rules: [
+          { id: "money", rule: "Never use floating point for money.", scope: ["src/**"], severity: "high" },
+          { id: "docs", rule: "Document exports.", scope: ["docs/**"], severity: "low" },
+          { rule: "No severity, so no filtering.", scope: ["src/**"] },
+        ],
+      },
+    });
+    // `high` maps to P1 through severity.ts, so P2 findings in src/ are filtered.
+    expect(policy.minimumSeverity("src/a.ts")).toBe("P1");
+    // `low` maps to P2, which is the default and changes nothing.
+    expect(policy.minimumSeverity("docs/a.md")).toBe("P2");
+    expect(policy.minimumSeverity("lib/a.ts")).toBe("P2");
+  });
+
+  it("respects disabled rules and a nested override", async () => {
+    const disabled = await load({
+      ".greptile/config.json": { rules: [{ id: "money", rule: "No floats.", scope: ["**"], severity: "high" }] },
+      "src/.greptile/config.json": { disabledRules: ["money"] },
+    });
+    expect(disabled.minimumSeverity("src/a.ts")).toBe("P2");
+    expect(disabled.minimumSeverity("lib/a.ts")).toBe("P1");
+
+    const nested = await load({
+      ".greptile/config.json": { rules: [{ id: "money", rule: "No floats.", scope: ["**"], severity: "high" }] },
+      "src/.greptile/config.json": { rules: [{ id: "money", rule: "No floats, relaxed here.", scope: ["**"], severity: "low" }] },
+    });
+    expect(nested.minimumSeverity("src/a.ts")).toBe("P2");
+    expect(nested.minimumSeverity("lib/a.ts")).toBe("P1");
+
+    // Strictness and a rule severity combine to the strictest of the two.
+    const strict = await load({
+      ".greptile/config.json": { strictness: 3, rules: [{ rule: "No floats.", scope: ["src/**"], severity: "high" }] },
+    });
+    expect(strict.minimumSeverity("src/a.ts")).toBe("P0");
+  });
+});

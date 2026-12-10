@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { errorMessage, request } from "../api";
 import type { Settings, Worker } from "../api";
+import { PolicyTester } from "./PolicyTester";
 import { RepositorySection } from "./RepositorySection";
 
 export function WorkerSettings({ worker, refresh }: { worker?: Worker; refresh: () => Promise<void> }) {
@@ -38,6 +39,11 @@ export function WorkerSettings({ worker, refresh }: { worker?: Worker; refresh: 
         {settings?.repositories.map((repository) => (
           <RepositorySection key={`${repository.owner}/${repository.repo}`} repository={repository} providers={settings.providers} onSaved={() => void refresh()} />
         ))}
+      </section>
+      <section className="card settings-section">
+        <h2>Rule tester</h2>
+        <p className="subtle">See which rules, minimum severity and comment settings apply to a sample diff, and exactly what would be posted.</p>
+        {settings && <PolicyTester repositories={settings.repositories} />}
       </section>
     </div>
   );

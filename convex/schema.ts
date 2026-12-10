@@ -7,6 +7,8 @@ export const jobStatus = v.union(
   v.literal("completed"),
   v.literal("failed"),
   v.literal("superseded"),
+  // A per-PR filter or the draft opt-in skipped the review (P2-03, P2-04).
+  v.literal("filtered"),
 );
 
 export const finishStatus = v.union(
@@ -14,6 +16,7 @@ export const finishStatus = v.union(
   v.literal("retry"),
   v.literal("failed"),
   v.literal("superseded"),
+  v.literal("filtered"),
 );
 
 // Public endpoints accept only these diagnostic codes. A model response,
@@ -86,6 +89,8 @@ export default defineSchema({
     repositoryKey: v.string(),
     head: v.string(),
     sourceAt: v.number(),
+    // Opened by a draft pull request; cleared when it becomes ready for review (P2-04).
+    draft: v.optional(v.boolean()),
     commentId: v.optional(v.number()),
     parentCommentId: v.optional(v.number()),
     status: jobStatus,

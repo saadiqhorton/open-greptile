@@ -2,9 +2,10 @@ import { posix } from "node:path";
 import ignore from "ignore";
 import { z } from "zod";
 import { sourceAllowed } from "./context.ts";
+import { matchFilter, type MatchedFilter, type PullRequestFacts } from "./filters.ts";
 import type { BlobEntry, Repository } from "./git.ts";
-import type { Severity } from "./severity.ts";
 import { defaultSummarySettings, summarySectionIds, type SummarySettings, type SummaryTarget } from "./summary.ts";
+import { normalizeSeverity, severityRank, type Severity } from "./severity.ts";
 
 const pathScopes = z.array(z.string().max(300)).max(64);
 const summarySection = z.union([
@@ -19,6 +20,11 @@ const summarySettings = z.object({
   badge: z.boolean().optional(),
   target: z.enum(["review", "description", "both"]).optional(),
 });
+// Comment types and the nitpick level are enforced after finding validation (P2-05).
+export const commentTypes = ["logic", "syntax", "style"] as const;
+export type CommentType = (typeof commentTypes)[number];
+export type NitpickLevel = "off" | "low" | "high";
+
 const settings = z.object({
   ignorePatterns: z.string().max(10_000).optional(),
   strictness: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
@@ -32,6 +38,20 @@ const settings = z.object({
     enabled: z.boolean().optional(),
   })).max(64).optional(),
   summary: summarySettings.optional(),
+  // Per-PR filters (P2-03): a matching pattern skips the pull request.
+  filters: z.object({
+    labels: pathScopes.optional(),
+    authors: pathScopes.optional(),
+    baseBranches: pathScopes.optional(),
+    title: pathScopes.optional(),
+    description: pathScopes.optional(),
+  }).optional(),
+  // Draft pull requests are ignored unless this is true (P2-04).
+  reviewDrafts: z.boolean().optional(),
+  // Which finding kinds may be posted, and how many nitpicks (P2-05). Unset keeps
+  // every type and every nitpick, which is the behaviour before this ticket.
+  commentTypes: z.array(z.enum(commentTypes)).min(1).max(3).optional(),
+  nitpickLevel: z.enum(["off", "low", "high"]).optional(),
   // The roadmap names this key `summaryTarget`; accept it at the top level too.
   summaryTarget: z.enum(["review", "description", "both"]).optional(),
 });
@@ -112,18 +132,88 @@ export class ReviewPolicy {
   }
 
   /**
+   * The per-PR filters that apply to this pull request, or the first one that
+   * matches. Filters are pull-request level, so only the repository-root config
+   * decides them; a nested config cannot skip a whole PR on its own.
+   */
+  filter(facts: PullRequestFacts): MatchedFilter | undefined {
+    return matchFilter(this.configs.get(".")?.settings.filters, facts);
+  }
+
+  /** Draft pull requests are reviewed only when the root config opts in (P2-04). */
+  reviewDrafts(): boolean {
+    return this.configs.get(".")?.settings.reviewDrafts === true;
+  }
+
+  /**
+   * The comment types a finding in this file may use. The nearest config that
+   * sets `commentTypes` wins, like the summary settings; without one, every type
+   * is posted, which is what the reviewer did before P2-05.
+   */
+  commentTypes(path: string): ReadonlySet<CommentType> {
+    let enabled: ReadonlySet<CommentType> = new Set(commentTypes);
+    for (const dir of directories(path)) {
+      const configured = this.configs.get(dir)?.settings.commentTypes;
+      if (configured) enabled = new Set(configured);
+    }
+    return enabled;
+  }
+
+  /**
+   * How many nitpick findings a review may keep for this file. `high` keeps every
+   * nitpick the five-finding limit allows, so it is the unchanged default.
+   */
+  nitpickLimit(path: string): number {
+    let limit = Number.POSITIVE_INFINITY;
+    for (const dir of directories(path)) {
+      const level = this.configs.get(dir)?.settings.nitpickLevel;
+      if (level === "off") limit = 0;
+      else if (level === "low") limit = 1;
+      else if (level === "high") limit = Number.POSITIVE_INFINITY;
+    }
+    return limit;
+  }
+
+  /**
    * Strictness 3 keeps only P0; strictness 2 (the default) and 1 keep every
    * P-level. The old four-label scale had `low` below the default threshold, but
    * with three levels `medium` and `low` both map to P2, so dropping P2 by
    * default would hide the medium findings the default used to keep.
    */
   minimumSeverity(path: string): Severity {
+    let minimum: Severity = "P2";
     for (const dir of directories(path).reverse()) {
       const strictness = this.configs.get(dir)?.settings.strictness;
-      if (strictness === 3) return "P0";
-      if (strictness) return "P2";
+      if (strictness === 3) { minimum = "P0"; break; }
+      if (strictness) break;
     }
-    return "P2";
+    // A structured rule's severity now filters findings instead of only being
+    // prefixed into the prompt (P2-06). The mapping lives in severity.ts, so
+    // `high` is P1 and `medium`/`low` are P2, exactly like a stored finding.
+    for (const severity of this.ruleSeverities(path)) {
+      if (severityRank[severity] < severityRank[minimum]) minimum = severity;
+    }
+    return minimum;
+  }
+
+  /**
+   * The severities of the structured rules that apply to one path, with the same
+   * precedence `rules()` uses: a nested config overrides a rule by id or index,
+   * `disabledRules` removes one, and a `scope` that does not match is inactive.
+   */
+  private ruleSeverities(path: string): Severity[] {
+    const active = new Map<string, Severity | undefined>();
+    for (const dir of directories(path)) {
+      const config = this.configs.get(dir);
+      if (!config) continue;
+      const relativePath = posix.relative(dir, path);
+      for (const disabled of config.settings.disabledRules ?? []) active.delete("id:" + disabled);
+      for (const [index, rule] of (config.settings.rules ?? []).entries()) {
+        if (rule.enabled === false || !matches(relativePath, rule.scope)) continue;
+        active.set(rule.id ? "id:" + rule.id : config.source + "/rule/" + index, normalizeSeverity(rule.severity));
+      }
+    }
+    return [...active.values()].filter((severity): severity is Severity => severity !== undefined);
   }
 
   /**

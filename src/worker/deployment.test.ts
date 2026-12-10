@@ -23,8 +23,13 @@ const installationId = 44;
 const state = vi.hoisted(() => ({
   dataDir: '',
   providerUrl: '',
-  snapshot: undefined as undefined | { repositoryPath: string; base: string; head: string },
+  snapshot: undefined as undefined | {
+    repositoryPath: string; base: string; head: string;
+    facts?: { labels: string[]; author?: string; baseBranch?: string; title?: string; description?: string; draft: boolean };
+  },
   publish: undefined as unknown as ReturnType<typeof import('vitest').vi.fn>,
+  check: undefined as unknown as ReturnType<typeof import('vitest').vi.fn>,
+  supersede: undefined as unknown as ReturnType<typeof import('vitest').vi.fn>,
 }));
 
 vi.mock('./config.ts', async () => {
@@ -47,11 +52,15 @@ vi.mock('./github.ts', async (original) => {
   const actual = await original<typeof import('./github.ts')>();
   const { vi: mock } = await import('vitest');
   state.publish = mock.fn(async () => 9001);
+  state.check = mock.fn(async () => undefined);
+  state.supersede = mock.fn(async () => false);
   return {
     ...actual,
+    reportReviewCheck: state.check,
+    supersedeReviewCheckFor: state.supersede,
     fetchRepository: async (job: Job) => {
       if (!state.snapshot || state.snapshot.head !== job.head) throw new Error('unexpected fetch');
-      return { ...state.snapshot, checks: [], previousDiscussion: { unresolved: [], feedback: [] } };
+      return { ...state.snapshot, policyRef: state.snapshot.base, checks: [], previousDiscussion: { unresolved: [], feedback: [] } };
     },
     publishReview: state.publish,
   };
@@ -60,7 +69,8 @@ vi.mock('./github.ts', async (original) => {
 const { processJob, runKey } = await import('./jobs.ts');
 const { request } = await import('./remote.ts');
 const { receiveWebhook } = await import('./webhook.ts');
-const { loadReview } = await import('./store.ts');
+const { loadFilterReason, loadReview } = await import('./store.ts');
+const { timingStats } = await import('./timings.ts');
 
 const modules = import.meta.glob(['../../convex/**/*.{js,ts}', '!../../convex/**/*.test.ts']);
 const realFetch = globalThis.fetch;
@@ -76,6 +86,8 @@ beforeEach(() => {
   convex = convexTest(schema, modules);
   mcpTest.register(convex);
   state.publish.mockClear();
+  state.check.mockClear();
+  state.supersede.mockClear();
   // The worker's coordinator client (remote.ts) is real; route its requests
   // into the in-process Convex deployment and let everything else through.
   vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
@@ -133,13 +145,21 @@ async function fakeProvider(respond: (input: { context?: Array<{ path: string }>
   return inputs;
 }
 
-function pullRequestEvent(head: string, updatedAt = '2026-11-28T12:00:00Z') {
+function pullRequestEvent(
+  head: string,
+  updatedAt = '2026-11-28T12:00:00Z',
+  extra: { labels?: string[]; draft?: boolean; action?: string } = {},
+) {
   return JSON.stringify({
-    action: 'opened',
+    action: extra.action ?? 'opened',
     number: 17,
     installation: { id: installationId },
     repository: { id: 20, owner: { login: 'example' }, name: 'repo' },
-    pull_request: { state: 'open', draft: false, head: { sha: head }, title: 'Fixture PR', updated_at: updatedAt },
+    pull_request: {
+      state: 'open', draft: extra.draft ?? false, head: { sha: head }, title: 'Fixture PR',
+      labels: (extra.labels ?? []).map((name) => ({ name })), user: { login: 'octocat' },
+      base: { ref: 'main' }, body: 'Fixture body', updated_at: updatedAt,
+    },
   });
 }
 
@@ -168,7 +188,7 @@ async function contractChange() {
 const contractFinding = {
   path: 'lib/rates.ts', line: 2, side: 'RIGHT', severity: 'P1', title: 'Rate is now a string',
   body: 'billing.ts adds 5 to this value, which now concatenates instead of adding.',
-  evidence: "return '120';", suggestion: null, suggestionIsReplacement: null,
+  evidence: "return '120';", category: "logic", nitpick: false, suggestion: null, suggestionIsReplacement: null,
 };
 
 function callerAwareModel(input: { context?: Array<{ path: string }> }) {
@@ -208,6 +228,12 @@ describe('README deployment checks', () => {
 
     const [stored] = await history();
     expect(stored).toMatchObject({ status: 'completed', findingCount: 1, reviewId: 9001 });
+    // The completed review recorded its own stages, on this worker (P2-01).
+    const timings = timingStats();
+    expect(timings.reviews).toBeGreaterThanOrEqual(1);
+    expect(timings.stages.total?.p50).toBeGreaterThan(0);
+    expect(timings.stages.model?.p50).toBeGreaterThan(0);
+    expect(timings.stages.index?.p50).toBeGreaterThanOrEqual(0);
     expect(stored.severityCounts).toEqual({ p0: 0, p1: 1, p2: 0 });
     // Convex holds job metadata only.
     const convexMetadata = JSON.stringify(await convex.run((ctx) => ctx.db.query('reviewJobs').collect()));
@@ -293,5 +319,128 @@ describe('README deployment checks', () => {
     const jobs = await history();
     expect(jobs).toHaveLength(1);
     expect(jobs[0]).toMatchObject({ status: 'completed', attempts: 2, findingCount: 1, reviewId: 9001 });
+  });
+});
+
+describe('Phase 2 automation through the real routes', () => {
+  it('ignores a draft by default and reviews it when the base branch opts in', async () => {
+    // Default: no reviewDrafts, so the preflight finishes the job as filtered.
+    const repo = repository();
+    repo.write('lib/config.ts', 'export const maxRetries = 3;\n');
+    const base = repo.commit('baseline');
+    repo.write('lib/config.ts', '// note\nexport const maxRetries = 3;\n');
+    const draftHead = repo.commit('comment');
+    state.snapshot = {
+      repositoryPath: repo.directory, base, head: draftHead,
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fixture PR', description: 'Fixture body', draft: true },
+    };
+    const inputs = await fakeProvider(() => ({ summary: 'Documented a constant.', findings: [], diagram: null, draftTests: null }));
+    await deliverWebhook(pullRequestEvent(draftHead, '2026-11-28T12:00:00Z', { draft: true }));
+    const draftJob = await claim();
+    expect(draftJob).toMatchObject({ head: draftHead, draft: true });
+    await processJob(draftJob!);
+    expect(inputs).toHaveLength(0);
+    expect(state.publish).not.toHaveBeenCalled();
+    expect((await history()).find((job) => job.id === draftJob!.id)).toMatchObject({ status: 'filtered', draft: true });
+    expect(loadFilterReason(draftJob!.id)).toBe('draft');
+
+    // With reviewDrafts on the base branch the same kind of job is reviewed.
+    const optedIn = repository();
+    optedIn.write('.greptile/config.json', JSON.stringify({ reviewDrafts: true }));
+    optedIn.write('lib/config.ts', 'export const maxRetries = 3;\n');
+    const optedBase = optedIn.commit('baseline');
+    optedIn.write('lib/config.ts', '// note\nexport const maxRetries = 3;\n');
+    const optedHead = optedIn.commit('comment');
+    state.snapshot = {
+      repositoryPath: optedIn.directory, base: optedBase, head: optedHead,
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fixture PR', description: 'Fixture body', draft: true },
+    };
+    await deliverWebhook(pullRequestEvent(optedHead, '2026-11-28T13:00:00Z', { draft: true }));
+    const reviewed = await claim();
+    expect(reviewed).toMatchObject({ head: optedHead, draft: true });
+    await processJob(reviewed!);
+    expect(inputs).toHaveLength(1);
+    expect((await history()).find((job) => job.id === reviewed!.id)).toMatchObject({ status: 'completed', draft: true });
+  });
+
+  it('stores and publishes only the comment types the base config allows', async () => {
+    const repo = repository();
+    repo.write('.greptile/config.json', JSON.stringify({ commentTypes: ['logic'] }));
+    repo.write('lib/rates.ts', 'export function calculateFinalRate() {\n  return 120;\n}\n');
+    const base = repo.commit('baseline');
+    repo.write('lib/rates.ts', "export function calculateFinalRate() {\n  return '120';\n}\n");
+    const head = repo.commit('return the rate as a string');
+    state.snapshot = { repositoryPath: repo.directory, base, head };
+    const styleFinding = {
+      ...contractFinding, line: 1, evidence: 'export function calculateFinalRate() {',
+      severity: 'P2', category: 'style', title: 'Style only finding',
+    };
+    const inputs = await fakeProvider(() => ({
+      summary: 'Changed the rate return type.', findings: [contractFinding, styleFinding], diagram: null, draftTests: null,
+    }));
+
+    await deliverWebhook(pullRequestEvent(head));
+    const job = await claim();
+    await processJob(job!);
+
+    expect(inputs).toHaveLength(1);
+    // The disabled type is enforced after validation, so it is absent from the
+    // stored review (what the dashboard and the review body read) and from the
+    // published review.
+    const stored = loadReview(runKey(job!));
+    expect(stored?.findings.map(({ title }) => title)).toEqual(['Rate is now a string']);
+    expect(JSON.stringify(stored)).not.toContain('Style only finding');
+    expect(JSON.stringify(state.publish.mock.calls)).not.toContain('Style only finding');
+    expect(JSON.stringify(state.publish.mock.calls)).toContain('Rate is now a string');
+  });
+
+  it('skips a pull request that a filter matches, keeps the reason on the worker, and still reviews the next one', async () => {
+    const repo = repository();
+    repo.write('.greptile/config.json', JSON.stringify({
+      filters: { labels: ['wip'], authors: ['dependabot*'], title: ['WIP*'] },
+    }));
+    repo.write('lib/config.ts', 'export const maxRetries = 3;\n');
+    const base = repo.commit('baseline');
+    repo.write('lib/config.ts', '// keep the retry allowance small\nexport const maxRetries = 3;\n');
+    const skippedHead = repo.commit('comment on the retry allowance');
+    state.snapshot = {
+      repositoryPath: repo.directory, base, head: skippedHead,
+      facts: { labels: ['wip'], author: 'octocat', baseBranch: 'main', title: 'Fixture PR', description: 'Fixture body', draft: false },
+    };
+    const inputs = await fakeProvider(() => ({ summary: 'Documented a constant.', findings: [], diagram: null, draftTests: null }));
+
+    await deliverWebhook(pullRequestEvent(skippedHead, '2026-11-28T12:00:00Z', { labels: ['wip'] }));
+    const skipped = await claim();
+    expect(skipped).toMatchObject({ head: skippedHead });
+    await processJob(skipped!);
+
+    // No index, no model call, no publish: the filter decided before the review started.
+    expect(inputs).toHaveLength(0);
+    expect(state.publish).not.toHaveBeenCalled();
+    expect(state.check).not.toHaveBeenCalled();
+    const [filtered] = await history();
+    expect(filtered).toMatchObject({ id: skipped!.id, status: 'filtered' });
+    expect(filtered).not.toHaveProperty('findingCount');
+    expect(loadFilterReason(skipped!.id)).toBe('label: wip');
+    // The matched pattern is worker data; the coordinator holds the outcome only.
+    const metadata = JSON.stringify(await convex.run((ctx) => ctx.db.query('reviewJobs').collect()));
+    expect(metadata).not.toMatch(/wip|dependabot/);
+
+    // Control: the same change without the label is reviewed normally.
+    repo.write('lib/config.ts', '// keep the retry allowance small, again\nexport const maxRetries = 3;\n');
+    const reviewedHead = repo.commit('comment again');
+    // The label was removed from the pull request; the live facts are what the
+    // preflight reads, so the rerun is reviewed (Codex review P2 on the Phase 2 PR).
+    state.snapshot = {
+      repositoryPath: repo.directory, base, head: reviewedHead,
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fixture PR', description: 'Fixture body', draft: false },
+    };
+    await deliverWebhook(pullRequestEvent(reviewedHead, '2026-11-28T12:05:00Z'));
+    const reviewed = await claim();
+    await processJob(reviewed!);
+    expect(inputs).toHaveLength(1);
+    const jobs = await history();
+    expect(jobs.find((job) => job.id === reviewed!.id)).toMatchObject({ status: 'completed', findingCount: 0 });
+    expect(loadFilterReason(reviewed!.id)).toBeUndefined();
   });
 });

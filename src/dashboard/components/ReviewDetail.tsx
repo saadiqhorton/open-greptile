@@ -181,11 +181,12 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
             {!mergeStatus && <time dateTime={new Date(job.createdAt).toISOString()}>{dateFormat.format(job.createdAt)}</time>}
           </p>
           {job.errorCode && <p className="message error-message" role="alert">Review could not complete · {job.errorCode.replaceAll("_", " ")}</p>}
+          {job.status === "filtered" && <p className="message" role="status"><span className="badge" data-tone="neutral">Filtered</span>{" "}Not reviewed · {job.filterReason ?? "a review filter matched"}. Change <code>.greptile/config.json</code> and rerun to review this pull request.</p>}
         </div>
         <div className="detail-actions">
           <a className="button" href={githubUrl(job)} target="_blank" rel="noreferrer">Open PR <span aria-hidden="true">↗</span></a>
           {review && <button className="button" type="button" onClick={() => setActiveTab("chat")}>Chat with PR <kbd aria-hidden="true">⇧C</kbd></button>}
-          {["completed", "failed", "superseded"].includes(job.status) && (
+          {["completed", "failed", "superseded", "filtered"].includes(job.status) && (
             <button className="button" type="button" onClick={() => void act("rerun")} disabled={pending}>{pending ? "Queuing…" : "Rerun review"}</button>
           )}
           {job.status === "completed" && !job.reviewId && (job.findingCount ?? 0) > 0 && review && (

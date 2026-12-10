@@ -53,7 +53,7 @@ function isErrorCode(value: unknown): value is typeof errorCodes[number] {
 
 function parseProjection(value: unknown) {
   const {
-    installationId, repositoryId, owner, repo, number, head, sourceAt,
+    installationId, repositoryId, owner, repo, number, head, sourceAt, draft,
     commentId, parentCommentId,
   } = object(value) ?? {};
   if (!positiveInteger(installationId) || !positiveInteger(repositoryId) ||
@@ -63,8 +63,12 @@ function parseProjection(value: unknown) {
     typeof sourceAt !== "number" || !Number.isFinite(sourceAt)) {
     return null;
   }
+  if (draft !== undefined && typeof draft !== "boolean") return null;
   if (commentId === undefined && parentCommentId === undefined) {
-    return { installationId, repositoryId, owner, repo, number, head, sourceAt };
+    return {
+      installationId, repositoryId, owner, repo, number, head, sourceAt,
+      ...(draft === true ? { draft: true } : {}),
+    };
   }
   if (!positiveInteger(commentId) || !positiveInteger(parentCommentId)) return null;
   return { installationId, repositoryId, owner, repo, number, head, sourceAt, commentId, parentCommentId };
@@ -106,10 +110,11 @@ for (const route of workerRoutes) {
         if (typeof lease !== "string" || !leasePattern.test(lease)) return badRequest();
         if (route === "renew") return result(await ctx.runMutation(jobs.renew, { id, lease }));
 
-        const { status, findingCount, reviewId, errorCode } = body;
+        const { status, findingCount, reviewId, errorCode, draft } = body;
         const counts = body.severityCounts === undefined ? undefined : parseSeverityCounts(body.severityCounts);
         if (status !== "completed" && status !== "retry" && status !== "failed" &&
-          status !== "superseded") return badRequest();
+          status !== "superseded" && status !== "filtered") return badRequest();
+        if (draft !== undefined && typeof draft !== "boolean") return badRequest();
         if (findingCount !== undefined && !validCount(findingCount)) {
           return badRequest();
         }
@@ -123,6 +128,7 @@ for (const route of workerRoutes) {
 
         return result(await ctx.runMutation(jobs.finish, {
           id, lease, status,
+          ...(draft === true ? { draft: true } : {}),
           ...(findingCount === undefined ? {} : { findingCount }),
           ...(counts === undefined ? {} : { severityCounts: counts }),
           ...(reviewId === undefined ? {} : { reviewId }),

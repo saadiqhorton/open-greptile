@@ -38,8 +38,7 @@ describe('worker-side GitHub webhook intake', () => {
     expect(JSON.stringify(projection)).not.toContain('privacy-sentinel');
   });
 
-  it('rejects drafts and unopened pull requests', () => {
-    expect(projectEvent({ ...payload, pull_request: { ...payload.pull_request, draft: true } }, installationId)).toBeNull();
+  it('rejects unopened pull requests', () => {
     expect(projectEvent({ ...payload, pull_request: { ...payload.pull_request, state: 'closed' } }, installationId)).toBeNull();
   });
 

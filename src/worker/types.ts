@@ -20,6 +20,10 @@ export interface Job {
   author?: string;
   changedFiles?: number;
   baseBranch?: string;
+  /** True for a job opened by a draft pull request (P2-04). */
+  draft?: boolean;
+  /** Why this job finished as `filtered`. Worker data, merged in by the worker (P2-03). */
+  filterReason?: string;
   commentId?: number;
   parentCommentId?: number;
 }

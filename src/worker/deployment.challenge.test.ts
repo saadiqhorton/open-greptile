@@ -24,8 +24,13 @@ const installationId = 44;
 const state = vi.hoisted(() => ({
   dataDir: '',
   providerUrl: '',
-  snapshots: new Map<string, { repositoryPath: string; base: string; head: string }>(),
+  snapshots: new Map<string, {
+    repositoryPath: string; base: string; head: string;
+    facts: { labels: string[]; author?: string; baseBranch?: string; title?: string; description?: string; draft: boolean };
+  }>(),
   publish: undefined as unknown as ReturnType<typeof import('vitest').vi.fn>,
+  check: undefined as unknown as ReturnType<typeof import('vitest').vi.fn>,
+  supersede: undefined as unknown as ReturnType<typeof import('vitest').vi.fn>,
 }));
 
 vi.mock('./config.ts', async () => {
@@ -48,12 +53,16 @@ vi.mock('./github.ts', async (original) => {
   const actual = await original<typeof import('./github.ts')>();
   const { vi: mock } = await import('vitest');
   state.publish = mock.fn(async () => 9001);
+  state.check = mock.fn(async () => undefined);
+  state.supersede = mock.fn(async () => false);
   return {
     ...actual,
+    reportReviewCheck: state.check,
+    supersedeReviewCheckFor: state.supersede,
     fetchRepository: async (job: Job) => {
       const snapshot = state.snapshots.get(job.head);
       if (!snapshot) throw new Error('unexpected fetch');
-      return { ...snapshot, checks: [], previousDiscussion: { unresolved: [], feedback: [] } };
+      return { ...snapshot, policyRef: snapshot.base, checks: [], previousDiscussion: { unresolved: [], feedback: [] } };
     },
     publishReview: state.publish,
   };
@@ -78,6 +87,8 @@ beforeEach(() => {
   convex = convexTest(schema, modules);
   mcpTest.register(convex);
   state.publish.mockClear();
+  state.check.mockClear();
+  state.supersede.mockClear();
   // The worker's coordinator client (remote.ts) is real; route its requests
   // into the in-process Convex deployment and let everything else through.
   vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
@@ -167,14 +178,17 @@ async function contractChange(extra: Record<string, string> = {}) {
   const base = repo.commit('baseline');
   repo.write('lib/rates.ts', "export function calculateFinalRate() {\n  return '120';\n}\n");
   const head = repo.commit('return the rate as a string');
-  state.snapshots.set(head, { repositoryPath: repo.directory, base, head });
+  state.snapshots.set(head, {
+    repositoryPath: repo.directory, base, head,
+    facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fixture PR', description: 'Fixture body', draft: false },
+  });
   return head;
 }
 
 const contractFinding = {
   path: 'lib/rates.ts', line: 2, side: 'RIGHT', severity: 'P1', title: 'Rate is now a string',
   body: 'billing.ts adds 5 to this value, which now concatenates instead of adding.',
-  evidence: "return '120';", suggestion: null, suggestionIsReplacement: null,
+  evidence: "return '120';", category: "logic", nitpick: false, suggestion: null, suggestionIsReplacement: null,
 };
 
 function callerAwareModel(input: { context?: Array<{ path: string }> }) {
@@ -247,15 +261,27 @@ describe('T02 challenge: queue invariants through the real routes', () => {
     expect(state.publish).toHaveBeenCalledOnce();
   });
 
-  it('rejects bad signatures, foreign installations and drafts without enqueueing', async () => {
+  it('rejects bad signatures and foreign installations without enqueueing, and never reviews an unclaimed draft', async () => {
     const head = await contractChange();
     const body = pullRequestEvent(head);
     const base = { bytes: Buffer.from(body), event: 'pull_request', secret: webhookSecret, allowedInstallationId: installationId };
     expect((await receiveWebhook({ ...base, signature: 'sha256=' + '0'.repeat(64) })).status).toBe(401);
     expect((await receiveWebhook({ ...base, signature: '' })).status).toBe(401);
     expect((await deliverWebhook(body.replace('"installation":{"id":44}', '"installation":{"id":45}'))).status).toBe(204);
-    expect((await deliverWebhook(body.replace('"draft":false', '"draft":true'))).status).toBe(204);
     expect(await history()).toHaveLength(0);
+
+    // A draft is enqueued with the flag (P2-04) and finishes as filtered without a
+    // model call, so the default still ignores drafts. The live pull the worker
+    // re-reads is the draft the webhook described.
+    await fakeProvider(callerAwareModel);
+    state.snapshots.get(head)!.facts.draft = true;
+    expect((await deliverWebhook(body.replace('"draft":false', '"draft":true'))).status).toBe(204);
+    const jobs = await history();
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).toMatchObject({ status: 'queued', draft: true });
+    const draft = await claim();
+    await processJob(draft!);
+    expect((await history())[0]).toMatchObject({ status: 'filtered', draft: true });
   });
 
   it('renews just before expiry, fails just after, and a stale lease cannot renew after reclaim', async () => {
