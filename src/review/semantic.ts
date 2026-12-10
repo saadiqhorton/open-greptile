@@ -18,9 +18,6 @@ const REQUEST_TIMEOUT = 2 * 60 * 1000;
 // Bump when chunking changes, so stored chunks are rebuilt.
 // 2: long lines are split instead of truncated, and vectors no longer include the path (T11).
 const CHUNKER_VERSION = "2";
-// A piece may end on a line break only when that break keeps at least this much of the budget, so a short
-// header line followed by a minified line does not cost a whole request slot.
-const MIN_CHUNK_PIECE = MAX_CHUNK_CHARS / 2;
 
 export type EmbeddingProvider =
   | { kind: "ollama"; model: string; baseUrl?: string; apiKey?: string }
@@ -186,8 +183,10 @@ export function splitChunkText(text: string, limit = MAX_CHUNK_CHARS): string[] 
       pieces.push(text.slice(start));
       break;
     }
+    // A piece may end on a line break only when that break keeps at least half the budget, so a short header
+    // line followed by a minified line does not cost a whole request slot.
     const newline = text.lastIndexOf("\n", start + limit - 1) + 1;
-    let end = newline > start && newline - start >= MIN_CHUNK_PIECE ? newline : start + limit;
+    let end = newline > start && newline - start >= limit / 2 ? newline : start + limit;
     if (isHighSurrogate(text.charCodeAt(end - 1))) end -= 1;
     // A limit of one character cannot avoid a lone surrogate; never stall on it.
     if (end <= start) end = start + limit;
