@@ -102,6 +102,10 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 | T09 | Per-snapshot (or locked) keyword and semantic indexes | done 2026-12-07 (PR #2); `/review-code` pending | T05 | 07 | backend |
 | T10 | Cap rendered model output and explain the 100-review inbox limit | done (2026-12-10, awaiting review) | T07, T08 | 06 | frontend |
 | T11 | Semantic index follow-ups from the T04 review | done 2026-12-10 (PR #4); `/review-code` pending | T04 | 07 | backend |
+| P1-01 | Persist the reviewed diff on the worker | done 2026-12-10 (PR #5); review pending | T11 | 07 | backend |
+| P1-02 | Full diff viewer | done 2026-12-10 (PR #5); review pending | P1-01 | 06 | frontend |
+| P1-03 | Anchor findings to the code | done 2026-12-10 (PR #5); review pending | P1-02 | 06 | frontend |
+| P1-04 | Tour / Full diff switch and diff deep links | done 2026-12-10 (PR #5); review pending | P1-02, P1-03 | 06 | frontend |
 | P1-05 | P0/P1/P2 end to end | done 2026-12-10 (Stream B PR #6, pending review) | baseline review | 00, 07 | backend + frontend |
 | P1-06 | One-click suggested fixes | done 2026-12-10 (Stream B PR #6, pending review) | P1-05 | 00, 07 | backend |
 | P1-07 | Configurable summary sections | done 2026-12-10 (Stream B PR #6, pending review) | P1-05 | 00, 07 | backend |
@@ -315,6 +319,86 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - The model providers (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `OLLAMA_URL`) have the same cleartext-with-key shape as the embedding provider, and only the embedding path warns. That is what T11 asked for; filing the general case would be a new ticket.
   - The 3000-character cap is not configurable.
 
+### P1-01 — Persist the reviewed diff on the worker
+
+- Status: done 2026-12-10, in https://github.com/saadiqhorton/open-greptile/pull/5 with P1-02 to P1-04 as one pull request. Not yet reviewed.
+- Blockers: T11
+- Specs: `07-architecture.md`
+- Layer: backend
+- Acceptance criteria:
+  - [x] A completed review stores per-file status plus the unified patch on the worker, capped at 60 files / 400 KB, and `GET /api/reviews/:id/files` serves it.
+  - [x] A test asserts that no diff and no source text reaches Convex.
+  - [x] The worker owns the data and Convex stays metadata only: the diff is part of the stored review in `worker.sqlite`, the detail route drops it, and only the new route returns it.
+  - [x] The existing secret-path filter applies to what is persisted.
+- What changed:
+  - `src/review/diff.ts`: `ReviewDiff` / `ReviewDiffFile` (`path`, `basePath` for a rename, single-letter `status`, `additions`, `deletions`, `patch`, `skipped` at the top), `buildReviewDiff(patches, skipped)` and `diffStats(patch)`. `buildReviewDiff` applies `sourceAllowed` to both sides of every file and enforces `MAX_DIFF_FILES = 60` and `MAX_DIFF_CHARS = 400 KB`, counting what it leaves out in `skipped`. A file that does not fit is left out whole, so every hunks' line numbers stay truthful.
+  - `src/review/index.ts`: `runReview` calls `buildReviewDiff(patches, skipped)` on the patches it read anyway (no extra git call), and the early "no patches" return gets an empty diff. `ReviewResult.diff` is optional in `src/review/types.ts`, so a stored review from before this change still loads. Two exports were added; no existing symbol was renamed.
+  - `src/worker/review-files.ts`: `reviewFiles(review)` returns the stored diff, or an empty one for an older review. `src/worker/main.ts` routes `GET /api/reviews/(id)/files` before the detail route and drops `diff` from the detail response.
+  - `src/worker/demo.ts`: every completed demo review carries a five-file unified diff generated with `git diff` from a fixture repository (M/A/M/M/R, +115/−12), so demo mode shows a real diff. The flagship review (#142) also cites one unchanged file, which becomes the outside-diff group.
+- Evidence:
+  - `src/review/diff.test.ts` (5 tests): status/counts/patch, header lines not counted, the file cap, the size cap, and `.env.local`, `config/service-account.json`, `src/credentials.ts`, `deploy/id_rsa` and a rename from `infra/secrets.yaml` all excluded.
+  - `src/review/review.test.ts` "persists the reviewed diff with per-file status and leaves secret paths out": runs the real git fixture and asserts the hunk that holds the finding, and that `.env.local` is nowhere in the diff.
+  - `src/worker/review-files.test.ts` (3): the payload, an old review without a diff, and a stored diff without `skipped`.
+  - `src/worker/jobs.test.ts`: `saveReview` receives the diff, and the coordinator traffic contains no `diff --git`, patch line or `src/private.ts`.
+  - `src/worker/deployment.test.ts`: through the real Convex routes, the stored review has the diff and the `reviewJobs` documents contain no `diff --git`, `@@ -` or `return '120'`.
+  - `src/dashboard/dashboard-diff.browser.ts` "a review without a stored diff is explained, and the skipped count is shown" fetches the real endpoint (and a mocked one for the empty and `skipped` states).
+- Not covered: a real PR whose review hits the 60-file or 400 KB cap (the review engine caps patches at 30 files / 24 KB first, so the persisted diff is what the model actually read); the demo `changedFiles` counts still differ from the fixture's five files.
+
+### P1-02 — Full diff viewer
+
+- Status: done 2026-12-10 (PR #5). Not yet reviewed.
+- Blockers: P1-01
+- Specs: `06-ui-design.md`
+- Layer: frontend
+- Acceptance criteria:
+  - [x] The review pane renders a file tree and a syntax-highlighted unified diff.
+  - [x] Files collapse individually, and the tree navigates with the keyboard.
+  - [x] Playwright proves it at 375 and 1440 px.
+- What changed:
+  - `src/dashboard/diff.ts` (pure): `parsePatch` (drops the file header, numbers both sides of every hunk, keeps hunk and no-newline rows), `findRow`, `anchorFindings`, `languageForPath` (the languages `src/dashboard/markdown.ts` already registers; anything else is plain escaped text), plus the tour and reference helpers used by P1-03 and P1-04.
+  - `src/dashboard/components/DiffViewer.tsx`: the tree (`role="tree"`, roving tabindex, arrows/Home/End, Left/Right collapse/expand, Enter jumps), the per-file header (`aria-expanded`, status letter, `+n −m`), and the rows. Highlighting reuses `highlight()` from `markdown.ts`, one line at a time, so the output is escaped by highlight.js and uses the existing `--code-*` and `hljs*` classes. A file over 120,000 characters is not highlighted, to bound the work.
+  - `src/dashboard/styles.css`: new classes only, with `--canvas`/`--surface`/`--code-*`/`--green`/`--red`/`--amber` tokens; the file tree is 190 px beside the diff and stacks above it at 720 px; horizontal scrolling is confined to `.diff-body`.
+  - `src/dashboard/api.ts`: `ReviewDiff` / `ReviewDiffFile` types and the optional `Finding.side`.
+- Evidence: `src/dashboard/diff.test.ts` (13 unit tests for the helpers) and `src/dashboard/dashboard-diff.browser.ts` — "the full diff shows a file tree and a syntax-highlighted unified diff" (5 files, statuses, hunk/add/delete rows, `.hljs-keyword`, no page overflow at 1440), "each file collapses, and the file tree navigates with the keyboard", "the diff stays readable at 375 px without scrolling the page sideways" (single column, tree above diff, no page overflow).
+- Not covered: a diff long enough to need the 60-file/400 KB caps; Firefox and WebKit.
+
+### P1-03 — Anchor findings to the code
+
+- Status: done 2026-12-10 (PR #5). Not yet reviewed.
+- Blockers: P1-02
+- Specs: `06-ui-design.md`
+- Layer: frontend
+- Acceptance criteria:
+  - [x] Every finding renders inside its file's diff at the cited line, with the code visible.
+  - [x] Findings outside the diff get their own group.
+  - [x] Clicking a tour or chat reference scrolls to the finding.
+- What changed:
+  - `src/dashboard/components/FindingCard.tsx` extracts the existing card markup unchanged (severity bar, badges, location, body, suggestion, actions), gaining optional `id`/`targeted`/`onViewInDiff`. The review tab, the diff and the outside group all use it.
+  - `DiffViewer` places a finding after the row whose side matches (`RIGHT` → new line, `LEFT` → old line). A finding whose line is not in the persisted hunks, or whose file is not in the diff, is listed under "Findings outside the diff", with the existing "Outside diff" badge for the ones the review already called outside.
+  - The review-tab card has a "View in diff" action; the diff card has "Ask in PR chat" and "Copy fix prompt", wired to the same handlers as before.
+- Evidence: `src/dashboard/diff.test.ts` (`findRow`, `anchorFindings`) and `src/dashboard/dashboard-diff.browser.ts` "findings render inside their file's diff at the cited line, and outside findings get their own group" — line 74's row precedes its card and contains `idempotencyKey`, line 32's contains `adjustment.amount || undefined`, and the third finding is in `.diff-outside` with `src/ledger/summary.ts:18`.
+- Not covered: findings on a renamed file's old path (the review engine already rejects those), and a file with several findings on one line (rendered in index order, not tested).
+
+### P1-04 — Tour / Full diff switch and diff deep links
+
+- Status: done 2026-12-10 (PR #5). Not yet reviewed.
+- Blockers: P1-02, P1-03
+- Specs: `06-ui-design.md`
+- Layer: frontend
+- Acceptance criteria:
+  - [x] The review exposes Tour and Full diff tabs.
+  - [x] `?tab=diff&file=…&line=…` deep-links to a file and line and survives reload.
+  - [x] The tour's file headings link into the diff.
+  - [x] The existing tour still works, and chat still works.
+- What changed:
+  - `src/dashboard/location.ts`: `ReviewTab` gains `diff`; the location gains optional `file` and `line`, read only on the diff tab and only when the path is repository-relative without `..` and the line is a positive integer. `locationSearch` writes them only with `tab=diff`, so the rest of the URL contract from T08 is unchanged. Tab and file changes still `replace`, page and review changes still `push`.
+  - `src/dashboard/components/ReviewDetail.tsx`: a fourth tab, "Full diff". The diff is fetched from `/files` only when the diff or tour tab is opened (once per job). `target` comes from the URL; a tour heading, a chat reference or "View in diff" navigates to `tab=diff&file&line`.
+  - `src/dashboard/components/CodeTour.tsx`: `splitTourSections` (in `diff.ts`) turns a `### <changed path>` heading into an anchor row with a "View in diff →" button and renders that section's Markdown under it. A tour whose headings do not match the diff renders as one Markdown block, as before, and `.tour-content` still wraps the whole tour.
+  - `src/dashboard/components/PRChat.tsx`: an assistant answer gets a "Jump to the diff" row of `path:line` buttons for the findings it cites (`findingReferences`), so a chat reference is clickable. Nothing else about chat changed.
+- Evidence: `src/dashboard/location.test.ts` (the deep link, the file/line ignored off the diff tab, unsafe paths and out-of-range lines, the round trip) and `src/dashboard/dashboard-diff.browser.ts` — "a deep link to a file and line survives a reload" (`toBeInViewport` before and after `reload()`), "a tour file heading opens the diff at the finding" (the tour still renders afterwards), "a chat reference jumps to the finding in the diff".
+- Existing tests updated: `dashboard-structure.browser.ts` expects four tabs and four steps in the arrow-key walk; `dashboard-rendering.browser.ts` expects the tour's matching heading as an anchor row instead of an `<h3>`; `dashboard-sanitizer-challenge.browser.ts` inspects model markup inside the Markdown wrappers (the new wrapper classes are the app's, not the model's).
+- Not covered: a real model tour whose headings are not `### <path>` (falls back to the previous single block); a deep link to a line whose file is not in the diff (opens the diff, scrolls to the outside group).
+
 ### P1-05 — P0/P1/P2 end to end
 
 - Status: done 2026-12-10. Part of https://github.com/saadiqhorton/open-greptile/pull/6 (Phase 1 output parity), not yet reviewed.
@@ -383,7 +467,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ## Handoff
 
-- Last agent: implement (dispatched worker), P1-05 to P1-10 (Stream B); implement (worker), T11; implement (worker), T10; implement (dispatched worker), T09. Before that: implement (Claude coordinator), T02, T03, T04, T05, T07, T08
+- Last agent: implement (dispatched worker), P1-01 to P1-04 (stream A, PR #5); implement (dispatched worker), P1-05 to P1-10 (Stream B, PR #6); implement (worker), T11; implement (worker), T10; implement (dispatched worker), T09. Before that: implement (Claude coordinator), T02, T03, T04, T05, T07, T08
 - Date: 2026-12-10
 - How it ran:
   - P1-05 to P1-10 were implemented by one dispatched worker in the `ogr-p1-output` worktree, branched from `main` at `b1ae60f`, and landed as one pull request rather than six. The diff-view work (P1-01 to P1-04) runs in parallel in `ogr-p1-diff`; this branch keeps its edits to `src/review/index.ts`, `src/worker/main.ts` and `src/dashboard/components/ReviewDetail.tsx` surgical and does not rename their symbols.
@@ -395,6 +479,13 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - The coordinator merged each branch into `docs/adopt-agentic-engineering` with `--no-ff`. The only conflict was in README (T02 vs T03), resolved by keeping both texts.
   - A usage-limit stop and a session restart interrupted the agents. They were resumed from their saved worktrees; see T05's status for how it was finished.
   - T09 was implemented in its own worktree (`ogr-t09-index`, branched from the PR #1 branch) and opened as https://github.com/saadiqhorton/open-greptile/pull/2 against `main`, because PR #1 was merged into `main` as `db92026` while T09 was in progress. Its base commit is in `main`, so the PR diff is only T09.
+- Verification for P1-01 to P1-04 on this worktree (`saadiqhorton/ogr-p1-diff`), on Node v22.23.5 (Linux; CI runs 24), with `/usr/bin/chromium` in `DASHBOARD_CHROMIUM_PATH`:
+  - `npm ci`, then `npm run check`: exit 0
+  - `npm test`: 20 files, 163/163 passed (147 before this stream, 16 new)
+  - `npm run build`: ok
+  - `rm -rf .data/browser-demo && npm run test:browser`: 88/88 passed (80 before, 8 new in `dashboard-diff.browser.ts`)
+  - The new browser tests were also run on their own at 1440 and 375 px before the whole suite.
+  - Mutation checks were not run for this stream (unlike T09-T11); the caps, the secret filter and the deep-link validation each have a unit test and the demo fixtures make the UI path observable. A `/review-code` pass should write the challenge cases.
 - Verification for P1-05 to P1-10 on the `ogr-p1-output` worktree, on Node v22.23.5 (Linux; the repo's `engines` asks for 24 and CI runs 24):
   - `npm ci`, then `npm run check`: exit 0
   - `npm test`: 24 files, 191/191 passed (136 before Stream B, 55 new)
@@ -408,8 +499,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - Second review, P1: a one-line remediation sentence could be applied as source because the schema did not distinguish literal replacement code from prose. The model now sets `suggestionIsReplacement`, the renderer requires it, and a missing or false flag keeps the suggestion as text (old stored reviews included).
   - Second review, P2: a clean automatic review never refreshed a description summary. `jobs.ts` now calls `syncSummaryDescription` for a clean automatic review when the target includes the description.
   - Third review, P2s: the summary config is applied from the root even when a revision has no reviewable patches; badge facts are stored per PR in the worker database instead of relying on the 100-job history window; and a replacement over the 1,000-character storage cap is no longer marked as one-click applicable.
-  - Fourth review, P2s: the description is synced before `beginPublication`, so a transient GET/PATCH failure cannot strand the reservation and block every retry for that head; and `syncDescription` receives the `beforePost` generation guard, so the early-return (already published) paths cannot overwrite the description from a stale request.
-- Verification for T11 on this worktree, on Node v22.23.5 (Linux; the repo's `engines` asks for 24 and CI runs 24):
+  - Fourth review, P2s: the description is synced before `beginPublication`, so a transient GET/PATCH failure cannot strand the reservation and block every retry for that head; and `syncDescription` receives the `beforePost` generation guard, so the early-return (already published) paths cannot overwrite the description from a stale request.- Verification for T11 on this worktree, on Node v22.23.5 (Linux; the repo's `engines` asks for 24 and CI runs 24):
   - `npm ci`, then `npm run check`: exit 0
   - `npm test`: 17 files, 136/136 passed (130 before this ticket, 6 new)
   - `npm run build`: ok
@@ -440,10 +530,12 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - T09 is PR https://github.com/saadiqhorton/open-greptile/pull/2 (`saadiqhorton/ogr-t09-index` → `main`): implementation and tests, ledger records, and the Codex review fixes. The branch was rebased onto `main` after T10 merged (`e38e255`), so the PR merges cleanly; `verify` and `docker-smoke` passed before the rebase and are rerun on the rebased head. Individual commit hashes are in the pull request rather than here, because a rebase rewrites them.
   - T10 is PR https://github.com/saadiqhorton/open-greptile/pull/3 (`saadiqhorton/ogr-t10-dashboard` → `main`), merged 2026-12-10 as `e38e255`.
   - T11 is PR https://github.com/saadiqhorton/open-greptile/pull/4 (`saadiqhorton/ogr-t11-semantic` → `main`), based on `main` at `b3e4d60` (T09 merged).
+  - P1-01 to P1-04 are one pull request, https://github.com/saadiqhorton/open-greptile/pull/5 (`saadiqhorton/ogr-p1-diff` → `main`), cut from `main` at `b1ae60f` (T11 merged). The four tickets are deliberately one PR because they are one artefact: the diff, its viewer, the anchored findings and the links into it. The branch also rebases over the concurrent GitHub-output-parity work if `main` moves; `.agentic/state.md` is the only expected conflict.
 - What remains:
+  - P1-01 to P1-04 (PR #5) are implemented and waiting for review (`/review-code`). The other stream of the Phase 1 successor plan (GitHub output parity, then P1-11 legibility and P1-12 screenshot baselines) owns its own tickets and PR; this branch deliberately touches `src/review/index.ts`, `src/review/types.ts`, `src/worker/github.ts` and `src/worker/main.ts` only additively.
+  - T09, T10 and T11 are implemented and waiting for review (`/review-code`). T11 is the last ticket in that list.
   - P1-05 to P1-10 are implemented and waiting for review (`/review-code`). The Stream B pull request is https://github.com/saadiqhorton/open-greptile/pull/6 against `main`; watch its checks and reviews, then merge after the diff-view pull request if `state.md` conflicts.
-  - T09, T10 and T11 are implemented and waiting for review (`/review-code`).
-  - Remove finished worktrees: `git worktree remove` for each one under `.claude/worktrees/` and `ogr-t10-dashboard` / `ogr-t09-index` once merged.
+  - T09, T10 and T11 are implemented and waiting for review (`/review-code`).  - Remove finished worktrees: `git worktree remove` for each one under `.claude/worktrees/` and `ogr-t10-dashboard` / `ogr-t09-index` once merged.
 - Review status: T01 and T06 reviewed 2026-11-29. T02–T05, T07 and T08 reviewed 2026-12-07 (see **Review 2026-12-07**). T09–T11 were filed by that review; T09, T10 and T11 were implemented 2026-12-07, 2026-12-10 and 2026-12-10 and are not yet reviewed.
 
 ### Dashboard design pass (2026-12-10)
