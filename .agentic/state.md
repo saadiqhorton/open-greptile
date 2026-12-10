@@ -357,6 +357,14 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - Remove finished worktrees: `git worktree remove` for each one under `.claude/worktrees/` and `ogr-t10-dashboard` / `ogr-t09-index` once merged.
 - Review status: T01 and T06 reviewed 2026-11-29. T02–T05, T07 and T08 reviewed 2026-12-07 (see **Review 2026-12-07**). T09–T11 were filed by that review; T09, T10 and T11 were implemented 2026-12-07, 2026-12-10 and 2026-12-10 and are not yet reviewed.
 
+### Dashboard design pass (2026-12-10)
+
+- Board bounded to the viewport (inbox list and review pane scroll, not the page); stacked and bounded at ≤900 px. Selecting a row resets the pane and, when stacked, scrolls it into view.
+- Inter Variable self-hosted via `@fontsource-variable/inter`; type steps 11/12/13/14/16/20, secondary text ≥4.5:1, `.text-action` and chips ≥28 px.
+- Inbox row rebuilt to three lines (~72 px); GitHub link appears on hover, focus and selection. First-run state offers "Connect a repository"; empty filters offer "Clear search and filters"; skeletons reserve the board geometry.
+- Screenshot baselines (`src/dashboard/dashboard-visual.browser.ts`, PNGs in `src/dashboard/__screenshots__/`) at 375, 900 and 1440 px: closes P1-12. Update with `--update-snapshots` when a visual change is intended.
+- Not done: `ReviewDetail.tsx` internals (clean-review copy repeats, the diff viewer surface) wait for stream A to land.
+
 ## T01 review
 
 - Reviewer: a fresh general-purpose sub-agent with no implementation context, working from a fresh `git clone` in the scratchpad.

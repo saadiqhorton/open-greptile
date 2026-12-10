@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { githubUrl } from "../api";
 import type { Job } from "../api";
-import { dateFormat, jobStatus, statusTone } from "../format";
+import { dateFormat, jobOutcome } from "../format";
 import type { ReviewTab } from "../location";
 import { ReviewDetail } from "./ReviewDetail";
 
@@ -20,12 +20,32 @@ interface ReviewTableProps {
   onLoadMore: () => void;
   /** The newest reviews the inbox can hold: the Convex history window. */
   windowLimit: number;
+  /** Opens Settings, where repositories are connected. */
+  onConnect: () => void;
 }
 
-export function ReviewTable({ jobs, refresh, selectedId, tab, onSelect, onTabChange, resolving, hasMore, loadingMore, onLoadMore, windowLimit }: ReviewTableProps) {
+const ExternalIcon = () => <svg className="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5H3.5v9h9V10M9 3h4v4M13 3L7.5 8.5" /></svg>;
+
+/** Reserved-geometry placeholder for the whole board, shown until the first history response. */
+export function BoardSkeleton() {
+  return (
+    <section className="review-board card" aria-label="Loading pull request inbox" aria-busy="true">
+      <div className="inbox-column">
+        <div className="inbox-heading"><h2>Pull requests</h2></div>
+        <div className="inbox-list" role="status" aria-label="Loading review history">
+          {Array.from({ length: 8 }, (_, index) => <div className="skeleton-row" key={index}><span className="skeleton" /><span className="skeleton" /><span className="skeleton" /></div>)}
+        </div>
+      </div>
+      <div className="review-pane skeleton-pane"><span className="skeleton" /><span className="skeleton" /><span className="skeleton" /><span className="skeleton" /></div>
+    </section>
+  );
+}
+
+export function ReviewTable({ jobs, refresh, selectedId, tab, onSelect, onTabChange, resolving, hasMore, loadingMore, onLoadMore, windowLimit, onConnect }: ReviewTableProps) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "attention" | "active" | "clean">("all");
   const listRef = useRef<HTMLDivElement>(null);
+  const paneRef = useRef<HTMLDivElement>(null);
   const focusRowAt = useRef<number>(undefined);
   const attention = jobs.filter((job) => job.status === "failed" || (job.status === "completed" && (job.findingCount ?? 0) > 0)).length;
   const active = jobs.filter((job) => ["queued", "running", "leased", "retry"].includes(job.status)).length;
@@ -54,6 +74,16 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, onSelect, onTabCha
     listRef.current?.querySelectorAll<HTMLButtonElement>(".inbox-row-main")[index]?.focus();
   }, [matching.length, loadingMore]);
 
+  // Choosing a row must show its detail: reset the pane's scroll, and on the stacked layout bring the pane into view.
+  function choose(id: string) {
+    onSelect(id);
+    const pane = paneRef.current;
+    if (!pane) return;
+    pane.scrollTop = 0;
+    if (window.matchMedia("(max-width: 900px)").matches) pane.scrollIntoView({ block: "start", behavior: "smooth" });
+  }
+
+  const filtered = query.trim() !== "" || filter !== "all";
   const selected = matching.find((job) => job.id === selectedId);
   // The inbox holds at most the history window, so past it "Load more" has nothing left to ask for.
   const atWindow = jobs.length >= windowLimit;
@@ -64,12 +94,25 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, onSelect, onTabCha
     { id: "clean" as const, label: "Clean", count: clean },
   ];
 
+  if (!jobs.length) {
+    return (
+      <section className="review-board card" aria-label="Pull request inbox">
+        <div className="board-empty">
+          <h2>No reviews yet</h2>
+          <p>Reviews appear here once a connected repository has a pull request. Connect one in Settings, then open or update a pull request.</p>
+          <div className="empty-actions">
+            <button className="button primary" type="button" onClick={onConnect}>Connect a repository</button>
+            <button className="button secondary" type="button" onClick={() => void refresh()}>Check for reviews</button>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section className="review-board card" aria-label="Pull request inbox">
       <aside className="inbox-column" aria-labelledby="inbox-title">
-        <div className="inbox-heading">
-          <div><span className="eyebrow">REVIEW QUEUE</span><h2 id="inbox-title">Pull requests</h2><p>{matching.length} of {jobs.length} reviews</p></div>
-        </div>
+        <div className="inbox-heading"><h2 id="inbox-title">Pull requests</h2><p>{matching.length} of {jobs.length} reviews</p></div>
         <label className="inbox-search">
           <span aria-hidden="true" className="search-icon" />
           <span className="sr-only">Search reviews</span>
@@ -81,24 +124,24 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, onSelect, onTabCha
         <div className="inbox-list" role="list" aria-label="Pull request reviews" ref={listRef}>
           {matching.map((job) => {
             const isSelected = selectedId === job.id;
+            const outcome = jobOutcome(job);
+            const people = [job.author, job.changedFiles === undefined ? "" : `${job.changedFiles} ${job.changedFiles === 1 ? "file" : "files"}`, job.reviewId ? "Published" : ""].filter(Boolean).join(" · ");
             return <article className="inbox-row" data-selected={isSelected} key={job.id} role="listitem">
-              <button className="inbox-row-main" type="button" aria-pressed={isSelected} onClick={() => { if (!isSelected) onSelect(job.id); }}>
-                <span className="inbox-row-top"><strong>{job.owner}/{job.repo}</strong><span className="inbox-pr-number">#{job.number}</span></span>
-                {job.title && <span className="inbox-row-title">{job.title}</span>}
-                <span className="inbox-row-meta"><code>{job.head.slice(0, 7)}</code><time dateTime={new Date(job.createdAt).toISOString()}>{dateFormat.format(job.createdAt)}</time></span>
-                <span className="inbox-row-bottom"><span className="inbox-status" data-tone={statusTone(job)}><span className="badge-dot" />{jobStatus(job)}</span><span className="inbox-findings">{job.findingCount === undefined ? "Review pending" : job.findingCount ? `${job.findingCount} findings` : "Clean review"}</span></span>
-                {(job.author || job.changedFiles !== undefined) && <span className="inbox-row-byline">{job.author}{job.author && job.changedFiles !== undefined ? " · " : ""}{job.changedFiles !== undefined ? `${job.changedFiles} files` : ""}</span>}
+              <button className="inbox-row-main" type="button" aria-pressed={isSelected} onClick={() => { if (!isSelected) choose(job.id); }}>
+                <span className="inbox-row-top"><strong>{job.owner}/{job.repo}</strong><span className="inbox-pr-number">#{job.number}</span><time dateTime={new Date(job.createdAt).toISOString()}>{dateFormat.format(job.createdAt)}</time></span>
+                <span className="inbox-row-title">{job.title ?? job.head.slice(0, 7)}</span>
+                <span className="inbox-row-meta"><span className="inbox-status" data-tone={outcome.tone}><span className="badge-dot" />{outcome.label}</span>{people && <span className="inbox-row-byline">· {people}</span>}</span>
               </button>
-              <a className="inbox-open-github" href={githubUrl(job)} target="_blank" rel="noreferrer" aria-label={`Open ${job.owner}/${job.repo} pull request ${job.number} on GitHub`}>↗</a>
+              <a className="inbox-open-github" href={githubUrl(job)} target="_blank" rel="noreferrer" aria-label={`Open ${job.owner}/${job.repo} pull request ${job.number} on GitHub`}><ExternalIcon /></a>
             </article>;
           })}
-          {!matching.length && <div className="inbox-empty"><strong>{jobs.length ? "No matching pull requests" : "No reviews yet"}</strong><p>{jobs.length ? "Clear the search or choose another filter." : "Reviews will appear here after the worker receives a pull request."}</p></div>}
+          {!matching.length && <div className="inbox-empty"><strong>No matching pull requests</strong><p>None of the {jobs.length} loaded reviews match{query.trim() ? ` “${query.trim()}”` : " this filter"}.</p><div className="empty-actions"><button className="button secondary" type="button" onClick={() => { setQuery(""); setFilter("all"); }}>Clear search and filters</button>{hasMore && <button className="text-action" type="button" onClick={onLoadMore}>Search older reviews</button>}</div></div>}
         </div>
-        {hasMore && <div className="inbox-load-more"><button className="button secondary" type="button" aria-disabled={loadingMore} onClick={() => { if (loadingMore) return; focusRowAt.current = matching.length; onLoadMore(); }}>{loadingMore ? "Loading reviews…" : "Load more reviews"}</button></div>}
+        {hasMore && !(filtered && !matching.length) && <div className="inbox-load-more"><button className="button secondary" type="button" aria-disabled={loadingMore} onClick={() => { if (loadingMore) return; focusRowAt.current = matching.length; onLoadMore(); }}>{loadingMore ? "Loading reviews…" : "Load more reviews"}</button></div>}
         {atWindow && <p className="inbox-window-note">Only the newest {windowLimit} reviews are shown. This inbox is limited to the {windowLimit} newest jobs Convex keeps, so older reviews are not listed here.</p>}
       </aside>
-      <div className="review-pane" role="region" aria-label="Selected pull request">
-        {selected ? <ReviewDetail key={selected.id} job={selected} refresh={refresh} tab={tab} onTabChange={onTabChange} /> : <div className="review-select-state"><span className="select-state-mark" aria-hidden="true">PR</span><h3>Select a pull request</h3><p>Choose a review from the queue to see merge status, findings, the code tour, and chat.</p></div>}
+      <div className="review-pane" ref={paneRef} role="region" aria-label="Selected pull request">
+        {selected ? <ReviewDetail key={selected.id} job={selected} refresh={refresh} tab={tab} onTabChange={onTabChange} /> : <div className="review-select-state"><h3>Select a pull request</h3><p>Choose a review from the list to see its readiness, findings, code tour and chat.</p></div>}
       </div>
     </section>
   );

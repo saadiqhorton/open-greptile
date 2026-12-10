@@ -8,6 +8,8 @@ export default defineConfig({
   testDir: ".",
   testMatch: "*.browser.ts",
   workers: 1,
+  // One baseline set for every platform: Inter is bundled, and the unstable regions are masked.
+  snapshotPathTemplate: "{testDir}/__screenshots__/{arg}{ext}",
   use: {
     baseURL: demoUrl,
     launchOptions: {

@@ -188,7 +188,7 @@ test("rendered Markdown tables keep their own styling, not the legacy table rule
   // The legacy `thead th` rule made headers 9 px, uppercase, letter-spaced, on #f8faf7.
   expect(style.textTransform).toBe("none");
   expect(style.whiteSpace).toBe("normal");
-  expect(style.fontSize).toBe("11px");
+  expect(style.fontSize).toBe("12px");
   expect(style.letterSpacing).toBe("normal");
   expect(style.background).toBe("rgba(0, 0, 0, 0)");
   // The `.markdown th` padding survives (the legacy rule used 9px 10px).

@@ -51,7 +51,7 @@ export function MergeStatusPanel({ job, review, onStatus }: { job: Job; review?:
         : status?.mergeable === true ? "No merge conflict detected"
           : "Merge state unavailable";
   const mergeTone = status?.state === "closed" ? "neutral" : status?.draft || status?.mergeable === false ? "error" : status?.mergeable === true ? "success" : "neutral";
-  const ciLabel = checks.length ? failed.length ? `${failed.length} failing` : waiting.length ? `${waiting.length} in progress` : "Passing" : "No check data";
+  const ciLabel = checks.length ? failed.length ? `${failed.length} of ${checks.length} failing` : waiting.length ? `${waiting.length} of ${checks.length} running` : `${checks.length} passing` : "No check data";
   const approvalLabel = status?.reviewState === "approved" ? "Approved"
     : status?.reviewState === "changes_requested" ? "Changes requested"
       : status?.reviewState === "review_required" ? "Review required"
@@ -62,11 +62,11 @@ export function MergeStatusPanel({ job, review, onStatus }: { job: Job; review?:
     <section className="merge-status" aria-labelledby="merge-status-title">
       <div className="merge-status-header">
         <div><h4 id="merge-status-title">Readiness</h4></div>
-        <div className="merge-status-actions">{status?.demo && <span className="badge">Demo fixture</span>}<button className="text-action" type="button" onClick={() => setRefreshKey((value) => value + 1)} disabled={loading}>{loading ? "Refreshing…" : "Refresh"}</button></div>
+        <div className="merge-status-actions">{status?.demo && <span className="badge">Demo fixture</span>}<button className="text-action" type="button" onClick={() => setRefreshKey((value) => value + 1)} disabled={loading}>{loading ? "Checking…" : "Recheck"}</button></div>
       </div>
       <div className="merge-status-grid">
         <div className="merge-gate"><span className="gate-label">Conflicts</span><span className="badge" data-tone={mergeTone}>{status ? mergeLabel : loading ? "Checking…" : "Unavailable"}</span><small>{status?.mergeState === "dirty" || status?.mergeable === false ? "Resolve in the branch" : "GitHub checks branch compatibility"}</small></div>
-        <div className="merge-gate"><span className="gate-label">CI checks</span><span className="badge" data-tone={failed.length ? "error" : waiting.length ? "attention" : checks.length ? "success" : "neutral"}>{ciLabel}{checks.length ? ` · ${checks.length}` : ""}</span><small>{status ? "Checks on this PR revision" : "Captured review checks"}</small></div>
+        <div className="merge-gate"><span className="gate-label">CI checks</span><span className="badge" data-tone={failed.length ? "error" : waiting.length ? "attention" : checks.length ? "success" : "neutral"}>{ciLabel}</span><small>{status ? "Checks on this PR revision" : "Captured review checks"}</small></div>
         <div className="merge-gate"><span className="gate-label">Approvals</span><span className="badge" data-tone={status?.reviewState === "approved" ? "success" : status?.reviewState === "changes_requested" ? "error" : "neutral"}>{approvalLabel}</span><small>Required approvals follow repo rules</small></div>
       </div>
       {error && <p className="merge-status-note" role="status">Live branch and approval data unavailable; checks are shown where available. <a href={githubUrl(job)} target="_blank" rel="noreferrer">Check GitHub</a>.</p>}
