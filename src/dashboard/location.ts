@@ -22,8 +22,19 @@ export interface DashboardLocation {
 
 const tabs: ReviewTab[] = ["review", "diff", "tour", "chat"];
 const jobId = /^[\w-]{1,100}$/;
-// A repository-relative path: no leading slash, no `..`, no control characters.
-const filePath = /^(?!.*\.\.)[\w.@+/-]{1,300}$/;
+
+/**
+ * A repository-relative path for a diff deep link. Git allows most characters in a
+ * name (`[id]`, `(auth)`, spaces), so this only rejects what could escape the
+ * repository or break the URL: a leading slash, a backslash, a `..` segment, a
+ * control character, a NUL, or an absurd length.
+ */
+function safeFilePath(value: string) {
+  if (!value || value.length > 400) return false;
+  if (value.startsWith("/") || value.includes("\\")) return false;
+  if (/[\u0000-\u001f\u007f]/.test(value)) return false;
+  return !value.split("/").some((segment) => segment === "..");
+}
 
 export function readLocation(search = window.location.search): DashboardLocation {
   const params = new URLSearchParams(search);
@@ -33,7 +44,7 @@ export function readLocation(search = window.location.search): DashboardLocation
   const selected = review && tab && tabs.includes(tab) ? tab : "review";
   const file = params.get("file") ?? "";
   const line = Number(params.get("line"));
-  if (selected === "diff" && filePath.test(file) && !file.startsWith("/")) {
+  if (selected === "diff" && safeFilePath(file)) {
     return {
       page: "reviews",
       review: jobId.test(review) ? review : undefined,

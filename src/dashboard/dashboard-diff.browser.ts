@@ -172,6 +172,46 @@ test("the diff stays readable at 375 px without scrolling the page sideways", as
   expect(await targeted.boundingBox()).not.toBeNull();
 });
 
+test("a deep link to a file without a line still scrolls to that file", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?review=demo-0&tab=diff&file=src/orders/retry-queue.ts");
+  const file = page.locator(".diff-file[data-path='src/orders/retry-queue.ts']");
+  await expect(file).toHaveAttribute("data-selected", "true");
+  await expect(file.locator(".diff-file-toggle")).toHaveAttribute("aria-expanded", "true");
+  await expect(file).toBeInViewport();
+  // The last file of the diff is reached, not left below the fold.
+  const top = await file.evaluate((node) => node.getBoundingClientRect().top);
+  expect(top).toBeLessThan(900);
+});
+
+test("leaving a code tab before its diff arrives does not strand the viewer", async ({ page }) => {
+  const diff = {
+    files: [{ path: "src/a.ts", status: "M", additions: 1, deletions: 0, patch: "@@ -1,1 +1,2 @@\n const a = 1;\n+const b = 2;" }],
+    skipped: 0,
+  };
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let calls = 0;
+  await page.route("**/api/reviews/demo-1/files", async (route) => {
+    calls += 1;
+    try {
+      // The first request is still open when the user leaves the tab, so the effect aborts it.
+      if (calls === 1) await held;
+      await route.fulfill({ json: diff });
+    } catch {
+      // The browser aborted the first request; that is the case under test.
+    }
+  });
+  await page.goto("/?review=demo-1&tab=diff");
+  await expect(page.locator("#diff-panel-demo-1")).toContainText("Loading the reviewed diff");
+  await page.getByRole("tab", { name: /Review/ }).click();
+  release();
+  await page.getByRole("tab", { name: "Full diff" }).click();
+  await expect(page.locator("#diff-panel-demo-1 .diff-file")).toHaveCount(1, { timeout: 10000 });
+  await expect(page.locator("#diff-panel-demo-1 .diff-row[data-kind='add']")).toContainText("const b = 2;");
+  expect(calls).toBeGreaterThanOrEqual(2);
+});
+
 test("a review without a stored diff is explained, and the skipped count is shown", async ({ page }) => {
   await page.route("**/api/reviews/demo-2/files", (route) => route.fulfill({ json: { files: [], skipped: 0 } }));
   await page.goto("/?review=demo-2&tab=diff");

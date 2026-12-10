@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { Finding, ReviewDiff, ReviewDiffFile } from "../api";
-import { anchorFindings, languageForPath, type DiffRow } from "../diff";
+import { anchorFindings, fileAnchor, languageForPath, type DiffRow } from "../diff";
 import { highlight } from "../markdown";
 import { FindingCard } from "./FindingCard";
 
@@ -56,7 +56,7 @@ function FileSection({ file, findings, language, target, selected, collapsed, on
   }, [anchored]);
   const targetRow = target?.findingIndex === undefined ? target?.line : undefined;
   return (
-    <article className="diff-file" id={`diff-file-${file.path.replace(/[^\w]+/g, "-")}`} data-path={file.path} data-selected={selected}>
+    <article className="diff-file" id={fileAnchor(file.path)} data-path={file.path} data-selected={selected}>
       <h3 className="diff-file-head">
         <button className="diff-file-toggle" type="button" aria-expanded={!collapsed} onClick={onToggle}>
           <span className="diff-file-chevron" aria-hidden="true">{collapsed ? "▸" : "▾"}</span>
@@ -139,11 +139,13 @@ export function DiffViewer({ diff, findings, inlineCount, visible, target, onOpe
     });
   }, [target?.file, target?.line]);
 
-  // Scroll once the panel is on screen, after the target file has been expanded.
+  // Scroll once the panel is on screen, after the target file has been expanded. A deep link to a
+  // file without a line (the file tree writes those) still has to end up at that file.
   useEffect(() => {
     if (!visible || !target?.file) return;
-    const node = container.current?.querySelector<HTMLElement>("[data-target]");
-    node?.scrollIntoView({ block: "center" });
+    const node = container.current?.querySelector<HTMLElement>("[data-target]")
+      ?? document.getElementById(fileAnchor(target.file));
+    node?.scrollIntoView({ block: node?.dataset.target ? "center" : "start" });
   }, [visible, target?.file, target?.line, collapsed, diff]);
 
   function select(file: ReviewDiffFile, scroll: boolean) {
@@ -154,7 +156,7 @@ export function DiffViewer({ diff, findings, inlineCount, visible, target, onOpe
       next.delete(file.path);
       return next;
     });
-    if (scroll) document.getElementById(`diff-file-${file.path.replace(/[^\w]+/g, "-")}`)?.scrollIntoView({ block: "start" });
+    if (scroll) document.getElementById(fileAnchor(file.path))?.scrollIntoView({ block: "start" });
     onOpenFile(file.path, undefined);
   }
 

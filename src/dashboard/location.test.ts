@@ -67,10 +67,17 @@ describe("readLocation", () => {
     expect(readLocation("?tab=diff&file=src/a.ts")).toEqual({ page: "reviews", review: undefined, tab: "review" });
   });
 
+  it("keeps legitimate repository file names in a deep link", () => {
+    for (const file of ["app/users/[id]/page.tsx", "app/(auth)/login/page.tsx", "docs/one pager.md", "src/@scope/pkg/file.test.ts"]) {
+      expect(readLocation(`?review=a1&tab=diff&file=${encodeURIComponent(file)}`).file, file).toBe(file);
+    }
+  });
+
   it("rejects a file path that could leave the repository or a line out of range", () => {
-    for (const file of ["/etc/passwd", "..%2Fsecrets%2F.env", "src%2F..%2F..%2Fb", "%00", "a%20b", "src%2Fa.ts%0A"]) {
+    for (const file of ["/etc/passwd", "..%2Fsecrets%2F.env", "src%2F..%2F..%2Fb", "%00", "src%2Fa.ts%0A", "..", "src%2F..%2Fb"]) {
       expect(readLocation(`?review=a1&tab=diff&file=${file}`).file, file).toBeUndefined();
     }
+    expect(readLocation(`?review=a1&tab=diff&file=${"a".repeat(401)}`).file).toBeUndefined();
     expect(readLocation("?review=a1&tab=diff&file=src%2Fa.ts&line=0").line).toBeUndefined();
     expect(readLocation("?review=a1&tab=diff&file=src%2Fa.ts&line=-4").line).toBeUndefined();
     expect(readLocation("?review=a1&tab=diff&file=src%2Fa.ts&line=1.5").line).toBeUndefined();

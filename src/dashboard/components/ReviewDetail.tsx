@@ -64,6 +64,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
   useEffect(() => {
     if (!needsDiff || diff || diffRequested.current === job.id) return;
     diffRequested.current = job.id;
+    setDiffError("");
     const controller = new AbortController();
     request<ReviewDiff>(`/api/reviews/${encodeURIComponent(job.id)}/files`, { signal: controller.signal })
       .then((result) => {
@@ -72,7 +73,12 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
       .catch((reason: unknown) => {
         if (!controller.signal.aborted) setDiffError(errorMessage(reason));
       });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      // Leaving the code tabs before the response arrives aborts the request; forget it so a
+      // later visit fetches again instead of waiting on a request that will never resolve.
+      if (diffRequested.current === job.id) diffRequested.current = undefined;
+    };
   }, [needsDiff, diff, job.id]);
 
   async function act(action: "publish" | "rerun") {

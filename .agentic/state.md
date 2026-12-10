@@ -465,6 +465,16 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - Tests: `src/worker/badge.test.ts` (facts, highest P-level across outside-diff findings, clean/incomplete, no path/title/source, TTL cache), `src/worker/github.test.ts` (embed payload), `src/dashboard/dashboard-badge.browser.ts` (SVG content type, ETag 304, clean badge, unknown 404, no source substrings).
 - Note: the badge endpoint is intentionally unauthenticated so GitHub's image proxy can fetch it. It exposes only the verdict, the count and the highest P-level; keep that invariant if the badge is extended. The worker stores those facts per PR in a local `badges` table, so the badge does not depend on the coordinator's 100-job history window; the history lookup remains as a fallback for reviews written before this change (Codex review P2 on PR #6).
 
+### P1 review fixes (Codex, 2026-12-10)
+
+Three P2s from the automated review on PR #5, each with a regression test that fails without the fix:
+
+- Aborting the `/files` request by leaving the diff or tour tab left the "already requested" marker set, so the next visit never fetched and showed "Loading the reviewed diff…" forever. The effect cleanup now clears the marker (and `diffError`) for an unfinished request. `dashboard-diff.browser.ts` "leaving a code tab before its diff arrives does not strand the viewer" holds the first response with `page.route` until after the tab switch, then expects a second request and the rendered file.
+- The deep-link file whitelist only allowed `[\w.@+/-]`, so a path the dashboard itself wrote (`app/users/[id]/page.tsx`, `app/(auth)/login/page.tsx`, a space) was dropped on reload. Validation now rejects only a leading slash, a backslash, a `..` segment, a control character and an over-long value. `location.test.ts` covers both sides.
+- A deep link to a file without a line selected the file but never scrolled to it. The viewer falls back to the file section when there is no line or finding to centre. `dashboard-diff.browser.ts` "a deep link to a file without a line still scrolls to that file".
+
+Both browser tests were run with the fixes reverted to confirm they fail.
+
 ## Handoff
 
 - Last agent: implement (dispatched worker), P1-01 to P1-04 (stream A, PR #5); implement (dispatched worker), P1-05 to P1-10 (Stream B, PR #6); implement (worker), T11; implement (worker), T10; implement (dispatched worker), T09. Before that: implement (Claude coordinator), T02, T03, T04, T05, T07, T08
@@ -481,9 +491,9 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - T09 was implemented in its own worktree (`ogr-t09-index`, branched from the PR #1 branch) and opened as https://github.com/saadiqhorton/open-greptile/pull/2 against `main`, because PR #1 was merged into `main` as `db92026` while T09 was in progress. Its base commit is in `main`, so the PR diff is only T09.
 - Verification for P1-01 to P1-04 on this worktree (`saadiqhorton/ogr-p1-diff`), on Node v22.23.5 (Linux; CI runs 24), with `/usr/bin/chromium` in `DASHBOARD_CHROMIUM_PATH`:
   - `npm ci`, then `npm run check`: exit 0
-  - `npm test`: 20 files, 163/163 passed (147 before this stream, 16 new)
+  - `npm test`: 20 files, 164/164 passed (147 before this stream, 17 new)
   - `npm run build`: ok
-  - `rm -rf .data/browser-demo && npm run test:browser`: 88/88 passed (80 before, 8 new in `dashboard-diff.browser.ts`)
+  - `rm -rf .data/browser-demo && npm run test:browser`: 90/90 passed (80 before, 10 new in `dashboard-diff.browser.ts`)
   - The new browser tests were also run on their own at 1440 and 375 px before the whole suite.
   - Mutation checks were not run for this stream (unlike T09-T11); the caps, the secret filter and the deep-link validation each have a unit test and the demo fixtures make the UI path observable. A `/review-code` pass should write the challenge cases.
 - Verification for P1-05 to P1-10 on the `ogr-p1-output` worktree, on Node v22.23.5 (Linux; the repo's `engines` asks for 24 and CI runs 24):

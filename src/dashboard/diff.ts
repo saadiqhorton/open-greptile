@@ -53,6 +53,11 @@ export function parsePatch(patch: string): DiffRow[] {
   return rows;
 }
 
+/** The `id` a file section and its deep links share. */
+export function fileAnchor(path: string) {
+  return `diff-file-${path.replace(/[^\w]+/g, "-")}`;
+}
+
 /** The row a finding cites, or -1 when its line is not in the persisted hunks. */
 export function findRow(rows: DiffRow[], finding: Pick<Finding, "line" | "side">): number {
   const side = finding.side === "LEFT" ? "oldLine" : "newLine";
