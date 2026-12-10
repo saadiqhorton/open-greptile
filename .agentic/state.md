@@ -396,7 +396,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
   - `src/dashboard/components/CodeTour.tsx`: `splitTourSections` (in `diff.ts`) turns a `### <changed path>` heading into an anchor row with a "View in diff →" button and renders that section's Markdown under it. A tour whose headings do not match the diff renders as one Markdown block, as before, and `.tour-content` still wraps the whole tour.
   - `src/dashboard/components/PRChat.tsx`: an assistant answer gets a "Jump to the diff" row of `path:line` buttons for the findings it cites (`findingReferences`), so a chat reference is clickable. Nothing else about chat changed.
 - Evidence: `src/dashboard/location.test.ts` (the deep link, the file/line ignored off the diff tab, unsafe paths and out-of-range lines, the round trip) and `src/dashboard/dashboard-diff.browser.ts` — "a deep link to a file and line survives a reload" (`toBeInViewport` before and after `reload()`), "a tour file heading opens the diff at the finding" (the tour still renders afterwards), "a chat reference jumps to the finding in the diff".
-- Existing tests updated: `dashboard-structure.browser.ts` expects four tabs and four steps in the arrow-key walk; `dashboard-rendering.browser.ts` expects the tour's matching heading as an anchor row instead of an `<h3>`; `dashboard-sanitizer-challenge.browser.ts` inspects model markup inside the Markdown wrappers (the new wrapper classes are the app's, not the model's).
+- Existing tests updated: `dashboard-structure.browser.ts` expects four tabs and four steps in the arrow-key walk; `dashboard-rendering.browser.ts` expects the tour's matching heading as an anchor row instead of an `<h3>`, and keeps Stream B's `P1` label; `dashboard-sanitizer-challenge.browser.ts` inspects model markup inside the Markdown wrappers (the new wrapper classes are the app's, not the model's); `dashboard-badge.browser.ts` expects `P1 · 3 findings` because the flagship demo review now carries two inline findings and one outside-diff finding.
 - Not covered: a real model tour whose headings are not `### <path>` (falls back to the previous single block); a deep link to a line whose file is not in the diff (opens the diff, scrolls to the outside group).
 
 ### P1-05 — P0/P1/P2 end to end
@@ -489,12 +489,13 @@ Both browser tests were run with the fixes reverted to confirm they fail.
   - The coordinator merged each branch into `docs/adopt-agentic-engineering` with `--no-ff`. The only conflict was in README (T02 vs T03), resolved by keeping both texts.
   - A usage-limit stop and a session restart interrupted the agents. They were resumed from their saved worktrees; see T05's status for how it was finished.
   - T09 was implemented in its own worktree (`ogr-t09-index`, branched from the PR #1 branch) and opened as https://github.com/saadiqhorton/open-greptile/pull/2 against `main`, because PR #1 was merged into `main` as `db92026` while T09 was in progress. Its base commit is in `main`, so the PR diff is only T09.
-- Verification for P1-01 to P1-04 on this worktree (`saadiqhorton/ogr-p1-diff`), on Node v22.23.5 (Linux; CI runs 24), with `/usr/bin/chromium` in `DASHBOARD_CHROMIUM_PATH`:
+- Verification for P1-01 to P1-04 on this worktree (`saadiqhorton/ogr-p1-diff`), on Node v22.23.5 (Linux; CI runs 24), with `/usr/bin/chromium` in `DASHBOARD_CHROMIUM_PATH`, after the final rebase onto `64ab97a` (Stream B) and the design pass (`a57a396`):
   - `npm ci`, then `npm run check`: exit 0
-  - `npm test`: 20 files, 164/164 passed (147 before this stream, 17 new)
+  - `npm test`: 27 files, 219/219 passed (191 before this stream, 28 new)
   - `npm run build`: ok
-  - `rm -rf .data/browser-demo && npm run test:browser`: 90/90 passed (80 before, 10 new in `dashboard-diff.browser.ts`)
+  - `rm -rf .data/browser-demo && npm run test:browser`: 97/97 passed (87 before this stream, 10 new in `dashboard-diff.browser.ts`)
   - The new browser tests were also run on their own at 1440 and 375 px before the whole suite.
+  - This machine was under heavy load (load average ~45 on 8 cores) for several runs; one run at that load lost the demo web server part-way through and produced connection-refused and 30 s timeouts, and the sanitizer's 20 s `longLine` budget was exceeded once. The same tests passed on a clean run, and the final run above was clean.
   - Mutation checks were not run for this stream (unlike T09-T11); the caps, the secret filter and the deep-link validation each have a unit test and the demo fixtures make the UI path observable. A `/review-code` pass should write the challenge cases.
 - Verification for P1-05 to P1-10 on the `ogr-p1-output` worktree, on Node v22.23.5 (Linux; the repo's `engines` asks for 24 and CI runs 24):
   - `npm ci`, then `npm run check`: exit 0
