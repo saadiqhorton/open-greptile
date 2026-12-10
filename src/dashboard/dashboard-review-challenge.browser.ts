@@ -75,7 +75,7 @@ test.describe("hostile URL params", () => {
       if (finalParams.page) expect(finalParams.page).toBe("settings");
       // Garbage ids never reach the review API.
       const reviewCalls = requested.filter((path) => path.startsWith("/api/reviews/"));
-      for (const path of reviewCalls) expect(path).toMatch(/^\/api\/reviews\/[\w-]{1,100}(\/(tour|chat))?$/);
+      for (const path of reviewCalls) expect(path).toMatch(/^\/api\/reviews\/[\w-]{1,100}(\/(tour|chat|files))?$/);
       expect(await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined();
       expect(errors).toEqual([]);
       // A reload of the normalized URL is stable.

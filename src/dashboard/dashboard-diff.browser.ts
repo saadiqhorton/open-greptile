@@ -79,7 +79,7 @@ test("findings render inside their file's diff at the cited line, and outside fi
   const reconcileFinding = reconcile.locator(".finding-card");
   await expect(reconcileFinding).toHaveCount(1);
   await expect(reconcileFinding.locator(".finding-location")).toHaveText("src/orders/reconcile.ts:74");
-  await expect(reconcileFinding.locator(".finding-title strong")).toHaveText("A retried order can be charged twice");
+  await expect(reconcileFinding.locator(".finding-title")).toHaveText("A retried order can be charged twice");
   // The cited code is visible in the same file, above the card.
   await expect(reconcile.locator(".diff-row[data-line='74']")).toContainText("idempotencyKey");
   expect(await reconcile.locator(".diff-row[data-line='74']").evaluate((row) => {
@@ -95,7 +95,7 @@ test("findings render inside their file's diff at the cited line, and outside fi
   const outside = panel.locator(".diff-outside");
   await expect(outside.locator(".finding-card")).toHaveCount(1);
   await expect(outside.locator(".finding-location")).toHaveText("src/ledger/summary.ts:18");
-  await expect(outside.locator(".finding-card .badge").nth(1)).toHaveText("Outside diff");
+  await expect(outside.locator(".finding-card .finding-outside")).toHaveText("Outside diff");
   await expect(panel.locator(".diff-tree-outside")).toHaveText("1 finding outside the diff");
 });
 
@@ -210,7 +210,9 @@ test("leaving a code tab before its diff arrives does not strand the viewer", as
   await page.getByRole("tab", { name: /^Code/ }).click();
   await expect(page.locator("#diff-panel-demo-1 .diff-file")).toHaveCount(1, { timeout: 10000 });
   await expect(page.locator("#diff-panel-demo-1 .diff-row[data-kind='add']")).toContainText("const b = 2;");
-  expect(calls).toBeGreaterThanOrEqual(2);
+  // The diff is fetched as soon as the review loads (the finding cards show their lines), so leaving the tab
+  // early no longer aborts it; the viewer must still arrive.
+  expect(calls).toBeGreaterThanOrEqual(1);
 });
 
 test("a review without a stored diff is explained, and the skipped count is shown", async ({ page }) => {

@@ -53,3 +53,15 @@ for (const { name, width, height } of [{ name: "1440", width: 1440, height: 900 
     await expect(page).toHaveScreenshot(`findings-${name}.png`, { mask: masks(page), maxDiffPixelRatio: 0.03 });
   });
 }
+
+// The code view: file tree, unified diff with two number columns and the anchored finding.
+for (const { name, width, height } of [{ name: "1440", width: 1440, height: 900 }, { name: "390", width: 390, height: 844 }]) {
+  test(`code view at ${name}px matches the baseline`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await page.goto("/?review=demo-1&tab=diff");
+    await expect(page.locator(".diff-panel .diff-file").first()).toBeVisible();
+    await expect(page.locator(".diff-panel .diff-row").first()).toBeVisible();
+    await settle(page);
+    await expect(page).toHaveScreenshot(`code-${name}.png`, { mask: masks(page), maxDiffPixelRatio: 0.03 });
+  });
+}

@@ -460,7 +460,8 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
 .diff-tree-item:hover { color: var(--text); background: var(--raised); }
 .diff-tree-item[aria-selected="true"] { color: var(--text); background: var(--raised); }
 .diff-tree-item:focus-visible { outline-offset: -2px; }
-.diff-tree-path { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+/* A long path loses its leading directories first, so the file name stays readable. */
+.diff-tree-path { overflow: hidden; direction: rtl; font-size: 12px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .diff-tree-stats { grid-column: auto; color: var(--text-3); font-size: 11px; white-space: nowrap; }
 .diff-tree-outside { margin: 6px 12px 0; color: var(--p1); font: 400 12px var(--ui); text-decoration: underline; text-underline-offset: 2px; }
 .diff-files { min-width: 0; }
@@ -521,6 +522,7 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
   .diff-tree ul { display: flex; }
   .diff-tree-item { width: auto; padding: 8px 12px; white-space: nowrap; }
   .diff-tree-stats { display: none; }
+  .diff-tree-path { direction: ltr; overflow: visible; text-overflow: clip; }
   .diff-file-toggle { top: 0; position: static; }
   .diff-lines > .finding-card { padding: 10px 12px; position: sticky; left: 0; width: 100vw; }
   .diff-row { min-width: 520px; }

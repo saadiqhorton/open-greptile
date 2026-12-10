@@ -202,7 +202,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
         <>
           <div className="review-tabs" role="tablist" aria-label="Pull request review views">
             <button id={`review-tab-${job.id}`} type="button" role="tab" tabIndex={activeTab === "review" ? 0 : -1} aria-selected={activeTab === "review"} aria-controls={`review-panel-${job.id}`} onKeyDown={navigateTabs} onClick={() => setActiveTab("review")}>Findings <span>{allFindings.length}</span></button>
-            <button id={`diff-tab-${job.id}`} type="button" role="tab" tabIndex={activeTab === "diff" ? 0 : -1} aria-selected={activeTab === "diff"} aria-controls={`diff-panel-${job.id}`} onKeyDown={navigateTabs} onClick={() => setActiveTab("diff")}>Code{diff && <span>{diff.files.length}</span>}</button>
+            <button id={`diff-tab-${job.id}`} type="button" role="tab" tabIndex={activeTab === "diff" ? 0 : -1} aria-selected={activeTab === "diff"} aria-controls={`diff-panel-${job.id}`} onKeyDown={navigateTabs} onClick={() => setActiveTab("diff")}>Code <span>{diff?.files.length ?? ""}</span></button>
             <button id={`tour-tab-${job.id}`} type="button" role="tab" tabIndex={activeTab === "tour" ? 0 : -1} aria-selected={activeTab === "tour"} aria-controls={`tour-panel-${job.id}`} onKeyDown={navigateTabs} onClick={() => setActiveTab("tour")}>Tour</button>
             <button id={`chat-tab-${job.id}`} type="button" role="tab" tabIndex={activeTab === "chat" ? 0 : -1} aria-selected={activeTab === "chat"} aria-controls={`chat-panel-${job.id}`} onKeyDown={navigateTabs} onClick={() => setActiveTab("chat")}>Chat</button>
           </div>
@@ -238,7 +238,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
             {diffError && <p className="message error-message" role="alert">{diffError}</p>}
             {!diff && !diffError && <p className="review-loading" role="status"><span className="loading-pulse" /><span>Loading the reviewed diff…</span></p>}
             {diff && diff.files.length === 0 && <div className="feature-empty"><strong>No diff was stored for this review</strong><p>Reviews completed before diffs were persisted have only findings and the summary. Rerun the review to store the reviewed diff on this worker.</p></div>}
-            {diff && diff.files.length > 0 && <DiffViewer
+            {diff && diff.files.length > 0 && activeTab === "diff" && <DiffViewer
               diff={diff}
               findings={allFindings}
               inlineCount={inlineCount}
