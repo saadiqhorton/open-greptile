@@ -1,8 +1,9 @@
-# Override used by scripts/docker-smoke.sh. It runs the deploy service from
-# compose.yaml in demo mode without a .env file or real credentials.
+# Override used by scripts/docker-smoke.sh. Demo mode is the default in
+# compose.yaml, so the first phase of the smoke test needs no override at all.
+# The second phase runs the live worker from compose.live.yaml with this file,
+# which drops `.env` so a smoke run never picks up a developer's real Convex
+# deployment, GitHub App or model credentials.
 # Needs Docker Compose 2.24 or newer for the !reset tag.
 services:
   worker:
-    restart: "no"
     env_file: !reset []
-    command: ["node", "--experimental-strip-types", "src/worker/main.ts", "--demo"]
