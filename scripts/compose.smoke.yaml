@@ -1,0 +1,8 @@
+# Override used by scripts/docker-smoke.sh. It runs the deploy service from
+# compose.yaml in demo mode without a .env file or real credentials.
+# Needs Docker Compose 2.24 or newer for the !reset tag.
+services:
+  worker:
+    restart: "no"
+    env_file: !reset []
+    command: ["node", "--experimental-strip-types", "src/worker/main.ts", "--demo"]

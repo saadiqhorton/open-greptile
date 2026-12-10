@@ -48,6 +48,8 @@ export interface ReviewOptions {
   knowledge?: Array<{ title: string; content: string }>;
   ciEvidence?: string;
   extras?: boolean;
+  /** Optional semantic search, fused with keyword search for review context. */
+  semantic?: import("./context.ts").SemanticSearch;
   signal?: AbortSignal;
 }
 

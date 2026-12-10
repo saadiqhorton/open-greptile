@@ -2,12 +2,12 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFile, stat } from 'node:fs/promises';
 import { resolve, extname, sep } from 'node:path';
 import { z } from 'zod';
-import { coordinator, defaultProvider, getProvider, github, mode as defaultMode, providers } from './config.ts';
+import { coordinator, defaultProvider, github, mode as defaultMode, providers } from './config.ts';
 import { demoJobs, demoReview } from './demo.ts';
-import { fetchRepository, installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, WorkerError } from './github.ts';
+import { installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, WorkerError } from './github.ts';
 import { runKey, runWorker } from './jobs.ts';
 import { listJobs, request } from './remote.ts';
-import { answerPullRequestQuestion } from '../review/index.ts';
+import { answerForReview } from './chat.ts';
 import { getKnowledge, getOverview, loadReview, saveSettings, setKnowledge, settingsFor } from './store.ts';
 import { receiveWebhook } from './webhook.ts';
 import { repoKey, type Job } from './types.ts';
@@ -58,6 +58,16 @@ async function history() {
   return demo ? demoJobs : configured ? await listJobs() : [];
 }
 
+const historyPageSize = 20;
+// Convex `jobs.history` returns at most the 100 newest jobs.
+const historyMaxLimit = 100;
+
+function historyLimit(value: string | null) {
+  const parsed = Number(value);
+  if (value === null || !Number.isInteger(parsed) || parsed < 1) return historyPageSize;
+  return Math.min(parsed, historyMaxLimit);
+}
+
 async function dashboardRepos() {
   if (demo) return demoJobs;
   if (!configured) return [];
@@ -75,11 +85,14 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   const method = req.method;
   if (method !== 'GET' && req.headers.origin !== url.origin) return respond(res, 403, { error: 'invalid_origin' });
   if (method === 'GET' && path === '/api/history') {
+    const limit = historyLimit(url.searchParams.get('limit'));
     const jobs = await history();
-    const recentJobs = demo ? jobs : await Promise.all(jobs.slice(0, 20).map(async (job) => {
-      try { return { ...job, ...await pullRequestSummary(job) }; } catch { return job; }
+    const page = jobs.slice(0, limit);
+    // Older pages change rarely, so their PR summaries are cached longer to bound GitHub API use while polling.
+    const enriched = demo ? page : await Promise.all(page.map(async (job, index) => {
+      try { return { ...job, ...await pullRequestSummary(job, index < historyPageSize ? 60_000 : 600_000) }; } catch { return job; }
     }));
-    return respond(res, 200, { jobs: [...recentJobs, ...jobs.slice(20)], worker: { mode: defaultMode, provider: defaultProvider, active: demo || configured, configured, demo } });
+    return respond(res, 200, { jobs: enriched, hasMore: jobs.length > limit, worker: { mode: defaultMode, provider: defaultProvider, active: demo || configured, configured, demo } });
   }
   if (method === 'GET' && path === '/api/settings') {
     const repos = new Map((await dashboardRepos()).map(({ owner, repo }) => [repoKey(owner, repo), settingsFor(owner, repo)]));
@@ -158,13 +171,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 120_000);
     try {
-      const snapshot = await fetchRepository(job, controller.signal);
-      const configuredProvider = settingsFor(job.owner, job.repo).provider ?? defaultProvider;
-      const tour = await answerPullRequestQuestion({
-        ...snapshot, provider: getProvider(configuredProvider), review,
-        question: 'Create a guided code tour for this pull request. Explain the change in a useful reading order, group related edits by exact file path, describe how the files connect, and point out relevant review findings. Use only the supplied diff and findings. If context is truncated, say so. Keep it concise and do not invent files or behavior.',
-        signal: controller.signal,
-      });
+      const tour = await answerForReview(job, review, { tour: true }, controller.signal);
       return respond(res, 200, { tour });
     } catch (error) {
       if (error instanceof WorkerError && error.code === 'stale_revision') return respond(res, 409, { error: 'stale_revision' });
@@ -184,19 +191,14 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
       const findings = [...review.findings, ...review.outsideDiff];
       const focused = findingIndex === undefined ? undefined : findings[findingIndex];
       const answer = focused
-        ? `${focused.title} (${focused.path}:${focused.line})\n\n${focused.body}${focused.suggestion ? `\n\nSuggested fix: ${focused.suggestion}` : ''}`
-        : `${review.summary}${findings.length ? `\n\nFindings to review:\n${findings.map((item) => `• ${item.severity.toUpperCase()} — ${item.title} (${item.path}:${item.line})`).join('\n')}` : ''}`;
+        ? `**${focused.title}** (\`${focused.path}:${focused.line}\`)\n\n${focused.body}${focused.suggestion ? `\n\n**Suggested fix:** ${focused.suggestion}` : ''}`
+        : `${review.summary}${findings.length ? `\n\nFindings to review:\n\n${findings.map((item) => `- **${item.severity.toUpperCase()}** — ${item.title} (\`${item.path}:${item.line}\`)`).join('\n')}` : ''}`;
       return respond(res, 200, { answer, demo: true });
     }
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 120_000);
     try {
-      const snapshot = await fetchRepository(job, controller.signal);
-      const configuredProvider = settingsFor(job.owner, job.repo).provider ?? defaultProvider;
-      const answer = await answerPullRequestQuestion({
-        ...snapshot, provider: getProvider(configuredProvider), question, history: turns,
-        selectedFinding: findingIndex, review, signal: controller.signal,
-      });
+      const answer = await answerForReview(job, review, { question, history: turns, selectedFinding: findingIndex }, controller.signal);
       return respond(res, 200, { answer });
     } catch (error) {
       if (error instanceof WorkerError && error.code === 'stale_revision') return respond(res, 409, { error: 'stale_revision' });

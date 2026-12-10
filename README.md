@@ -52,6 +52,18 @@ The worker reads trusted rules from the base revision. Place project instruction
 
 In automatic mode, a repository collaborator can reply to a bot-authored inline comment and mention the bot to ask a follow-up. The worker uses the question, existing finding, and nearby diff context. GitHub reactions on previous findings inform subsequent review prompts for that repository.
 
+### Semantic index (optional)
+
+Set `EMBEDDING_PROVIDER` to build a semantic index of each reviewed repository on the worker. Leave it unset (or set it to `none`) to keep keyword search (SQLite FTS5) as the only retrieval; nothing else changes.
+
+- `EMBEDDING_PROVIDER=ollama` calls `<base URL>/api/embed`. The model defaults to `nomic-embed-text` (run `ollama pull nomic-embed-text`). The base URL is `EMBEDDING_BASE_URL`, else `OLLAMA_URL`, else `http://127.0.0.1:11434`. If `EMBEDDING_API_KEY` is set it is sent as `Authorization: Bearer`, which is what Ollama Cloud (`EMBEDDING_BASE_URL=https://ollama.com`) expects. Embeddings through Ollama Cloud are untested: check that your account serves the embedding model you choose.
+- `EMBEDDING_PROVIDER=openai` calls `<base URL>/embeddings`. The model defaults to `text-embedding-3-small`. The key is `EMBEDDING_API_KEY`, else `OPENAI_API_KEY`; the base URL is `EMBEDDING_BASE_URL`, else `OPENAI_BASE_URL`, else the OpenAI API.
+- `EMBEDDING_MODEL` overrides the model. Changing the provider or model re-embeds the repository on the next review.
+
+The index lives in `DATA_DIR/index/<owner>.<repo>.semantic.sqlite`: source chunks, Float32 vectors and each file's Git blob hash, so later reviews embed only new or changed files and drop deleted ones. Each review spends at most three minutes embedding and continues on the next one. Source chunks go only to the embedding endpoint you configure; nothing from the index is sent to Convex. If the provider fails, the worker logs a warning and the review continues with keyword search.
+
+Review context, dashboard PR chat and the code tour share one retriever. It always runs keyword search; with a provider configured it also runs a semantic search (built from the diff and changed symbols for reviews and the tour, from the question for chat) and merges the two lists with reciprocal rank fusion. A semantic hit that overlaps a keyword hit in the same file counts once, and files already in the diff are skipped. The merged list stays within the same snippet and character budget as keyword search alone, and without a provider the review context is exactly the keyword result. PR chat and the tour also get repository source from this retriever, read from the worker-local indexes.
+
 ## Connect an editor with MCP
 
 An optional MCP interface is separate from review inference. It gives connected coding agents read access to review status and GitHub links.
@@ -67,4 +79,22 @@ npm run test:browser
 
 The browser suite uses Chromium. Install it with `npx playwright install chromium`.
 
-For deployment verification, open a PR that changes a contract consumed by an unchanged caller, then open a clean PR. Confirm that only actionable findings appear inline, a duplicate event does not publish twice, and a worker restart can recover an expired job lease.
+CI (`.github/workflows/ci.yml`) runs the same four commands on Node 24 for every push and pull request. It needs no secrets: the browser tests run against demo mode.
+
+To smoke-test the Docker deployment, run `npm run test:docker` (needs Docker with Compose 2.24 or newer). It builds the image from `compose.yaml`, starts the worker in demo mode with a throwaway dummy key at the `/run/secrets/github_app_key` secret path, and confirms that the dashboard answers on `127.0.0.1:4311`, that the container runs as `node`, and that the worker config reads the key from the secret path. It uses its own compose project and volumes and removes them on exit, so stop any worker already bound to port 4311 first. A separate `docker-smoke` CI job runs the same script.
+
+### Deployment checks
+
+`npm test` runs the four deployment checks in `src/worker/deployment.test.ts`. Each check sends a signed webhook through the real worker intake, the Convex HTTP routes and job queue (in-process via `convex-test`), the worker job loop and the review engine. The repository is a local git fixture and the model is a fake Ollama server, so only GitHub is stubbed.
+
+- **Contract change with an unchanged caller.** The unchanged caller is retrieved into the model context, its finding is published once, and Convex stores only counts.
+- **Clean PR.** The job completes with zero findings and nothing is published.
+- **Duplicate webhook delivery.** Delivering the same event twice, and again after the review finishes, gives one job, one review run and one publication.
+- **Lease recovery after a restart.** The job is reclaimed after its 90 s lease expires. A late run under the old lease can't publish or finish the job, and the job completes once.
+
+These checks can't cover the real GitHub App, the network path from the webhook to the worker, or a real model. After you deploy, run them by hand once:
+
+1. Open a ready-for-review PR that changes a function's return type while a caller in an unchanged file still uses the old type. The review should flag the change inline on the changed line.
+2. Open a PR that only adds a comment. The job should complete in the dashboard with 0 findings, and no review should be posted (in automatic mode).
+3. In the GitHub App's **Advanced** settings, redeliver the `pull_request` event for the first PR. The dashboard should still show one job for that head, and the PR should have only one Open Greptile review.
+4. Push a new commit, stop the worker (`docker compose stop worker` or Ctrl-C) once the dashboard shows the job as running, wait at least 90 seconds, then start it again. The job should complete with 2 attempts and one published review.

@@ -1,5 +1,8 @@
 import { Repository, type Patch } from "./git.ts";
-import { repositoryKnowledge, rulesFor, searchTerms, sourceAllowed, SourceIndex, type ContextSnippet } from "./context.ts";
+import {
+  diffQuery, questionTerms, repositoryKnowledge, retrieveContext, rulesFor, searchTerms, sourceAllowed, SourceIndex,
+  type ContextSnippet, type SemanticSearch,
+} from "./context.ts";
 import { ReviewPolicy } from "./policy.ts";
 import { answerReviewQuestion, modelReview, type ModelResponse } from "./providers.ts";
 import type { Finding, InlineFinding, ReviewOptions, ReviewResult } from "./types.ts";
@@ -7,11 +10,16 @@ import type { Finding, InlineFinding, ReviewOptions, ReviewResult } from "./type
 export { answerReviewQuestion } from "./providers.ts";
 export { ReviewEngineError } from "./types.ts";
 export type { Finding, InlineFinding, Provider, ReviewOptions, ReviewResult } from "./types.ts";
+export type { SemanticSearch } from "./context.ts";
 
 const MAX_PATCH_CHARS = 24000;
 const MAX_CONTEXT_CHARS = 12000;
 const MAX_FILES = 30;
 const MAX_FILE_CHARS = 10000;
+// Per changed file: the keyword search returns up to this many snippets.
+const SNIPPETS_PER_FILE = 4;
+const MAX_CHAT_SNIPPETS = 6;
+const MAX_CHAT_CONTEXT_CHARS = 4000;
 const SEVERITY = { critical: 4, high: 3, medium: 2, low: 1 };
 
 export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
@@ -67,17 +75,23 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
     };
   }
 
-  const contexts = new Map<string, ContextSnippet>();
+  let snippets: ContextSnippet[];
   const related: Array<{ label: string; snippets: ContextSnippet[] }> = [];
   const terms = [...new Set(patches.flatMap(searchTerms))].slice(0, 32);
   const index = new SourceIndex(options.indexPath);
   try {
     await index.update(repository, headTree, (path) => policy.allowed(path));
-    for (const patch of patches) {
-      for (const match of index.search(searchTerms(patch), patch.file.path)) {
-        contexts.set(JSON.stringify([match.path, match.start]), match);
-      }
-    }
+    snippets = await retrieveContext({
+      index,
+      keyword: patches.map((patch) => ({ terms: searchTerms(patch), exclude: patch.file.path })),
+      perSearch: SNIPPETS_PER_FILE,
+      semantic: options.semantic && { search: options.semantic, query: diffQuery(patches) },
+      changedPaths: patches.flatMap(({ file }) => [file.path, file.basePath]),
+      allowed: (path) => policy.allowed(path),
+      maxSnippets: SNIPPETS_PER_FILE * patches.length,
+      maxChars: MAX_CONTEXT_CHARS,
+      signal: options.signal,
+    });
   } finally {
     index.close();
   }
@@ -94,12 +108,6 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
     }
   }
 
-  let contextChars = 0;
-  const snippets = [...contexts.values()].filter((snippet) => {
-    if (contextChars + snippet.content.length > MAX_CONTEXT_CHARS) return false;
-    contextChars += snippet.content.length;
-    return true;
-  });
   const reviewedPaths = patches.map(({ file }) => file.path);
   const rules = [...await rulesFor(repository, rulesTree, reviewedPaths), ...policy.rules(reviewedPaths)];
   const knowledge = [
@@ -124,17 +132,25 @@ export async function answerPullRequestQuestion(options: {
   repositoryPath: string;
   base: string;
   head: string;
+  policyRef?: string;
   provider: import("./types.ts").Provider;
   question: string;
   review: Pick<ReviewResult, "summary" | "verdict" | "confidence" | "findings" | "outsideDiff">;
   history?: Array<{ role: "user" | "assistant"; content: string }>;
   selectedFinding?: number;
+  /** Keyword index file; an in-memory index is built when omitted. */
+  indexPath?: string;
+  /** Optional semantic search, fused with keyword search like review context. */
+  semantic?: SemanticSearch;
+  /** What the source search looks for: the question (chat, default) or the diff (code tour). */
+  searchFrom?: "question" | "diff";
   signal?: AbortSignal;
 }): Promise<string> {
   const repository = new Repository(options.repositoryPath, options.signal);
   const [base, head] = await Promise.all([repository.resolve(options.base), repository.resolve(options.head)]);
   const changes = await repository.changes(base, head);
   const diffs: Array<{ path: string; status: string; patch: string }> = [];
+  const patches: Patch[] = [];
   let used = 0;
   for (const change of changes.slice(0, 20)) {
     if (!sourceAllowed(change.path)) continue;
@@ -143,10 +159,17 @@ export async function answerPullRequestQuestion(options: {
     if (remaining <= 0) break;
     const content = patch.text.slice(0, remaining);
     diffs.push({ path: change.path, status: change.status, patch: content });
+    patches.push(patch);
     used += content.length;
   }
   const findings = [...options.review.findings, ...options.review.outsideDiff];
   const selected = options.selectedFinding === undefined ? undefined : findings[options.selectedFinding];
+  const sources = await questionContext(repository, base, head, patches, changes.flatMap(({ path, basePath }) => [path, basePath]), {
+    ...options,
+    query: options.searchFrom === "diff"
+      ? diffQuery(patches)
+      : [options.question, selected && `${selected.path} ${selected.title}`].filter(Boolean).join("\n"),
+  });
   const context = JSON.stringify({
     review: {
       summary: options.review.summary,
@@ -165,8 +188,48 @@ export async function answerPullRequestQuestion(options: {
     question: options.question,
     comment: selected ? `Question is focused on ${selected.path}:${selected.line} — ${selected.title}` : "Question is about the pull request as a whole.",
     context,
+    sources,
     signal: options.signal,
   });
+}
+
+/** Repository source for PR chat and the code tour, from the same retriever as review context. */
+async function questionContext(
+  repository: Repository,
+  base: string,
+  head: string,
+  patches: Patch[],
+  changedPaths: string[],
+  options: { policyRef?: string; indexPath?: string; semantic?: SemanticSearch; searchFrom?: "question" | "diff"; query: string; signal?: AbortSignal },
+): Promise<ContextSnippet[]> {
+  try {
+    const policyRef = options.policyRef ? await repository.resolve(options.policyRef) : base;
+    const [headTree, policyTree] = await Promise.all([repository.tree(head), repository.tree(policyRef)]);
+    const policy = new ReviewPolicy();
+    await policy.load(repository, policyTree);
+    const index = new SourceIndex(options.indexPath);
+    try {
+      await index.update(repository, headTree, (path) => policy.allowed(path));
+      const patchSearches = patches.map((patch) => ({ terms: searchTerms(patch), exclude: patch.file.path }));
+      return await retrieveContext({
+        index,
+        keyword: options.searchFrom === "diff" ? patchSearches : [{ terms: questionTerms(options.query), exclude: "" }, ...patchSearches],
+        perSearch: 2,
+        semantic: options.semantic && { search: options.semantic, query: options.query },
+        changedPaths,
+        allowed: (path) => policy.allowed(path),
+        maxSnippets: MAX_CHAT_SNIPPETS,
+        maxChars: MAX_CHAT_CONTEXT_CHARS,
+        signal: options.signal,
+      });
+    } finally {
+      index.close();
+    }
+  } catch (error) {
+    if (options.signal?.aborted) throw error;
+    console.warn("Source context for the PR question is unavailable. Answering from the diff and review only.");
+    return [];
+  }
 }
 
 function verifyResult(

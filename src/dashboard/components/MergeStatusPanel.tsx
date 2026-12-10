@@ -1,0 +1,78 @@
+import { useEffect, useState } from "react";
+import { errorMessage, githubUrl, request } from "../api";
+import type { CheckEvidence, Job, Review } from "../api";
+import { GithubEvidenceLink } from "./GithubEvidenceLink";
+
+export interface MergeStatus {
+  title?: string;
+  author?: string | { login: string; avatarUrl?: string };
+  state: string;
+  draft: boolean;
+  mergeable: boolean | null;
+  mergeState: string;
+  baseBranch: string;
+  headBranch: string;
+  headSha: string;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  approvals?: number;
+  requiredApprovals?: number;
+  reviewState?: "approved" | "changes_requested" | "review_required";
+  checks: CheckEvidence[];
+  checkedAt: number;
+  demo?: boolean;
+}
+
+export function MergeStatusPanel({ job, review, onStatus }: { job: Job; review?: Review; onStatus: (status?: MergeStatus) => void }) {
+  const [status, setStatus] = useState<MergeStatus>();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  useEffect(() => {
+    if (job.status !== "completed") return;
+    const controller = new AbortController();
+    setLoading(true);
+    request<MergeStatus>(`/api/merge-status/${encodeURIComponent(job.id)}`, { signal: controller.signal })
+      .then((result) => { if (!controller.signal.aborted) { setStatus(result); onStatus(result); setError(""); } })
+      .catch((reason: unknown) => { if (!controller.signal.aborted) setError(errorMessage(reason)); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [job.id, job.status, refreshKey]);
+
+  const checks = status?.checks ?? review?.checks ?? [];
+  const failed = checks.filter((check) => check.conclusion === "failure" || check.conclusion === "cancelled" || check.conclusion === "timed_out");
+  const waiting = checks.filter((check) => check.status !== "completed");
+  const mergeLabel = status?.state === "closed" ? "Closed"
+    : status?.draft ? "Draft pull request"
+      : status?.mergeState === "dirty" ? "Merge conflict"
+        : status?.mergeable === false ? "Not mergeable"
+        : status?.mergeable === true ? "No merge conflict detected"
+          : "Merge state unavailable";
+  const mergeTone = status?.state === "closed" ? "neutral" : status?.draft || status?.mergeable === false ? "error" : status?.mergeable === true ? "success" : "neutral";
+  const ciLabel = checks.length ? failed.length ? `${failed.length} failing` : waiting.length ? `${waiting.length} in progress` : "Passing" : "No check data";
+  const approvalLabel = status?.reviewState === "approved" ? "Approved"
+    : status?.reviewState === "changes_requested" ? "Changes requested"
+      : status?.reviewState === "review_required" ? "Review required"
+        : typeof status?.approvals === "number" ? `${status.approvals}${status.requiredApprovals ? ` / ${status.requiredApprovals}` : ""} approvals`
+          : "Rules in GitHub";
+
+  return (
+    <section className="merge-status" aria-labelledby="merge-status-title">
+      <div className="merge-status-header">
+        <div><h4 id="merge-status-title">Readiness</h4></div>
+        <div className="merge-status-actions">{status?.demo && <span className="badge">Demo fixture</span>}<button className="text-action" type="button" onClick={() => setRefreshKey((value) => value + 1)} disabled={loading}>{loading ? "Refreshing…" : "Refresh"}</button></div>
+      </div>
+      <div className="merge-status-grid">
+        <div className="merge-gate"><span className="gate-label">Conflicts</span><span className="badge" data-tone={mergeTone}>{status ? mergeLabel : loading ? "Checking…" : "Unavailable"}</span><small>{status?.mergeState === "dirty" || status?.mergeable === false ? "Resolve in the branch" : "GitHub checks branch compatibility"}</small></div>
+        <div className="merge-gate"><span className="gate-label">CI checks</span><span className="badge" data-tone={failed.length ? "error" : waiting.length ? "attention" : checks.length ? "success" : "neutral"}>{ciLabel}{checks.length ? ` · ${checks.length}` : ""}</span><small>{status ? "Checks on this PR revision" : "Captured review checks"}</small></div>
+        <div className="merge-gate"><span className="gate-label">Approvals</span><span className="badge" data-tone={status?.reviewState === "approved" ? "success" : status?.reviewState === "changes_requested" ? "error" : "neutral"}>{approvalLabel}</span><small>Required approvals follow repo rules</small></div>
+      </div>
+      {error && <p className="merge-status-note" role="status">Live branch and approval data unavailable; checks are shown where available. <a href={githubUrl(job)} target="_blank" rel="noreferrer">Check GitHub</a>.</p>}
+      {!status && !loading && !error && <p className="merge-status-note">Merge conflict and branch state are not available for this job.</p>}
+      {!!checks.length && <ul className="merge-check-list">{checks.slice(0, 5).map((check) => <li key={`${check.name}:${check.url}`}><GithubEvidenceLink title={check.name} url={check.url} /><span className="badge" data-tone={check.conclusion === "success" ? "success" : check.conclusion === "failure" ? "error" : check.status !== "completed" ? "attention" : "neutral"}>{(check.conclusion ?? check.status).replaceAll("_", " ")}</span></li>)}</ul>}
+      <p className="merge-status-footnote">GitHub determines whether conflicts, checks, and approvals block merging. <a href={githubUrl(job)} target="_blank" rel="noreferrer">View branch rules ↗</a></p>
+    </section>
+  );
+}

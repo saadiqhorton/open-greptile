@@ -1,0 +1,44 @@
+// Static drift guard for the Docker smoke test (T03): the compose files, the
+// Dockerfile, the smoke script and the worker config must agree on the secret
+// path, the env var name, demo mode and the unprivileged user.
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+
+const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
+const compose = read('compose.yaml');
+const override = read('scripts/compose.smoke.yaml');
+const script = read('scripts/docker-smoke.sh');
+const dockerfile = read('Dockerfile');
+const config = read('src/worker/config.ts');
+const main = read('src/worker/main.ts');
+
+describe('docker smoke configuration', () => {
+  it('uses one secret path and the env var the worker config reads', () => {
+    const envName = 'GITHUB_PRIVATE_KEY_FILE';
+    expect(config).toContain(`process.env.${envName}`);
+    const secretPath = compose.match(new RegExp(`${envName}: (\\S+)`))?.[1];
+    expect(secretPath).toBe('/run/secrets/github_app_key');
+    expect(compose).toMatch(/secrets:\n\s+- github_app_key/);
+    expect(script).toContain(`secret_path=${secretPath}`);
+    expect(script).toContain(`export ${envName}=`);
+    // compose.yaml takes the host-side source from the same variable.
+    expect(compose).toContain('${GITHUB_PRIVATE_KEY_FILE:-./github-app.pem}');
+  });
+
+  it('runs the worker in demo mode through the entrypoint that main.ts expects', () => {
+    expect(main).toContain("process.argv.includes('--demo')");
+    expect(main).toContain('process.env.DASHBOARD_HOST');
+    expect(compose).toContain('DASHBOARD_HOST: "0.0.0.0"');
+    expect(override).toMatch(/command: \[.*"src\/worker\/main\.ts", "--demo"\]/);
+    expect(dockerfile).toContain('COPY --chown=node:node --from=build /app/src ./src');
+    expect(script).toContain('"demo":true');
+  });
+
+  it('serves 4311 and runs as node', () => {
+    expect(compose).toContain('127.0.0.1:4311:4311');
+    expect(dockerfile).toMatch(/^USER node$/m);
+    expect(dockerfile).toContain('EXPOSE 4311');
+    expect(script).toContain('http://127.0.0.1:4311');
+    expect(script).toContain('[ "$user" = node ]');
+  });
+});
