@@ -1,0 +1,37 @@
+# Live worker. Layer it on compose.yaml; it is not usable on its own, because
+# the demo run it overrides lives there:
+#
+#   cp .env.example .env
+#   $EDITOR .env                                    # Convex URL, App ID, installation, bot login, provider
+#   export GITHUB_PRIVATE_KEY_FILE=/path/to/github-app.pem
+#   docker compose -f compose.yaml -f compose.live.yaml up -d --build
+#
+# Requires Docker Compose 2.24 or newer. Two things are worth knowing:
+#
+#   - `.env` is optional here. Without it the worker starts paused, the way
+#     `npm start` does, and the dashboard says setup is needed. That is a
+#     friendlier failure than refusing to start the whole compose project, but
+#     a real deployment still needs `.env`.
+#   - The key is mounted read-only at /run/secrets/github_app_key and the
+#     container's `node` user (uid 1000) must be able to read it. A `0600` key
+#     owned by another host uid starts fine and fails on the first GitHub call,
+#     so `chmod 0644` it or `chown 1000` it. `npm run doctor` checks this.
+services:
+  worker:
+    env_file:
+      - path: .env
+        required: false
+    # Drop the default `--demo` command and use the image's CMD (`npm start`).
+    command: !reset []
+    environment:
+      DASHBOARD_HOST: "0.0.0.0"
+      GITHUB_PRIVATE_KEY_FILE: /run/secrets/github_app_key
+    extra_hosts:
+      # Reach an Ollama on the host from inside the container.
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - worker-data:/app/.data
+      - codex-home:/home/node/.codex
+      - claude-home:/home/node/.claude
+    secrets:
+      - github_app_key

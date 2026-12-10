@@ -76,6 +76,23 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 - The rule tester (`POST /api/policy/preview`) reads the policy from the newest reviewed job's head in live mode, so a repository that has never been reviewed answers `409 preview_unavailable`.
 - Convex `pullRequests` does not track the current head's draft flag; the draft→ready promotion is a field on the job row, and the promotion-during-preflight race is closed in `finish` rather than by a second lookup.
 
+### First-run docs and Compose (2026-12-10)
+
+The first-run audit (`ogr-first-run/audit/first-run.md`) compared a clean checkout with the README and the Compose path. This pass changed documentation, the Compose/CI plumbing and one static drift-guard test; no application code under `src/` or `convex/` was touched.
+
+- `compose.yaml` is now the demo run and starts on a clean checkout with no `.env`, no key and no Convex deployment (`command` fixed to `--demo`, no `env_file`, no secret). The live worker is `compose.live.yaml`, layered with `-f compose.yaml -f compose.live.yaml`. `scripts/compose.smoke.yaml` stays, but its job narrowed: demo is the default, so the smoke override now only drops `.env` for the live phase of `npm run test:docker`.
+- `compose.live.yaml` makes `.env` optional (`required: false`), so a live run without it starts a paused worker with a working dashboard instead of failing the project.
+- `scripts/docker-smoke.sh` now runs both paths (clean-checkout demo, then the live override with a dummy key), refuses to run when something already answers on 4311, and on exit removes the image it built in addition to containers and volumes, printing the reclaimed size.
+- `src/worker/docker-config.test.ts` (a static drift guard over the compose files, the script, the Dockerfile and `config.ts`; no application behaviour) was updated to assert the new split: `compose.yaml` carries no `env_file` and no secret, `compose.live.yaml` owns the `.env`, the secret path and the command reset. Without this the guard reads the deleted/renamed pieces and `npm test` fails. It is the only `src/` file in this pass and it conflicts with nothing in `src/worker/main.ts`, `doctor.ts` or the bug-fix work.
+- The README's "Connect GitHub and Convex" section was rewritten as an eight-step path with the exact commands, the exact variable names and a worked check per step; "First-run traps" is new.
+- Code mismatches found while writing the docs, deliberately not fixed here:
+  - The README points at `npm run doctor` as the preflight. That script is not on `main` yet; it is being added in a parallel branch (`saadiqhorton/ogr-doctor`). Until it lands, every step also gives a check that does not need it (`npm start`'s log line, the two curls in step 7).
+  - `engines` still asks for `>=24` while Node 22 runs the whole suite. Documented as a warning, not changed.
+  - The two high-severity `ws`-via-`convex` advisories (GHSA-37g9-w4hg-h9qr) remain. The fix is a `convex` 1.51.2 lockfile bump, which needs its own test pass.
+  - `ANTHROPIC_MODEL` is required by `config.ts` even though `.env.example` listed it as optional. The docs and `.env.example` now match the code; the code is unchanged.
+  - Docker demo mode is selected by the Compose `command`, not by the worker: adding `.env` alone does not switch `compose.yaml` to live mode. That is documented rather than made automatic, so a half-configured worker cannot start by accident.
+- Verified on 2026-12-10 (Docker 29.10.1, Compose 5.8.1, Node 22.23.5) from a clean clone of the branch with no `.env` and no key: `docker compose up -d --build` 51 s (warm base layers; the audit measured 196.7 s cold), dashboard `200` 1.4 s after `up` returned, `/api/history` reports `"demo":true`, container and PID 1 run as `node`, no key mounted. `npm run test:docker` 22 s with the image cache warm, all checks pass, and it removed its 2.63 GB image; `docker images`, `docker volume ls` and `docker network ls` are clean afterwards. `npm run check` 2.6 s, `npm test` 259 tests in 9 s.
+
 ## Baseline review
 
 - Test commands: `npm run check`, `npm test`, `npm run build`, `npm run test:browser`
