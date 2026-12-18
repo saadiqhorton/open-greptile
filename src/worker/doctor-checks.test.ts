@@ -227,10 +227,28 @@ describe('Convex and worker token checks', () => {
   const token = workerToken;
 
   it('passes when the site answers and the token is accepted', async () => {
-    const { reachable, token: accepted } = await checkConvex({ url, token, history: async () => ({ status: 200 }) });
+    const { reachable, token: accepted } = await checkConvex({ url, token, history: async () => ({ status: 200, body: [] }) });
     expect(reachable.ok).toBe(true);
     expect(accepted.ok).toBe(true);
     expect(accepted.detail).toContain('accepted');
+  });
+
+  it('accepts a genuine history row', async () => {
+    const row = { id: 'job_1', owner: 'acme', repo: 'app', number: 7, status: 'queued' };
+    const { reachable, token: accepted } = await checkConvex({ url, token, history: async () => ({ status: 200, body: [row] }) });
+    expect(reachable.ok).toBe(true);
+    expect(accepted.ok).toBe(true);
+  });
+
+  it.each([
+    ['HTML', '<html>login</html>'],
+    ['invalid JSON', undefined],
+    ['wrong JSON shape', { ok: true }],
+  ])('does not accept a 200 response containing %s', async (_label, body) => {
+    const { reachable, token: unverified } = await checkConvex({ url, token, history: async () => ({ status: 200, body }) });
+    expect(reachable.ok).toBe(false);
+    expect(unverified.ok).toBe(false);
+    expect(unverified.detail).toContain('not verified');
   });
 
   it('names the Convex env command for a rejected token, without printing it', async () => {

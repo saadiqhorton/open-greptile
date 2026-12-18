@@ -227,8 +227,13 @@ async function workerHistory(url: string, token: string) {
     body: '{}',
     signal: AbortSignal.timeout(10_000),
   });
-  await response.body?.cancel().catch(() => undefined);
-  return { status: response.status };
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    // A 200 HTML page or malformed JSON is not evidence of a worker route.
+  }
+  return { status: response.status, body };
 }
 
 /** A real review call through the provider the worker would use. */
