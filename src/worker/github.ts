@@ -31,6 +31,12 @@ export class WorkerError extends Error {
   }
 }
 
+/** GitHub transport failures and transient server responses can be retried. */
+export function isRetryableGitHubError(error: unknown) {
+  const status = (error as { status?: number } | null)?.status;
+  return status === undefined || status === 429 || status >= 500;
+}
+
 function connection(job: Job) {
   if (!/^[\w-]+$/.test(job.owner) || !/^[\w.-]+$/.test(job.repo) || ['.', '..'].includes(job.repo) || !fullSha.test(job.head)) {
     throw new WorkerError('invalid_repository');
@@ -65,10 +71,9 @@ async function installationClient(installationId: number) {
     // A wrong App ID, a rotated key, an uninstalled App or a wrong installation
     // ID all land here. Those are permanent, so retrying cannot help; a 5xx or a
     // network error from GitHub is worth the coordinator's retry.
-    const status = (error as { status?: number }).status;
     throw new WorkerError(
       'github_auth_failed',
-      status === undefined || status >= 500,
+      isRetryableGitHubError(error),
       `the GitHub App could not get an installation token for GITHUB_INSTALLATION_ID ${github.data.installationId} ` +
       `as GITHUB_APP_ID ${github.data.appId}: ${redact(errorDetail(error))}. ` +
       'Check the App ID, the installation ID, that the App is installed on this repository, and that the key belongs to the App; `npm run doctor` verifies all four.',
@@ -149,7 +154,12 @@ async function freshPull(
   get: (params: object) => Promise<{ data: PullData }>,
   options: { allowDraft?: boolean } = {},
 ) {
-  const { data } = await get(params(job));
+  let data: PullData;
+  try {
+    ({ data } = await get(params(job)));
+  } catch (error) {
+    throw new WorkerError('github_failed', isRetryableGitHubError(error), redact(errorDetail(error)));
+  }
   if (data.head.sha !== job.head || data.state !== 'open' || (data.draft && !options.allowDraft)) {
     throw new WorkerError('stale_revision');
   }
