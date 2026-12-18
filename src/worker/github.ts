@@ -31,9 +31,40 @@ export class WorkerError extends Error {
   }
 }
 
-/** GitHub transport failures and transient server responses can be retried. */
+type GitHubErrorLike = {
+  status?: number;
+  message?: string;
+  response?: { headers?: unknown; data?: unknown };
+};
+
+function responseHeader(headers: unknown, name: string) {
+  if (!headers || typeof headers !== 'object') return undefined;
+  const get = (headers as { get?: unknown }).get;
+  if (typeof get === 'function') {
+    const value = get.call(headers, name);
+    return typeof value === 'string' ? value : undefined;
+  }
+  const record = headers as Record<string, unknown>;
+  const key = Object.keys(record).find((candidate) => candidate.toLowerCase() === name);
+  const value = key ? record[key] : undefined;
+  return typeof value === 'string' || typeof value === 'number' ? String(value) : undefined;
+}
+
+function isGitHubRateLimitError(error: GitHubErrorLike) {
+  const headers = error.response?.headers;
+  if (responseHeader(headers, 'retry-after') !== undefined || responseHeader(headers, 'x-ratelimit-remaining') === '0') return true;
+  const data = error.response?.data;
+  const responseMessage = data && typeof data === 'object' && 'message' in data && typeof data.message === 'string'
+    ? data.message
+    : '';
+  return /rate[- ]limit/i.test(`${error.message ?? ''} ${responseMessage}`);
+}
+
+/** GitHub transport failures, rate limits, and transient server responses can be retried. */
 export function isRetryableGitHubError(error: unknown) {
-  const status = (error as { status?: number } | null)?.status;
+  const candidate = error as GitHubErrorLike | null;
+  const status = candidate?.status;
+  if (status === 403 && candidate && isGitHubRateLimitError(candidate)) return true;
   return status === undefined || status === 429 || status >= 500;
 }
 
