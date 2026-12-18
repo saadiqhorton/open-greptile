@@ -149,6 +149,48 @@ describe('a provider that refuses the request', () => {
   });
 });
 
+describe('malformed successful provider envelopes', () => {
+  const cases: Array<[string, string]> = [
+    ['HTML', '<html>upstream error</html>'],
+    ['empty object', '{}'],
+    ['null', 'null'],
+  ];
+  const providers: Array<{ kind: 'ollama' | 'openai' | 'anthropic'; model: string; apiKey?: string; envelope: (raw: string) => unknown }> = [
+    { kind: 'ollama', model: 'm', envelope: (raw) => ({ message: { content: raw } }) },
+    { kind: 'openai', model: 'm', apiKey: 'k', envelope: (raw) => ({ output: [{ content: [{ type: 'output_text', text: raw }] }] }) },
+    { kind: 'anthropic', model: 'm', apiKey: 'k', envelope: (raw) => ({ content: [{ type: 'text', text: raw }] }) },
+  ];
+
+  for (const providerBase of providers) {
+    for (const [label, raw] of cases) {
+      it(`${providerBase.kind} classifies ${label} as a non-retryable provider response`, async () => {
+        const server = createServer((_incoming, outgoing) => {
+          outgoing.setHeader('content-type', 'application/json');
+          outgoing.end(JSON.stringify(providerBase.envelope(raw)));
+        });
+        servers.push(server);
+        await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('bad address');
+        const provider = { ...providerBase, baseUrl: 'http://127.0.0.1:' + address.port } as Provider;
+        await expect(modelReview(provider, '{}', undefined, { repair: false })).rejects.toMatchObject({ code: 'provider_response' });
+      });
+    }
+    it(`${providerBase.kind} rejects malformed nested envelope values`, async () => {
+      const malformed = providerBase.kind === 'ollama' ? { message: [] }
+        : providerBase.kind === 'anthropic' ? { content: [null] }
+          : { output: [{ content: [null] }] };
+      const server = createServer((_incoming, outgoing) => { outgoing.end(JSON.stringify(malformed)); });
+      servers.push(server);
+      await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('bad address');
+      await expect(modelReview({ ...providerBase, baseUrl: 'http://127.0.0.1:' + address.port } as Provider, '{}', undefined, { repair: false }))
+        .rejects.toMatchObject({ code: 'provider_response' });
+    });
+  }
+});
+
 describe('the repair prompt', () => {
   it('truncates a large previous answer and keeps the data separate', () => {
     const prompt = repairInput('{"patches":[]}', 'x'.repeat(10_000), 'findings.0.severity: Invalid option');

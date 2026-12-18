@@ -122,8 +122,14 @@ async function modelRequest<T>(
 ): Promise<T> {
   const timeoutMs = options.timeoutMs ?? defaultTimeoutMs;
   const ask = async (prompt: string) => {
-    const response = await rawModelRequest(provider, prompt, instructions, format, signal, timeoutMs);
-    return response;
+    try {
+      return await rawModelRequest(provider, prompt, instructions, format, signal, timeoutMs);
+    } catch (error) {
+      // Envelope failures are transport protocol errors, not model answers to
+      // repair. Keep them out of the worker's retryable generic-error path.
+      if (error instanceof InvalidModelResponse) throw new ReviewEngineError("provider_response", error.detail);
+      throw error;
+    }
   };
   const first = await ask(input);
   try {
@@ -281,12 +287,13 @@ async function rawModelRequest(
     throw new ReviewEngineError("provider_response", message);
   }
 
-  let data: Record<string, unknown>;
+  let data: unknown;
   try {
-    data = await result.json() as Record<string, unknown>;
+    data = await result.json() as unknown;
   } catch {
     throw new InvalidModelResponse(`the ${provider.kind} response was not JSON`);
   }
+  if (!isRecord(data)) throw new InvalidModelResponse(`the ${provider.kind} response had an invalid envelope`);
   if (provider.kind === "openai" && data.status && data.status !== "completed") {
     throw new ReviewEngineError(
       "provider_response",
@@ -303,19 +310,38 @@ async function rawModelRequest(
     throw new ReviewEngineError("provider_response", "the Ollama response was truncated (done: false)");
   }
   const raw = provider.kind === "ollama"
-    ? (data.message as { content?: unknown } | undefined)?.content
+    ? isRecord(data.message) ? data.message.content : undefined
     : provider.kind === "anthropic"
-      ? (data.content as Array<{ type: string; text?: string }> | undefined)?.find((item) => item.type === "text")?.text
-      : (data.output as Array<{ content?: Array<{ type: string; text?: string }> }> | undefined)
-        ?.flatMap((item) => item.content ?? [])
-        .filter((item) => item.type === "output_text")
-        .map((item) => item.text ?? "").join("");
+      ? Array.isArray(data.content) ? data.content.find((item) => isRecord(item) && item.type === "text") && (data.content.find((item) => isRecord(item) && item.type === "text") as Record<string, unknown>).text : undefined
+      : extractOpenAiText(data);
   if (typeof raw !== "string") throw new InvalidModelResponse(`the ${provider.kind} response had no message text`);
   if (raw.length > 64 * 1024) throw new InvalidModelResponse("the model response was larger than 64 KB");
   return raw;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function extractOpenAiText(data: Record<string, unknown>): unknown {
+  if (!Array.isArray(data.output)) return undefined;
+  const texts: string[] = [];
+  for (const item of data.output) {
+    if (!isRecord(item)) return undefined;
+    if (item.content === undefined) continue;
+    if (!Array.isArray(item.content)) return undefined;
+    for (const block of item.content) {
+      if (!isRecord(block)) return undefined;
+      if (block.type === "output_text") {
+        if (typeof block.text !== "string") return undefined;
+        texts.push(block.text);
+      }
+    }
+  }
+  return texts.join("");
+}
+
 function incompleteReason(data: Record<string, unknown>) {
-  const details = data.incomplete_details as { reason?: unknown } | undefined;
+  const details = isRecord(data.incomplete_details) ? data.incomplete_details : undefined;
   return details?.reason ? `, ${String(details.reason)}` : "";
 }
