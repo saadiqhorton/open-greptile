@@ -1,13 +1,52 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  priorFindingTitle, publishReviewWith, reviewCheckFacts, reviewCheckName, supersedeReviewCheck, syncSummaryDescriptionWith, upsertReviewCheck,
+  isRetryableGitHubError, priorFindingTitle, publishReviewWith, reviewCheckFacts, reviewCheckName, supersedeReviewCheck, syncSummaryDescriptionWith, upsertReviewCheck, WorkerError,
   type PublishClient,
 } from "./github.ts";
 import { defaultSummarySettings } from "../review/summary.ts";
 import type { Job, StoredReview } from "./types.ts";
 
 const patch = "@@ -1,2 +1,3 @@\n export function reconcile() {\n+  return charge();\n }\n";
+
+describe('GitHub retry classification', () => {
+  it('retries network failures, 429, and server errors, but not client errors', () => {
+    expect(isRetryableGitHubError(new Error('socket hang up'))).toBe(true);
+    for (const status of [429, 500, 502]) expect(isRetryableGitHubError({ status })).toBe(true);
+    for (const status of [400, 401, 403, 404, 422]) expect(isRetryableGitHubError({ status })).toBe(false);
+  });
+
+  it('retries 403 responses with GitHub rate-limit signals only', () => {
+    expect(isRetryableGitHubError({ status: 403, response: { headers: { 'x-ratelimit-remaining': '0' } } })).toBe(true);
+    expect(isRetryableGitHubError({ status: 403, response: { headers: { 'Retry-After': '60' } } })).toBe(true);
+    expect(isRetryableGitHubError({ status: 403, response: { data: { message: 'You have exceeded a secondary rate limit.' } } })).toBe(true);
+    expect(isRetryableGitHubError({ status: 403, message: 'API rate limit exceeded for this installation.' })).toBe(true);
+    expect(isRetryableGitHubError({ status: 403, response: { data: { message: 'Resource not accessible by integration' } } })).toBe(false);
+  });
+
+  it('applies the same classification to pulls.get failures', async () => {
+    for (const [status, retry] of [[429, true], [503, true], [401, false], [403, false], [404, false]] as const) {
+      const head = randomBytes(20).toString('hex');
+      const s = stub({ head });
+      s.client.getPull = async () => { throw Object.assign(new Error(`HTTP ${status}`), { status }); };
+      await expect(publishReviewWith(s.client, job(head), review(), async () => {}))
+        .rejects.toMatchObject<Partial<WorkerError>>({ code: 'github_failed', retry });
+    }
+  });
+
+  it('keeps pulls.get retryable when GitHub returns a rate-limit 403', async () => {
+    const head = randomBytes(20).toString('hex');
+    const s = stub({ head });
+    s.client.getPull = async () => {
+      throw Object.assign(new Error('Forbidden'), {
+        status: 403,
+        response: { headers: { 'x-ratelimit-remaining': '0' }, data: { message: 'API rate limit exceeded' } },
+      });
+    };
+    await expect(publishReviewWith(s.client, job(head), review(), async () => {}))
+      .rejects.toMatchObject<Partial<WorkerError>>({ code: 'github_failed', retry: true });
+  });
+});
 
 function job(head: string): Job {
   return {

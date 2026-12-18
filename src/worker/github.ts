@@ -31,6 +31,43 @@ export class WorkerError extends Error {
   }
 }
 
+type GitHubErrorLike = {
+  status?: number;
+  message?: string;
+  response?: { headers?: unknown; data?: unknown };
+};
+
+function responseHeader(headers: unknown, name: string) {
+  if (!headers || typeof headers !== 'object') return undefined;
+  const get = (headers as { get?: unknown }).get;
+  if (typeof get === 'function') {
+    const value = get.call(headers, name);
+    return typeof value === 'string' ? value : undefined;
+  }
+  const record = headers as Record<string, unknown>;
+  const key = Object.keys(record).find((candidate) => candidate.toLowerCase() === name);
+  const value = key ? record[key] : undefined;
+  return typeof value === 'string' || typeof value === 'number' ? String(value) : undefined;
+}
+
+function isGitHubRateLimitError(error: GitHubErrorLike) {
+  const headers = error.response?.headers;
+  if (responseHeader(headers, 'retry-after') !== undefined || responseHeader(headers, 'x-ratelimit-remaining') === '0') return true;
+  const data = error.response?.data;
+  const responseMessage = data && typeof data === 'object' && 'message' in data && typeof data.message === 'string'
+    ? data.message
+    : '';
+  return /rate[- ]limit/i.test(`${error.message ?? ''} ${responseMessage}`);
+}
+
+/** GitHub transport failures, rate limits, and transient server responses can be retried. */
+export function isRetryableGitHubError(error: unknown) {
+  const candidate = error as GitHubErrorLike | null;
+  const status = candidate?.status;
+  if (status === 403 && candidate && isGitHubRateLimitError(candidate)) return true;
+  return status === undefined || status === 429 || status >= 500;
+}
+
 function connection(job: Job) {
   if (!/^[\w-]+$/.test(job.owner) || !/^[\w.-]+$/.test(job.repo) || ['.', '..'].includes(job.repo) || !fullSha.test(job.head)) {
     throw new WorkerError('invalid_repository');
@@ -65,10 +102,9 @@ async function installationClient(installationId: number) {
     // A wrong App ID, a rotated key, an uninstalled App or a wrong installation
     // ID all land here. Those are permanent, so retrying cannot help; a 5xx or a
     // network error from GitHub is worth the coordinator's retry.
-    const status = (error as { status?: number }).status;
     throw new WorkerError(
       'github_auth_failed',
-      status === undefined || status >= 500,
+      isRetryableGitHubError(error),
       `the GitHub App could not get an installation token for GITHUB_INSTALLATION_ID ${github.data.installationId} ` +
       `as GITHUB_APP_ID ${github.data.appId}: ${redact(errorDetail(error))}. ` +
       'Check the App ID, the installation ID, that the App is installed on this repository, and that the key belongs to the App; `npm run doctor` verifies all four.',
@@ -126,7 +162,7 @@ type PullData = {
   head: { sha: string; ref?: string };
   base: { sha: string; ref?: string };
   state: string;
-  draft: boolean;
+  draft?: boolean;
   body?: string | null;
   url: string;
   title?: string;
@@ -149,7 +185,12 @@ async function freshPull(
   get: (params: object) => Promise<{ data: PullData }>,
   options: { allowDraft?: boolean } = {},
 ) {
-  const { data } = await get(params(job));
+  let data: PullData;
+  try {
+    ({ data } = await get(params(job)));
+  } catch (error) {
+    throw new WorkerError('github_failed', isRetryableGitHubError(error), redact(errorDetail(error)));
+  }
   if (data.head.sha !== job.head || data.state !== 'open' || (data.draft && !options.allowDraft)) {
     throw new WorkerError('stale_revision');
   }
@@ -382,7 +423,7 @@ function pullFacts(pull: PullData) {
     baseBranch: pull.base.ref?.slice(0, 200),
     title: pull.title?.slice(0, 300),
     description: (pull.body ?? '').slice(0, 4_000),
-    draft: pull.draft === true,
+    ...(typeof pull.draft === 'boolean' ? { draft: pull.draft } : {}),
   };
 }
 

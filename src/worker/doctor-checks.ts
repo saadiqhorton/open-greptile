@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import {
   coordinatorConfig, defaultModel, githubConfig, minimumWebhookSecretLength, parseProviderName,
@@ -282,6 +283,16 @@ export interface ConvexProbe {
   history(): Promise<{ status: number; body?: unknown }>;
 }
 
+/** The history action returns the jobs.history projection (an array, empty when there are no jobs). */
+function isWorkerHistory(value: unknown): boolean {
+  return Array.isArray(value) && value.every((job) => {
+    if (!job || typeof job !== 'object' || Array.isArray(job)) return false;
+    const row = job as Record<string, unknown>;
+    return typeof row.id === 'string' && typeof row.owner === 'string' && typeof row.repo === 'string' &&
+      Number.isSafeInteger(row.number) && (row.number as number) > 0 && typeof row.status === 'string';
+  });
+}
+
 export interface ConvexResults {
   reachable: CheckResult;
   token: CheckResult;
@@ -289,9 +300,9 @@ export interface ConvexResults {
 
 /** The Convex site URL must answer, and the worker token must be accepted there. */
 export async function checkConvex(probe: ConvexProbe): Promise<ConvexResults> {
-  let status: number;
+  let response: { status: number; body?: unknown };
   try {
-    status = (await probe.history()).status;
+    response = await probe.history();
   } catch (error) {
     return {
       reachable: fail(
@@ -302,7 +313,9 @@ export async function checkConvex(probe: ConvexProbe): Promise<ConvexResults> {
       token: fail('worker token', 'not checked because the Convex site did not answer', 'Fix CONVEX_SITE_URL first.'),
     };
   }
-  const reachable = status === 200 || status === 401 || status === 409
+  const { status, body } = response;
+  const validHistory = status === 200 && isWorkerHistory(body);
+  const reachable = validHistory || status === 401 || status === 409
     ? pass('convex site', `${probe.url} answered on /worker/history (HTTP ${status})`)
     : fail(
       'convex site',
@@ -310,10 +323,15 @@ export async function checkConvex(probe: ConvexProbe): Promise<ConvexResults> {
       'Use the HTTP actions URL of the deployed Convex project (it ends in .convex.site), and deploy the functions with `npx convex deploy`.',
     );
   if (!reachable.ok) {
-    return { reachable, token: fail('worker token', 'not checked because the Convex site did not answer as expected', 'Fix CONVEX_SITE_URL first.') };
+    return { reachable, token: fail('worker token', status === 200
+      ? 'not verified because /worker/history returned an unexpected response'
+      : 'not checked because the Convex site did not answer as expected', 'Fix CONVEX_SITE_URL first.') };
+  }
+  if (validHistory) {
+    return { reachable, token: pass('worker token', 'WORKER_TOKEN is accepted by the Convex deployment') };
   }
   if (status === 200) {
-    return { reachable, token: pass('worker token', 'WORKER_TOKEN is accepted by the Convex deployment') };
+    return { reachable: fail('convex site', `${probe.url} answered HTTP 200 on /worker/history, but did not return a valid worker history response`, 'Use the HTTP actions URL for this deployment and deploy the worker functions with `npx convex deploy`.'), token: fail('worker token', 'not verified because /worker/history returned an unexpected response', 'Check that CONVEX_SITE_URL points to the deployed Convex HTTP actions URL.') };
   }
   if (status === 401) {
     return {
@@ -406,16 +424,16 @@ function modelFix(probe: ModelProbe, error: unknown) {
 
 export interface DataDirProbe {
   dir: string;
-  write(path: string, content: string): void;
+  createExclusive(path: string, content: string): void;
   remove(path: string): void;
 }
 
 /** DATA_DIR must exist, be a directory and be writable by this user. */
 export function checkDataDir(probe: DataDirProbe): CheckResult {
   const name = 'data directory';
-  const file = `${probe.dir}/.doctor-probe`;
+  const file = `${probe.dir}/.doctor-probe-${randomUUID()}`;
   try {
-    probe.write(file, 'doctor');
+    probe.createExclusive(file, 'doctor');
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code ?? 'unwritable';
     return fail(

@@ -25,6 +25,7 @@ import {
 } from './config-schema.ts';
 import { modelReview } from '../review/providers.ts';
 import { ReviewEngineError } from '../review/types.ts';
+import { redact } from './redact.ts';
 
 const env = process.env;
 const results: CheckResult[] = [];
@@ -33,7 +34,7 @@ const modelTimeoutMs = positiveNumber(env.DOCTOR_MODEL_TIMEOUT_MS) ?? 180_000;
 function report(result: CheckResult) {
   results.push(result);
   // Printed as it completes, so a slow model check does not hide the rest.
-  console.info(formatResult(result));
+  console.info(redact(formatResult(result), env));
   return result;
 }
 
@@ -118,7 +119,7 @@ if (providerName) {
 // 7. The worker's own filesystem, port and build.
 report(checkDataDir({
   dir: resolve(env.DATA_DIR ?? '.data'),
-  write: (path, content) => writeFileSync(path, content, { mode: 0o600 }),
+  createExclusive: (path, content) => writeFileSync(path, content, { mode: 0o600, flag: 'wx' }),
   remove: (path) => rmSync(path, { force: true }),
 }));
 const dashboardHost = env.DASHBOARD_HOST ?? '127.0.0.1';
@@ -133,9 +134,9 @@ report(checkDashboardBuild(existsSync));
 
 const failed = results.filter((result) => !result.ok).length;
 console.info('');
-console.info(failed
+console.info(redact(failed
   ? `${results.length - failed} passed, ${failed} failed. Fix the failing check${failed === 1 ? '' : 's'} and run \`npm run doctor\` again.`
-  : `${results.length} checks passed. The worker is ready: start it with \`npm start\`.`);
+  : `${results.length} checks passed. The worker is ready: start it with \`npm start\`.` , env));
 process.exitCode = failed ? 1 : 0;
 
 function providerNameOrUndefined(): ProviderId | undefined {
@@ -226,8 +227,13 @@ async function workerHistory(url: string, token: string) {
     body: '{}',
     signal: AbortSignal.timeout(10_000),
   });
-  await response.body?.cancel().catch(() => undefined);
-  return { status: response.status };
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    // A 200 HTML page or malformed JSON is not evidence of a worker route.
+  }
+  return { status: response.status, body };
 }
 
 /** A real review call through the provider the worker would use. */

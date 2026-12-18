@@ -1,6 +1,9 @@
 // The doctor's checks, each one against a fake: the point is that every failure
 // prints the exact thing to fix, and that nothing it prints is a secret.
 import { describe, expect, it, vi } from 'vitest';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   checkBotLogin, checkConfiguration, checkConvex, checkDashboardBuild, checkDataDir, checkGithubApp, checkModel,
   checkPort, checkPrivateKey, checkWebhookSecret, fixtureInput, formatReport, formatResult,
@@ -224,10 +227,28 @@ describe('Convex and worker token checks', () => {
   const token = workerToken;
 
   it('passes when the site answers and the token is accepted', async () => {
-    const { reachable, token: accepted } = await checkConvex({ url, token, history: async () => ({ status: 200 }) });
+    const { reachable, token: accepted } = await checkConvex({ url, token, history: async () => ({ status: 200, body: [] }) });
     expect(reachable.ok).toBe(true);
     expect(accepted.ok).toBe(true);
     expect(accepted.detail).toContain('accepted');
+  });
+
+  it('accepts a genuine history row', async () => {
+    const row = { id: 'job_1', owner: 'acme', repo: 'app', number: 7, status: 'queued' };
+    const { reachable, token: accepted } = await checkConvex({ url, token, history: async () => ({ status: 200, body: [row] }) });
+    expect(reachable.ok).toBe(true);
+    expect(accepted.ok).toBe(true);
+  });
+
+  it.each([
+    ['HTML', '<html>login</html>'],
+    ['invalid JSON', undefined],
+    ['wrong JSON shape', { ok: true }],
+  ])('does not accept a 200 response containing %s', async (_label, body) => {
+    const { reachable, token: unverified } = await checkConvex({ url, token, history: async () => ({ status: 200, body }) });
+    expect(reachable.ok).toBe(false);
+    expect(unverified.ok).toBe(false);
+    expect(unverified.detail).toContain('not verified');
   });
 
   it('names the Convex env command for a rejected token, without printing it', async () => {
@@ -320,11 +341,11 @@ describe('model check', () => {
 
 describe('data directory, port and build checks', () => {
   it('passes a writable directory and reports the uid fix for a denied one', () => {
-    const ok = checkDataDir({ dir: '/app/.data', write: () => undefined, remove: () => undefined });
+    const ok = checkDataDir({ dir: '/app/.data', createExclusive: () => undefined, remove: () => undefined });
     expect(ok.ok).toBe(true);
     const denied = checkDataDir({
       dir: '/app/.data',
-      write: () => {
+      createExclusive: () => {
         throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
       },
       remove: () => undefined,
@@ -333,10 +354,37 @@ describe('data directory, port and build checks', () => {
     expect(denied.fix).toContain('node user, uid 1000');
   });
 
-  it('removes its probe file', () => {
-    const remove = vi.fn();
-    checkDataDir({ dir: '/data', write: vi.fn(), remove });
-    expect(remove).toHaveBeenCalledWith('/data/.doctor-probe');
+  it('preserves existing files and symlink targets, then removes only its probe', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'doctor-data-dir-'));
+    const sentinel = join(dir, '.doctor-probe');
+    const target = join(dir, 'target');
+    writeFileSync(sentinel, 'keep me');
+    writeFileSync(target, 'target stays');
+    const symlinkDir = join(dir, 'symlink-dir');
+    const symlinkTarget = join(dir, 'symlink-target');
+    mkdirSync(symlinkDir);
+    writeFileSync(symlinkTarget, 'symlink target stays');
+    symlinkSync(symlinkTarget, join(symlinkDir, '.doctor-probe'));
+    let probePath = '';
+    try {
+      const result = checkDataDir({
+        dir,
+        createExclusive: (path, content) => {
+          probePath = path;
+          writeFileSync(path, content, { flag: 'wx', mode: 0o600 });
+        },
+        remove: (path) => rmSync(path, { force: true }),
+      });
+      expect(result.ok).toBe(true);
+      expect(readFileSync(sentinel, 'utf8')).toBe('keep me');
+      expect(readFileSync(target, 'utf8')).toBe('target stays');
+      expect(existsSync(probePath)).toBe(false);
+      expect(readFileSync(symlinkTarget, 'utf8')).toBe('symlink target stays');
+      expect(existsSync(join(symlinkDir, '.doctor-probe'))).toBe(true);
+      expect(readdirSync(dir).sort()).toEqual(['.doctor-probe', 'symlink-dir', 'symlink-target', 'target']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('reports a busy port with the port override', async () => {

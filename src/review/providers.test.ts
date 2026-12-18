@@ -91,6 +91,33 @@ describe('a model response that does not satisfy the schema', () => {
 });
 
 describe('a provider that refuses the request', () => {
+  it('redacts credentials from the full error body before truncating the log detail', async () => {
+    const secret = 'openai-secret-that-must-not-leak-0123456789';
+    const oldKey = process.env.OPENAI_API_KEY;
+    process.env.OPENAI_API_KEY = secret;
+    const server = createServer((incoming, outgoing) => {
+      incoming.resume();
+      outgoing.statusCode = 401;
+      outgoing.end('x'.repeat(290) + secret + ' trailing provider response');
+    });
+    servers.push(server);
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('bad address');
+    const provider: Provider = { kind: 'ollama', model: 'fixture', baseUrl: 'http://127.0.0.1:' + address.port };
+
+    try {
+      const failure = await modelReview(provider, '{"patches":[]}').catch((error: unknown) => error);
+      const detail = (failure as ReviewEngineError).detail ?? '';
+      expect(detail).not.toContain(secret);
+      expect(detail).toContain('[redacted ');
+      expect(detail.length).toBeLessThan(400);
+    } finally {
+      if (oldKey === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = oldKey;
+    }
+  });
+
   it('names the status and the provider message, and is not retried', async () => {
     const server = createServer((incoming, outgoing) => {
       incoming.resume();
@@ -120,6 +147,48 @@ describe('a provider that refuses the request', () => {
     expect((failure as ReviewEngineError).detail).toContain('did not answer');
     expect((failure as ReviewEngineError).detail).toContain('http://127.0.0.1:1');
   });
+});
+
+describe('malformed successful provider envelopes', () => {
+  const cases: Array<[string, string]> = [
+    ['HTML', '<html>upstream error</html>'],
+    ['empty object', '{}'],
+    ['null', 'null'],
+  ];
+  const providers: Array<{ kind: 'ollama' | 'openai' | 'anthropic'; model: string; apiKey?: string; envelope: (raw: string) => unknown }> = [
+    { kind: 'ollama', model: 'm', envelope: (raw) => ({ message: { content: raw } }) },
+    { kind: 'openai', model: 'm', apiKey: 'k', envelope: (raw) => ({ output: [{ content: [{ type: 'output_text', text: raw }] }] }) },
+    { kind: 'anthropic', model: 'm', apiKey: 'k', envelope: (raw) => ({ content: [{ type: 'text', text: raw }] }) },
+  ];
+
+  for (const providerBase of providers) {
+    for (const [label, raw] of cases) {
+      it(`${providerBase.kind} classifies ${label} as a non-retryable provider response`, async () => {
+        const server = createServer((_incoming, outgoing) => {
+          outgoing.setHeader('content-type', 'application/json');
+          outgoing.end(JSON.stringify(providerBase.envelope(raw)));
+        });
+        servers.push(server);
+        await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('bad address');
+        const provider = { ...providerBase, baseUrl: 'http://127.0.0.1:' + address.port } as Provider;
+        await expect(modelReview(provider, '{}', undefined, { repair: false })).rejects.toMatchObject({ code: 'provider_response' });
+      });
+    }
+    it(`${providerBase.kind} rejects malformed nested envelope values`, async () => {
+      const malformed = providerBase.kind === 'ollama' ? { message: [] }
+        : providerBase.kind === 'anthropic' ? { content: [null] }
+          : { output: [{ content: [null] }] };
+      const server = createServer((_incoming, outgoing) => { outgoing.end(JSON.stringify(malformed)); });
+      servers.push(server);
+      await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('bad address');
+      await expect(modelReview({ ...providerBase, baseUrl: 'http://127.0.0.1:' + address.port } as Provider, '{}', undefined, { repair: false }))
+        .rejects.toMatchObject({ code: 'provider_response' });
+    });
+  }
 });
 
 describe('the repair prompt', () => {

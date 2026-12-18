@@ -78,7 +78,7 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 
 ## First-run doctor and diagnostics (2026-12-21)
 
-- Status: done, first-run pull request. Not yet reviewed.
+- Status: implemented and independently reviewed 2026-12-18 by Astra 6.3; all six findings were fixed and verified in follow-up commits.
 - What changed:
   - `npm run doctor` (`src/worker/doctor.ts` + `src/worker/doctor-checks.ts`) checks, in order: the config and every variable the chosen provider needs (including `ANTHROPIC_MODEL`), the private key (exists, PEM RSA, readable by this uid — the Docker `node` uid trap), the App end to end (JWT -> installation token -> installation account -> a real token call), `GITHUB_BOT_LOGIN` against the App slug, the webhook secret, the Convex deployment on `/worker/history` and the `WORKER_TOKEN` it accepts, a real model review of a tiny fixture diff, `DATA_DIR`, the dashboard port and `dist/`. Each line names the exact fix, no secret is printed, and the exit code is 1 when any check fails.
   - Diagnostics: `WorkerError`/`ReviewEngineError` carry a `detail`, every log and stored reason goes through `redact`, `processJob` names the failing stage and the provider/API message, permanent GitHub failures (401/403/404) are not retried five times, and the specific reason is stored on the worker and merged into `/api/history` as `failureReason` (shown in the review detail).
@@ -97,6 +97,17 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 - The docs/Compose pass that landed first already points at `npm run doctor` (README "First-run traps", `compose.live.yaml`); this branch is the script it names.
 - Measured on this machine (2026-12-21, Node 22.23.5): `npm run doctor` with no `.env` exits 1, names the seven missing variables, the unset key, the unset webhook secret, the absent Convex site and the missing default model with `ollama pull qwen2.5-coder:7b`; with a generated key it also reports the real GitHub 404 for a bogus App ID, and with the installed `gpt-oss:20b-cloud` it reports the model's actual schema failure at `(root)` after the repair attempt.
 - Not covered: no live App/Convex/Ollama that passes every check was available here, so the passing path of the App, Convex and model checks is exercised against fakes only. The Docker uid case is unit-tested, not reproduced with a root-owned key.
+
+### Review 2026-12-18 (Astra 6.3), fixes
+
+- P1 fixed in `40b29c9`: provider error bodies are redacted before truncation, and doctor output redacts details at the print boundary.
+- P1 fixed in `f7c9b20`: the DATA_DIR check uses a UUID probe path with exclusive creation and removes only its own successful probe; tests preserve legacy sentinel and symlink targets.
+- P1 fixed in `04f2827`: omitted live draft fields remain undefined, so webhook draft state is the fallback; explicit `false` still promotes a draft.
+- P2 fixed in `9bf591b`: provider envelopes are shape-checked and malformed responses become non-retryable provider response errors.
+- P2 fixed in `1b53125`: GitHub calls share a retry policy; network errors, 429 and 5xx retry, while other HTTP errors are permanent.
+- P2 fixed in `4b1fde8`: the doctor validates the `/worker/history` JSON shape before accepting HTTP 200 as proof of a valid endpoint and token.
+- Verification after integration on 2026-12-18: `npm run check` passed; `npm test` passed 345/345; `npm run build` passed; Playwright passed 104/107 using `/usr/bin/chromium`. The three failures were screenshot diffs at inbox 375px, findings 1440px and code 1440px; all functional browser tests passed. The initial browser attempt lacked Playwright's bundled Chromium, so the rerun used system Chromium and a fresh demo data directory. Docker was not rerun. No live credentials were used.
+- The two passing challenge tests added during review remain in `src/worker/deployment.test.ts`. No temporary failing probes remain.
 
 ### First-run docs and Compose (2026-12-10)
 
@@ -693,7 +704,7 @@ Four P2s from the automated review on the Phase 2 pull request, each fixed on th
   - T09, T10 and T11 are implemented and waiting for review (`/review-code`). T11 is the last ticket in that list.
   - P1-05 to P1-10 are implemented and waiting for review (`/review-code`). The Stream B pull request is https://github.com/saadiqhorton/open-greptile/pull/6 against `main`; watch its checks and reviews, then merge after the diff-view pull request if `state.md` conflicts.
   - T09, T10 and T11 are implemented and waiting for review (`/review-code`).  - Remove finished worktrees: `git worktree remove` for each one under `.claude/worktrees/` and `ogr-t10-dashboard` / `ogr-t09-index` once merged.
-- Review status: Phase 2 (P2-01 to P2-06) is not yet reviewed. T01 and T06 reviewed 2026-11-29. T02–T05, T07 and T08 reviewed 2026-12-07 (see **Review 2026-12-07**). T09–T11 were filed by that review; T09, T10 and T11 were implemented 2026-12-07, 2026-12-10 and 2026-12-10 and are not yet reviewed.
+- Review status: Phase 2 (P2-01 to P2-06) is not yet reviewed. PR #12's six findings were fixed after Astra 6.3's 2026-12-18 review; see **Review 2026-12-18, fixes** above. T01 and T06 reviewed 2026-11-29. T02–T05, T07 and T08 reviewed 2026-12-07 (see **Review 2026-12-07**). T09–T11 were filed by that review; T09, T10 and T11 were implemented 2026-12-07, 2026-12-10 and 2026-12-10 and are not yet reviewed.
 
 ### Dashboard design pass (2026-12-10)
 
