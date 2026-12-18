@@ -411,6 +411,25 @@ describe('Phase 2 automation through the real routes', () => {
     expect((await history()).find((item) => item.id === reviewed!.id)).toMatchObject({ status: 'completed' });
   });
 
+  it('uses an explicit live draft false to promote a webhook draft', async () => {
+    const repo = repository();
+    repo.write('lib/config.ts', 'export const maxRetries = 3;\n');
+    const base = repo.commit('baseline');
+    repo.write('lib/config.ts', '// note\nexport const maxRetries = 3;\n');
+    const head = repo.commit('comment');
+    state.snapshot = {
+      repositoryPath: repo.directory, base, head,
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fixture PR', description: 'Fixture body', draft: false },
+    };
+    const inputs = await fakeProvider(() => ({ summary: 'Documented a constant.', findings: [], diagram: null, draftTests: null }));
+    await deliverWebhook(pullRequestEvent(head, '2026-11-28T14:10:00Z', { draft: true }));
+    const job = await claim();
+    expect(job).toMatchObject({ head, draft: true });
+    await processJob(job!);
+    expect(inputs).toHaveLength(1);
+    expect((await history()).find((item) => item.id === job!.id)).toMatchObject({ status: 'completed' });
+  });
+
   it('names the failing stage and the GitHub error, and does not retry a rejected installation', async () => {
     const head = await contractChange();
     await fakeProvider(callerAwareModel);

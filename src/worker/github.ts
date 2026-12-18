@@ -126,7 +126,7 @@ type PullData = {
   head: { sha: string; ref?: string };
   base: { sha: string; ref?: string };
   state: string;
-  draft: boolean;
+  draft?: boolean;
   body?: string | null;
   url: string;
   title?: string;
@@ -382,7 +382,7 @@ function pullFacts(pull: PullData) {
     baseBranch: pull.base.ref?.slice(0, 200),
     title: pull.title?.slice(0, 300),
     description: (pull.body ?? '').slice(0, 4_000),
-    draft: pull.draft === true,
+    ...(typeof pull.draft === 'boolean' ? { draft: pull.draft } : {}),
   };
 }
 
