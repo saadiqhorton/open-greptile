@@ -7,7 +7,8 @@
 # no key is mounted, and that the container and worker run as `node`.
 #
 # Phase 2 layers `compose.live.yaml` on top with a throwaway dummy key and checks
-# that the live override mounts the key at the compose secret path and that the
+# that the worker leaves demo mode (with no dashboard account it asks for
+# first-run setup), that the live override mounts the key at the compose secret path and that the
 # worker's own config resolves to that path and reads the key as `node`.
 # scripts/compose.smoke.yaml drops `.env` for that phase, so a smoke run never
 # talks to a real deployment.
@@ -118,9 +119,16 @@ echo "2/2 live override: compose.yaml + compose.live.yaml with a dummy key"
 "${compose_live[@]}" up -d worker
 
 wait_for_dashboard || fail "the live worker did not answer on $url"
-environment="$(curl -fsS "$url/api/history")" || fail "the live worker did not answer on $url"
-grep -q '"demo":false' <<<"$environment" || fail "the live override is still in demo mode: $environment"
-pass "the live override drops demo mode and starts the real worker"
+# A live worker with no dashboard account sends every visit to first-run setup and
+# prints a one-time setup code in its log; the demo would answer the dashboard instead.
+first_visit="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' "$url/")" || fail "the live worker did not answer on $url"
+case "$first_visit" in
+  "303 "*/setup) ;;
+  *) fail "the live override did not ask for first-run setup (still in demo mode?): $first_visit" ;;
+esac
+"${compose_live[@]}" logs worker 2>&1 | grep -q 'Dashboard setup code: ' \
+  || fail "the live worker printed no dashboard setup code in its log"
+pass "the live override drops demo mode and asks for first-run setup with a code from the log"
 
 env_path="$("${compose_live[@]}" exec -T worker printenv GITHUB_PRIVATE_KEY_FILE | tr -d '\r')"
 [ "$env_path" = "$secret_path" ] || fail "GITHUB_PRIVATE_KEY_FILE is '$env_path', expected $secret_path"
