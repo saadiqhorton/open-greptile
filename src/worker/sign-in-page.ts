@@ -121,6 +121,20 @@ export function changePasswordPage(options: { stylesheet?: string; username: str
   });
 }
 
+/**
+ * After a GitHub redirect: says what happened, then returns to the Setup page. The
+ * return is a navigation started by this page (same-site), so the SameSite=Strict
+ * session cookie is sent again.
+ */
+export function noticePage(options: { stylesheet?: string; heading: string; message: PageMessage; next: string }) {
+  const page = shell({
+    stylesheet: options.stylesheet, title: 'Setup', heading: options.heading,
+    intro: 'Returning to the Setup page.',
+    body: `${message(options.message)}<a class="button primary sign-in-back" href="${escapeHtml(options.next)}">Continue setup</a>`,
+  });
+  return page.replace('<meta name="robots" content="noindex" />', `<meta name="robots" content="noindex" />\n    <meta http-equiv="refresh" content="2;url=${escapeHtml(options.next)}" />`);
+}
+
 export function unavailablePage(options: { stylesheet?: string; reason: string }) {
   return shell({
     stylesheet: options.stylesheet, title: 'Sign in', heading: 'Sign-in is not available',

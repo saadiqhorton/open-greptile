@@ -70,7 +70,7 @@ export function checkConfiguration(env: Record<string, string | undefined>): Che
     return fail(
       'config',
       [...problems.values()].join('; '),
-      'Fill .env from .env.example, keeping the variable names as documented in the README.',
+      'Finish the steps on the dashboard\'s Setup page, or fill .env from .env.example (keeping the variable names as documented in the README).',
     );
   }
   const model = provider ? defaultModel(provider, env) : '';

@@ -4,6 +4,7 @@ import { errorMessage, request } from "./api";
 import type { History } from "./api";
 import { BoardSkeleton, ReviewTable } from "./components/ReviewTable";
 import { WorkerSettings } from "./components/WorkerSettings";
+import { SetupPage } from "./components/SetupPage";
 import { WorkerStatus } from "./components/WorkerStatus";
 import { useDashboardLocation } from "./location";
 import type { ReviewTab } from "./location";
@@ -67,7 +68,7 @@ export function App() {
   }, [navigate]);
   const showPage = (next: typeof page) => {
     if (next === page) return;
-    navigate(next === "settings" ? { page: "settings", tab: "review" } : { page: "reviews", review: lastReview.current, tab: "review" });
+    navigate(next === "reviews" ? { page: "reviews", review: lastReview.current, tab: "review" } : { page: next, tab: "review" });
   };
 
   const [navOpen, setNavOpen] = useState(() => {
@@ -88,6 +89,8 @@ export function App() {
     <>
       <button type="button" aria-current={page === "reviews" ? "page" : undefined} onClick={() => showPage("reviews")}>Reviews</button>
       <button type="button" aria-current={page === "settings" ? "page" : undefined} onClick={() => showPage("settings")}>Settings</button>
+      {/* The demo runs on fixtures, so there is nothing to set up there. */}
+      {history && !history.worker.demo && <button type="button" aria-current={page === "setup" ? "page" : undefined} onClick={() => showPage("setup")}>Setup</button>}
     </>
   );
 
@@ -101,7 +104,7 @@ export function App() {
       </aside>
       <main className="workspace" id="main" data-page={page}>
         <header className="top-bar">
-          <h1 className="top-title">{page === "reviews" ? "Review inbox" : "Settings"}</h1>
+          <h1 className="top-title">{page === "reviews" ? "Review inbox" : page === "setup" ? "Setup" : "Settings"}</h1>
           {current && <><span className="crumb-sep" aria-hidden="true">/</span><span className="crumb-current"><span className="mono">{current.owner}/{current.repo} #{current.number}</span></span></>}
           <nav className="top-links" aria-label="Dashboard">{nav}</nav>
           <div className="sp">
@@ -131,9 +134,9 @@ export function App() {
               loadingMore={loadingMore}
               onLoadMore={loadMore}
               windowLimit={maxLimit}
-              onConnect={() => showPage("settings")}
+              onConnect={() => showPage(history.worker.demo || history.worker.configured ? "settings" : "setup")}
             /> : !error && <BoardSkeleton />
-          ) : <WorkerSettings worker={history?.worker} refresh={refresh} />}
+          ) : page === "setup" ? <SetupPage onChanged={() => void refresh()} /> : <WorkerSettings worker={history?.worker} refresh={refresh} />}
         </div>
       </main>
     </div>

@@ -188,3 +188,54 @@ export function safeGithubUrl(value: string): string | undefined {
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "The request failed.";
 }
+
+/** A Setup page value: where it came from (`env` means .env overrides the page). Secrets carry only `set`. */
+export interface SetupField {
+  source: "env" | "setup" | null;
+  value?: string | null;
+  set?: boolean;
+}
+
+export interface SetupStatus {
+  demo: boolean;
+  settingsError: string | null;
+  prefill: { ollamaUrl: string; ollamaModel: string; webhookUrl: string };
+  model: {
+    provider: { value: string | null; source: "env" | "setup" | null };
+    effectiveModel: string | null;
+    ollamaUrl: SetupField; ollamaModel: SetupField;
+    openaiModel: SetupField; openaiKey: SetupField;
+    anthropicModel: SetupField; anthropicKey: SetupField;
+  };
+  github: {
+    appId: SetupField; slug: SetupField; appUrl: SetupField; owner: SetupField; installationId: SetupField; botLogin: SetupField;
+    webhookSecret: SetupField; privateKey: SetupField;
+    permissions: Record<string, string>; events: string[];
+  };
+  workerToken: SetupField;
+  convex: { siteUrl: SetupField; deploymentUrl: SetupField; deployKey: SetupField };
+}
+
+export interface SetupCheck {
+  name: string;
+  ok: boolean;
+  detail: string;
+  fix?: string;
+  step: string;
+}
+
+/** Setup routes answer errors with a plain-language `message`; the generic request() would hide it. */
+export async function setupRequest<T>(path: string, body?: object, method = "POST"): Promise<T> {
+  const response = await fetch(path, body === undefined && method === "GET" ? undefined : {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body ?? {}),
+  });
+  const data = await response.json().catch(() => ({})) as { message?: string; error?: string };
+  if (response.status === 401 && data.error === "unauthenticated") {
+    window.location.assign(`/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`);
+    throw new Error("Your session ended. Sign in again to continue.");
+  }
+  if (!response.ok) throw new Error(data.message ?? `The worker returned HTTP ${response.status}.`);
+  return data as T;
+}

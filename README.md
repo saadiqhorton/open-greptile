@@ -36,7 +36,23 @@ docker compose down
 
 `compose.yaml` *is* that demo run: its command is fixed to `--demo`, so it stays demo even if a `.env` is present. The live worker is the override in [Run continuously](#run-continuously).
 
-## Connect GitHub and Convex
+## Set up from the dashboard
+
+The quickest path needs no `.env` edits and no Convex CLI. Start the worker (`npm run build && npm start`, or the Compose live run), create the dashboard account with the setup code from its log, and open **Setup** in the sidebar. Each step has a status, a test, and errors that say what to fix:
+
+1. **Model provider.** Ollama (address and model), OpenAI or Anthropic (API key and model). **Test** sends the model a tiny review.
+2. **GitHub App.** **Set up GitHub** sends GitHub an App manifest: a private App with Contents read, Pull requests read/write, Checks read/write, the `pull_request` and `pull_request_review_comment` events, and this worker's webhook URL. You click **Create** on GitHub, and the worker stores the App ID, private key (`DATA_DIR/github-app.pem`, mode 0600) and webhook secret, and sets the bot login. Then **Install on GitHub**: after you click **Install**, GitHub sends you back and the worker saves the installation ID. **Detect installation** finds it again.
+3. **Worker token.** Generated for you. It is shown once, only if you generate it by hand.
+4. **Convex.** Paste one Convex **team access token** (Convex dashboard → Team settings → Access tokens). The worker finds or creates an `open-greptile` project with a production deployment, mints a deploy key that can deploy and write environment variables, deploys `convex/` with the bundled Convex CLI (`CONVEX_PUSH=off` skips this), sets `WORKER_TOKEN` and `GITHUB_INSTALLATION_ID` there, and checks that Convex accepts the token. The token is used once and not stored. A production deploy key with the environment-variable permission works instead; the worker keeps it (mode 0600) to resend the values later.
+5. **Ready check.** The same checks as `npm run doctor`, each failure linked to its step.
+
+Settings live in `DATA_DIR/worker-settings.json` (mode 0600). Secrets are write-only: the page says a secret is saved but never sends it back. Anything set in `.env` or the process environment overrides the page, and that field shows "Set in .env". `npm run doctor` reads the same file, so it and the page agree. The worker picks up changes without a restart and starts its review loop as soon as Convex and the App are configured.
+
+The page needs a signed-in session. GitHub's two redirects back (`/setup/github/created`, `/setup/github/installed`) arrive without the session cookie, so they are authorised differently: the first needs the single-use, one-hour state the page issued, and the second is verified with the App's own JWT, which only sees this App's installations.
+
+## Connect GitHub and Convex by hand
+
+The Setup page does all of this for you. These are the manual steps, for `.env`-based setups.
 
 Live mode is a first-time deployer's hour: Convex 5–10 minutes, the GitHub App 10–15, `.env` 2–5, the model 5–20. Do these in order; every step ends with how you know it worked.
 

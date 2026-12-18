@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 
-export type Page = "reviews" | "settings";
+export type Page = "reviews" | "settings" | "setup";
 export type ReviewTab = "review" | "diff" | "tour" | "chat";
 
 /**
  * Dashboard state kept in the URL search params:
- * - `?page=settings` for the settings page (reviews is the default and is omitted)
+ * - `?page=settings` for the settings page, `?page=setup` for the Setup page (reviews is the default and is omitted)
  * - `?review=<job id>` for the selected review
  * - `&tab=diff|tour|chat` for the review tab (review is the default and is omitted)
  * - `&file=<path>&line=<n>` for the file and line the full diff should open at
@@ -39,6 +39,7 @@ function safeFilePath(value: string) {
 export function readLocation(search = window.location.search): DashboardLocation {
   const params = new URLSearchParams(search);
   if (params.get("page") === "settings") return { page: "settings", tab: "review" };
+  if (params.get("page") === "setup") return { page: "setup", tab: "review" };
   const review = params.get("review") ?? "";
   const tab = params.get("tab") as ReviewTab | null;
   const selected = review && tab && tabs.includes(tab) ? tab : "review";
@@ -58,7 +59,7 @@ export function readLocation(search = window.location.search): DashboardLocation
 
 export function locationSearch({ page, review, tab, file, line }: DashboardLocation): string {
   const params = new URLSearchParams();
-  if (page === "settings") params.set("page", "settings");
+  if (page === "settings" || page === "setup") params.set("page", page);
   else if (review) {
     params.set("review", review);
     if (tab !== "review") params.set("tab", tab);
