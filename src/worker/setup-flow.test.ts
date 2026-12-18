@@ -4,7 +4,7 @@
  * GitHub redirect routes, against setup-mock.ts instead of GitHub, Convex and Ollama.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -234,8 +234,11 @@ describe('Setup page, end to end against mocked GitHub and Convex', () => {
     const reply = await call('/api/setup/ready', { json: {} });
     expect(reply.status).toBe(200);
     const result = JSON.parse(reply.body) as { ready: boolean; results: Array<{ name: string; ok: boolean; detail: string; step: string }> };
-    expect(result.results.filter((item) => !item.ok)).toEqual([]);
-    expect(result.ready).toBe(true);
+    // CI runs the unit tests before `npm run build`; without dist/ the build check rightly fails.
+    const built = existsSync('dist/index.html');
+    const failures = result.results.filter((item) => !item.ok);
+    expect(failures.map((item) => item.name)).toEqual(built ? [] : ['dashboard build']);
+    expect(result.ready).toBe(built);
     expect(result.results.map((item) => item.name)).toEqual(expect.arrayContaining([
       'config', 'github private key', 'github app', 'bot login', 'webhook secret', 'convex site', 'worker token', 'model provider',
     ]));
