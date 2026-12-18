@@ -91,6 +91,33 @@ describe('a model response that does not satisfy the schema', () => {
 });
 
 describe('a provider that refuses the request', () => {
+  it('redacts credentials from the full error body before truncating the log detail', async () => {
+    const secret = 'openai-secret-that-must-not-leak-0123456789';
+    const oldKey = process.env.OPENAI_API_KEY;
+    process.env.OPENAI_API_KEY = secret;
+    const server = createServer((incoming, outgoing) => {
+      incoming.resume();
+      outgoing.statusCode = 401;
+      outgoing.end('x'.repeat(290) + secret + ' trailing provider response');
+    });
+    servers.push(server);
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('bad address');
+    const provider: Provider = { kind: 'ollama', model: 'fixture', baseUrl: 'http://127.0.0.1:' + address.port };
+
+    try {
+      const failure = await modelReview(provider, '{"patches":[]}').catch((error: unknown) => error);
+      const detail = (failure as ReviewEngineError).detail ?? '';
+      expect(detail).not.toContain(secret);
+      expect(detail).toContain('[redacted ');
+      expect(detail.length).toBeLessThan(400);
+    } finally {
+      if (oldKey === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = oldKey;
+    }
+  });
+
   it('names the status and the provider message, and is not retried', async () => {
     const server = createServer((incoming, outgoing) => {
       incoming.resume();

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { runSubscriptionAgent } from "./subscription-agents.ts";
 import type { ContextSnippet } from "./context.ts";
 import { ReviewEngineError, type Provider } from "./types.ts";
+import { redact } from "../worker/redact.ts";
 
 const finding = z.strictObject({
   path: z.string(),
@@ -269,7 +270,9 @@ async function rawModelRequest(
   if (!result.ok) {
     const body = await result.text().catch(() => "");
     await result.body?.cancel().catch(() => undefined);
-    const message = `${provider.kind} returned HTTP ${result.status}${body.trim() ? `: ${body.trim().slice(0, 300)}` : ""}`;
+    // Redact the complete body before taking the diagnostic excerpt.
+    const safeBody = redact(body, process.env, Number.MAX_SAFE_INTEGER);
+    const message = `${provider.kind} returned HTTP ${result.status}${safeBody.trim() ? `: ${safeBody.trim().slice(0, 300)}` : ""}`;
     if (result.status === 401 || result.status === 403) throw new ReviewEngineError("provider_credentials", message);
     if (result.status === 429 || result.status === 402) throw new ReviewEngineError("provider_quota", message);
     // 404 is a missing model or a wrong base URL on every provider this worker

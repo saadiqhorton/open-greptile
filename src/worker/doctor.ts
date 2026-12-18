@@ -25,6 +25,7 @@ import {
 } from './config-schema.ts';
 import { modelReview } from '../review/providers.ts';
 import { ReviewEngineError } from '../review/types.ts';
+import { redact } from './redact.ts';
 
 const env = process.env;
 const results: CheckResult[] = [];
@@ -33,7 +34,7 @@ const modelTimeoutMs = positiveNumber(env.DOCTOR_MODEL_TIMEOUT_MS) ?? 180_000;
 function report(result: CheckResult) {
   results.push(result);
   // Printed as it completes, so a slow model check does not hide the rest.
-  console.info(formatResult(result));
+  console.info(redact(formatResult(result), env));
   return result;
 }
 
@@ -133,9 +134,9 @@ report(checkDashboardBuild(existsSync));
 
 const failed = results.filter((result) => !result.ok).length;
 console.info('');
-console.info(failed
+console.info(redact(failed
   ? `${results.length - failed} passed, ${failed} failed. Fix the failing check${failed === 1 ? '' : 's'} and run \`npm run doctor\` again.`
-  : `${results.length} checks passed. The worker is ready: start it with \`npm start\`.`);
+  : `${results.length} checks passed. The worker is ready: start it with \`npm start\`.` , env));
 process.exitCode = failed ? 1 : 0;
 
 function providerNameOrUndefined(): ProviderId | undefined {
