@@ -2,7 +2,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFile, stat } from 'node:fs/promises';
 import { resolve, extname, sep } from 'node:path';
 import { z } from 'zod';
-import { coordinator, dataDir, defaultProvider, github, mode as defaultMode, providers } from './config.ts';
+import { coordinator, dataDir, defaultProvider, github, mode as defaultMode, providers, reloadConfig, settings } from './config.ts';
+import { createSetup } from './setup-api.ts';
 import { demoJobs, demoPolicy, demoReview, demoTimings } from './demo.ts';
 import { badgeFacts, BadgeCache, renderBadge, reviewJobFor } from './badge.ts';
 import { defaultBranchHead, installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, WorkerError } from './github.ts';
@@ -17,6 +18,7 @@ import {
 } from './store.ts';
 import { reviewFiles } from './review-files.ts';
 import { receiveWebhook } from './webhook.ts';
+import { parseBody, rawBody, respond } from './http-util.ts';
 import { configuredEmbedder } from './semantic.ts';
 import { slowReviewMs, summarizeTimings, timingStats } from './timings.ts';
 import { repoKey, type Job } from './types.ts';
@@ -36,7 +38,8 @@ const dashboardHosts = new Set([
   `127.0.0.1:${port}`, `localhost:${port}`, '[::1]:' + port, 'localhost:4310', '127.0.0.1:4310',
   ...(process.env.DASHBOARD_ALLOWED_HOSTS ?? '').split(',').map((value) => value.trim().toLowerCase()).filter(Boolean),
 ]);
-const configured = coordinator.success && github.success;
+/** Live: the Setup page can complete the configuration while the worker runs. */
+const isConfigured = () => coordinator.success && github.success;
 const publicUrl = process.env.PUBLIC_URL;
 if (publicUrl) {
   try {
@@ -71,30 +74,11 @@ const chatSchema = z.object({
   history: z.array(z.strictObject({ role: z.enum(['user', 'assistant']), content: z.string().max(1200) })).max(8).optional(),
 });
 
-function respond(response: ServerResponse, status: number, data: unknown) {
-  response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-  response.end(JSON.stringify(data));
-}
 
-async function parseBody<T>(req: IncomingMessage, schema: z.ZodType<T>) {
-  if (!req.headers['content-type']?.startsWith('application/json')) throw new WorkerError('invalid_request');
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += chunk.length;
-    if (size > 128_000) throw new WorkerError('invalid_request');
-    chunks.push(chunk);
-  }
-  try {
-    return schema.parse(JSON.parse(Buffer.concat(chunks).toString()));
-  } catch {
-    throw new WorkerError('invalid_request');
-  }
-}
 
 async function history() {
   if (demo) return demoJobs;
-  if (!configured) return [];
+  if (!isConfigured()) return [];
   const jobs = await listJobs();
   // The reason a job was filtered, and the reason it failed, are worker data: the
   // coordinator stores the outcome and the fixed error code, not the explanation
@@ -131,13 +115,13 @@ async function repositoryPolicy(owner: string, repo: string) {
     repo,
     jobs,
     repositoryPath: resolve(dataDir, 'git', owner.toLowerCase(), repo.toLowerCase()),
-    ...(!demo && configured ? { defaultBranch: async () => (await defaultBranchHead(owner, repo)).ref } : {}),
+    ...(!demo && isConfigured() ? { defaultBranch: async () => (await defaultBranchHead(owner, repo)).ref } : {}),
   });
 }
 
 async function dashboardRepos() {
   if (demo) return demoJobs;
-  if (!configured) return [];
+  if (!isConfigured()) return [];
   return installedRepositories().catch(() => history());
 }
 
@@ -151,6 +135,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   const path = url.pathname;
   const method = req.method;
   if (method !== 'GET' && req.headers.origin !== url.origin) return respond(res, 403, { error: 'invalid_origin' });
+  // The Setup page's routes: same session and origin rules as the rest of the API.
+  if (await setup.api(req, res, url)) return;
   if (method === 'GET' && path === '/api/history') {
     const limit = historyLimit(url.searchParams.get('limit'));
     const jobs = await history();
@@ -161,7 +147,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     }));
     return respond(res, 200, {
       jobs: enriched, hasMore: jobs.length > limit,
-      worker: { mode: defaultMode, provider: defaultProvider, active: demo || configured, configured, demo, ...(auth.kind === 'password' ? { signedIn: auth.username } : {}) },
+      worker: { mode: defaultMode, provider: defaultProvider, active: demo || isConfigured(), configured: isConfigured(), demo, ...(auth.kind === 'password' ? { signedIn: auth.username } : {}) },
     });
   }
   if (method === 'GET' && path === '/api/stats') {
@@ -348,16 +334,6 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   respond(res, 404, { error: 'route_not_found' });
 }
 
-async function rawBody(req: IncomingMessage, limit: number) {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += chunk.length;
-    if (size > limit) throw new WorkerError('invalid_request');
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks);
-}
 
 async function webhook(req: IncomingMessage, res: ServerResponse) {
   const secret = process.env.GITHUB_WEBHOOK_SECRET;
@@ -635,6 +611,15 @@ async function logoutRoute(req: IncomingMessage, res: ServerResponse, url: URL) 
   redirect(res, '/login', { 'set-cookie': sessionCookie(cookieName, '', 0, secureCookie) });
 }
 
+const setup = createSetup({
+  env: process.env, settings, demo,
+  onChange: () => {
+    reloadConfig();
+    startWorkerWhenConfigured();
+  },
+  sendPage,
+});
+
 const accountRoutes: Record<string, (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<void>> = {
   '/login': loginRoute, '/setup': setupRoute, '/logout': logoutRoute, '/account/password': changePasswordRoute,
 };
@@ -669,6 +654,8 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (url.pathname.startsWith('/badge/')) return await badge(req, res, url);
   const accountRoute = Object.hasOwn(accountRoutes, url.pathname) ? accountRoutes[url.pathname] : undefined;
   if (accountRoute) return await accountRoute(req, res, url);
+  // GitHub's redirects back from App creation and installation; see setup-api.ts for how they are authorised.
+  if (await setup.callback(req, res, url)) return;
   // The stylesheet and fonts hold no review data; the account pages need them before sign-in.
   const openAsset = req.method === 'GET' && publicAsset.test(url.pathname);
   if ((auth.kind === 'closed' || auth.kind === 'setup') && !openAsset) return await refuse(req, res, url);
@@ -695,7 +682,7 @@ const server = createServer((req, res) => {
 });
 server.listen(port, host, () => {
   console.info(`Review dashboard listening on http://${host}:${port}${demo ? ' (demo)' : ''}`);
-  if (!demo && !configured) console.info('Worker is paused until Convex and GitHub App settings are configured.');
+  if (!demo && !isConfigured()) console.info('Worker is paused until Convex and GitHub App settings are configured.');
   if (auth.kind === 'password') console.info(`Dashboard sign-in is required (account from ${auth.source === 'env' ? 'DASHBOARD_* variables' : accountFile}).`);
   if (auth.kind === 'setup' && setupCode) {
     console.info([
@@ -710,7 +697,15 @@ server.listen(port, host, () => {
   // cleartext http, before the first review instead of on it (T11).
   configuredEmbedder();
 });
-if (!demo && configured) runWorker(stop.signal);
+let workerStarted = false;
+/** Starts the job loop once Convex and the GitHub App are configured, at start or from the Setup page. */
+function startWorkerWhenConfigured() {
+  if (demo || workerStarted || !isConfigured()) return;
+  workerStarted = true;
+  runWorker(stop.signal);
+  console.info('Worker is configured; the review loop is running.');
+}
+startWorkerWhenConfigured();
 
 for (const event of ['SIGTERM', 'SIGINT'] as const) {
   process.once(event, () => {

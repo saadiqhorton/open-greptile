@@ -62,6 +62,17 @@ export const coordinatorConfig = (env: Record<string, string | undefined>) => co
   token: env.WORKER_TOKEN,
 });
 
+function baseUrl(value: string | undefined, fallback: string) {
+  return (value?.trim() || fallback).replace(/\/+$/, '');
+}
+
+/** GitHub's REST API. Overridable for GitHub Enterprise Server, and for tests. */
+export const githubApiUrl = (env: Record<string, string | undefined>) => baseUrl(env.GITHUB_API_URL, 'https://api.github.com');
+/** GitHub's web origin, where the App manifest form is posted and the App is installed. */
+export const githubWebUrl = (env: Record<string, string | undefined>) => baseUrl(env.GITHUB_URL, 'https://github.com');
+/** Convex's management API (projects, deployments, deploy keys). */
+export const convexManagementUrl = (env: Record<string, string | undefined>) => baseUrl(env.CONVEX_MANAGEMENT_API_URL, 'https://api.convex.dev/v1');
+
 export const githubConfig = (env: Record<string, string | undefined>) => githubSchema.safeParse({
   appId: env.GITHUB_APP_ID,
   installationId: env.GITHUB_INSTALLATION_ID,
