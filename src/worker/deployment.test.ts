@@ -460,6 +460,68 @@ describe('Phase 2 automation through the real routes', () => {
     expect(await claim()).toBeNull();
   });
 
+  it('redacts a transient failure locally, keeps it out of Convex and clears it after recovery', async () => {
+    const head = await contractChange();
+    const inputs = await fakeProvider(callerAwareModel);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const token = 'ghs_abcdefghijklmnopqrstuvwxyz012345';
+    state.fetchError = new WorkerError('github_auth_failed', true, `HTTP 503: upstream failed\n${token} ${workerToken}`);
+    await deliverWebhook(pullRequestEvent(head));
+    const job = await claim();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await processJob(job!);
+      expect(error).toHaveBeenCalledOnce();
+      for (const message of [error.mock.calls[0].join(' '), loadFailureReason(job!.id)]) {
+        expect(message).toContain('HTTP 503: upstream failed');
+        expect(message).not.toContain(token);
+        expect(message).not.toContain(workerToken);
+        expect(message).not.toContain('\n');
+      }
+    } finally {
+      error.mockRestore();
+    }
+    const metadata = JSON.stringify(await convex.run((ctx) => ctx.db.query('reviewJobs').collect()));
+    expect(metadata).not.toContain('upstream failed');
+    expect(metadata).not.toContain(token);
+    expect(metadata).not.toContain(workerToken);
+    expect(inputs).toHaveLength(0);
+
+    state.fetchError = undefined;
+    vi.setSystemTime(Date.now() + 6_000);
+    const retry = await claim();
+    expect(retry).toMatchObject({ id: job!.id, attempts: 2 });
+    await processJob(retry!);
+    expect(inputs).toHaveLength(1);
+    expect((await history())[0].status).toBe('completed');
+    expect(loadFailureReason(job!.id)).toBeUndefined();
+  });
+
+  it('stops after one schema repair and reports only the fixed failure code to Convex', async () => {
+    const head = await contractChange();
+    const coordinatorFetch = globalThis.fetch;
+    state.providerUrl = 'https://model.invalid';
+    const model = vi.fn(() => Response.json({ message: { content: JSON.stringify({
+      summary: 'private model output', findings: [{ ...contractFinding, severity: null }], diagram: null, draftTests: null,
+    }) } }));
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) =>
+      String(input) === state.providerUrl + '/api/chat' ? model() : coordinatorFetch(input, init));
+    await deliverWebhook(pullRequestEvent(head));
+    const job = await claim();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await processJob(job!);
+    } finally {
+      error.mockRestore();
+    }
+    expect(model).toHaveBeenCalledTimes(2);
+    expect(state.publish).not.toHaveBeenCalled();
+    expect(loadFailureReason(job!.id)).toContain('findings.0.severity');
+    expect((await history())[0]).toMatchObject({ status: 'failed', attempts: 1, errorCode: 'provider_invalid_response' });
+    const metadata = JSON.stringify(await convex.run((ctx) => ctx.db.query('reviewJobs').collect()));
+    expect(metadata).not.toMatch(/private model output|findings\.0\.severity|billing\.ts/);
+  });
+
   it('reports a provider failure with the provider message and names the stage', async () => {
     const head = await contractChange();
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
