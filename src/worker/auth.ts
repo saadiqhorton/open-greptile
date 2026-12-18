@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual, type ScryptOptions } from 'node:crypto';
+import type { AccountFile } from './account-store.ts';
 
 /**
  * Dashboard sign-in, built into the worker: one account whose password is stored
@@ -7,9 +8,15 @@ import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual, type Scry
  */
 
 export type AuthMode =
-  /** Sign-in is required on every dashboard page and API route. */
-  | { kind: 'password'; username: string; passwordHash: string; secret: Buffer; sessionMs: number }
-  /** Loopback only and no sign-in configured: the dashboard behaves as it always did. */
+  /**
+   * Sign-in is required on every dashboard page and API route. `env` accounts come from
+   * DASHBOARD_* variables and cannot be changed in the browser; `file` accounts were
+   * created in the browser and live in DATA_DIR.
+   */
+  | { kind: 'password'; source: 'env' | 'file'; username: string; passwordHash: string; secret: Buffer; sessionMs: number }
+  /** No account yet: the dashboard shows only the setup page, which needs the one-time code from the log. */
+  | { kind: 'setup'; sessionMs: number }
+  /** Demo mode on loopback: no account needed, as before. */
   | { kind: 'open' }
   /** `DASHBOARD_AUTH=external`: an authenticating proxy in front of the worker is trusted. */
   | { kind: 'external' }
@@ -20,7 +27,8 @@ export type AuthMode =
 const defaultCost = { logN: 17, r: 8, p: 1 };
 const keyLength = 32;
 const hashPattern = /^scrypt:(\d{1,2}):(\d{1,2}):(\d{1,2}):([\w-]{16,}):([\w-]{40,})$/;
-const usernamePattern = /^[\w.@+-]{1,64}$/;
+export const usernamePattern = /^[\w.@+-]{1,64}$/;
+export const usernameRule = 'Use 1 to 64 letters, digits or . _ @ + -.';
 
 function derive(password: string, salt: Buffer, logN: number, r: number, p: number) {
   const options: ScryptOptions = { N: 2 ** logN, r, p, maxmem: 2 ** logN * r * 256 };
@@ -73,37 +81,48 @@ export async function verifyPassword(password: string, stored: string) {
   return timingSafeEqual(actual, expected);
 }
 
-/** Decides the mode from the environment. Anything ambiguous fails closed. */
-export function authFromEnv(env: Record<string, string | undefined>): AuthMode {
+/**
+ * Decides the mode from the environment and the account file in DATA_DIR. Anything
+ * ambiguous fails closed. Order: `DASHBOARD_AUTH=external`, then the DASHBOARD_*
+ * variables (an override for setups that already use them), then demo on loopback
+ * (open), then the account file, and with no account the setup page.
+ */
+export function authFromEnv(
+  env: Record<string, string | undefined>,
+  options: { demo?: boolean; stored?: AccountFile } = {},
+): AuthMode {
   const choice = env.DASHBOARD_AUTH?.trim().toLowerCase() || undefined;
   const username = env.DASHBOARD_USERNAME?.trim() || undefined;
   const passwordHash = env.DASHBOARD_PASSWORD_HASH?.trim() || undefined;
   const secret = env.DASHBOARD_SESSION_SECRET ?? '';
   const exposed = Boolean(env.DASHBOARD_ALLOWED_HOSTS?.trim()) || env.DASHBOARD_HTTPS_PROXY === 'true' || Boolean(env.PUBLIC_URL?.trim());
+  const stored = options.stored ?? { status: 'missing' };
 
   if (choice === 'external') return { kind: 'external' };
   if (choice !== undefined && choice !== 'password') {
     return { kind: 'closed', reason: 'DASHBOARD_AUTH must be "password" or "external".' };
   }
-  const anySet = Boolean(username || passwordHash || secret);
-  if (choice === 'password' || anySet) {
+  const hours = env.DASHBOARD_SESSION_HOURS === undefined ? 12 : Number(env.DASHBOARD_SESSION_HOURS);
+  if (!Number.isFinite(hours) || hours <= 0 || hours > 720) return { kind: 'closed', reason: 'DASHBOARD_SESSION_HOURS must be a number of hours between 0 and 720.' };
+  const sessionMs = Math.round(hours * 3_600_000);
+
+  if (username || passwordHash || secret) {
     if (!username || !usernamePattern.test(username)) return { kind: 'closed', reason: 'DASHBOARD_USERNAME is missing or has characters other than letters, digits and . _ @ + -.' };
     if (!passwordHash || !validPasswordHash(passwordHash)) return { kind: 'closed', reason: 'DASHBOARD_PASSWORD_HASH is missing or not a hash from `npm run dashboard:password`.' };
     if (secret.length < 32) return { kind: 'closed', reason: 'DASHBOARD_SESSION_SECRET must be at least 32 characters (openssl rand -hex 32).' };
-    const hours = env.DASHBOARD_SESSION_HOURS === undefined ? 12 : Number(env.DASHBOARD_SESSION_HOURS);
-    if (!Number.isFinite(hours) || hours <= 0 || hours > 720) return { kind: 'closed', reason: 'DASHBOARD_SESSION_HOURS must be a number of hours between 0 and 720.' };
-    return { kind: 'password', username, passwordHash, secret: Buffer.from(secret), sessionMs: Math.round(hours * 3_600_000) };
+    return { kind: 'password', source: 'env', username, passwordHash, secret: Buffer.from(secret), sessionMs };
   }
-  if (exposed) {
-    return {
-      kind: 'closed',
-      reason: 'The dashboard is exposed (DASHBOARD_ALLOWED_HOSTS, DASHBOARD_HTTPS_PROXY or PUBLIC_URL) but sign-in is not configured. Set DASHBOARD_USERNAME, DASHBOARD_PASSWORD_HASH and DASHBOARD_SESSION_SECRET.',
-    };
+  // The demo stays credential-free on loopback; exposed, or asked to, it uses accounts like a live worker.
+  if (options.demo && choice !== 'password' && !exposed) return { kind: 'open' };
+  if (stored.status === 'invalid') return { kind: 'closed', reason: stored.reason };
+  if (stored.status === 'ok') {
+    const { account } = stored;
+    return { kind: 'password', source: 'file', username: account.username, passwordHash: account.passwordHash, secret: Buffer.from(account.sessionSecret, 'base64url'), sessionMs };
   }
-  return { kind: 'open' };
+  return { kind: 'setup', sessionMs };
 }
 
-type PasswordMode = Extract<AuthMode, { kind: 'password' }>;
+export type PasswordMode = Extract<AuthMode, { kind: 'password' }>;
 
 /**
  * Binds a session to the account and its current password: changing either

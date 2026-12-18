@@ -23,10 +23,11 @@ import { repoKey, type Job } from './types.ts';
 import { ReviewPolicy } from '../review/policy.ts';
 import { policyPreview } from '../review/preview.ts';
 import {
-  authFromEnv, constantTimeEqual, issueSession, LoginLimiter, readCookie, readSession, RevokedSessions, safeNext,
-  sessionCookie, sessionCookieName, verifyPassword,
+  authFromEnv, constantTimeEqual, hashPassword, issueSession, LoginLimiter, passwordProblem, readCookie, readSession, RevokedSessions,
+  safeNext, sessionCookie, sessionCookieName, usernamePattern, usernameRule, verifyPassword, type PasswordMode,
 } from './auth.ts';
-import { signInPage, stylesheetFrom } from './sign-in-page.ts';
+import { accountPath, createAccount, loadAccount, newSessionSecret, replaceAccount, SetupCode } from './account-store.ts';
+import { changePasswordPage, setupPage, signInPage, stylesheetFrom, unavailablePage, type PageMessage } from './sign-in-page.ts';
 
 const demo = process.argv.includes('--demo');
 const host = process.env.DASHBOARD_HOST ?? '127.0.0.1';
@@ -44,8 +45,12 @@ if (publicUrl) {
     console.warn('PUBLIC_URL is not a valid URL; badge embeds stay disabled.');
   }
 }
-// Dashboard sign-in (see auth.ts). Exposed without a working sign-in, the dashboard fails closed.
-const auth = authFromEnv(process.env);
+// Dashboard sign-in (see auth.ts). The account is created in the browser and kept in DATA_DIR;
+// DASHBOARD_* variables override it. Anything broken fails closed.
+const accountFile = accountPath(dataDir);
+let auth = authFromEnv(process.env, { demo, stored: loadAccount(accountFile) });
+/** Only while no account exists: printed to the log, never sent over the network. */
+const setupCode = auth.kind === 'setup' ? new SetupCode() : undefined;
 const secureCookie = process.env.DASHBOARD_HTTPS_PROXY === 'true';
 const cookieName = sessionCookieName(secureCookie);
 const revokedSessions = new RevokedSessions();
@@ -424,12 +429,13 @@ async function badge(req: IncomingMessage, res: ServerResponse, url: URL) {
 }
 
 function currentSession(req: IncomingMessage) {
-  if (auth.kind !== 'password') return undefined;
-  const session = readSession(auth, readCookie(req.headers.cookie, cookieName));
+  const mode = auth;
+  if (mode.kind !== 'password') return undefined;
+  const session = readSession(mode, readCookie(req.headers.cookie, cookieName));
   return session && !revokedSessions.has(session.nonce) ? session : undefined;
 }
 
-/** A state-changing sign-in request must come from this origin. */
+/** A state-changing account request must come from this origin. */
 function sameOrigin(req: IncomingMessage, url: URL) {
   const origin = req.headers.origin;
   if (origin && origin !== 'null') return origin === url.origin;
@@ -443,7 +449,7 @@ async function signInStylesheet() {
   return stylesheetFrom(await readFile(resolve(dist, 'index.html'), 'utf8').catch(() => undefined));
 }
 
-async function sendSignInPage(res: ServerResponse, status: number, options: Omit<Parameters<typeof signInPage>[0], 'stylesheet'>, headers: Record<string, string> = {}) {
+async function sendPage(res: ServerResponse, status: number, render: (stylesheet: string | undefined) => string, headers: Record<string, string> = {}) {
   res.writeHead(status, {
     'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
     'content-security-policy': "default-src 'none'; style-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
@@ -451,7 +457,16 @@ async function sendSignInPage(res: ServerResponse, status: number, options: Omit
     'referrer-policy': 'same-origin',
     ...headers,
   });
-  res.end(signInPage({ ...options, stylesheet: await signInStylesheet() }));
+  res.end(render(await signInStylesheet()));
+}
+
+function redirect(res: ServerResponse, location: string, headers: Record<string, string> = {}) {
+  res.writeHead(303, { location, 'cache-control': 'no-store', ...headers });
+  res.end();
+}
+
+function signedInCookie(mode: PasswordMode) {
+  return sessionCookie(cookieName, issueSession(mode), Math.floor(mode.sessionMs / 1000), secureCookie);
 }
 
 async function readForm(req: IncomingMessage) {
@@ -459,30 +474,43 @@ async function readForm(req: IncomingMessage) {
   return new URLSearchParams((await rawBody(req, 8_192)).toString('utf8'));
 }
 
-/** `/login` and `/logout`. */
-async function signInRoute(req: IncomingMessage, res: ServerResponse, url: URL) {
-  if (auth.kind === 'open' || auth.kind === 'external') return respond(res, 404, { error: 'route_not_found' });
-  if (auth.kind === 'closed') {
-    if (req.method === 'GET' && url.pathname === '/login') return await sendSignInPage(res, 503, { next: '/', unavailable: auth.reason });
-    return respond(res, 503, { error: 'dashboard_auth_not_configured' });
+type Outcome = { status: number; error: string; retryAfter?: string } | { status: 'ok' };
+const error = (status: number, text: string): Outcome => ({ status, error: text });
+
+/**
+ * Runs one credential check (sign-in, setup code, current password) under the shared
+ * limit: 10 failures in 15 minutes pause all of them, and only one runs at a time.
+ */
+async function limited(check: () => Promise<Outcome>): Promise<Outcome> {
+  const waitMs = loginLimiter.retryAfterMs();
+  if (waitMs > 0) {
+    const minutes = Math.ceil(waitMs / 60_000);
+    return { status: 429, error: `Too many failed attempts. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`, retryAfter: String(Math.ceil(waitMs / 1000)) };
   }
+  if (!loginLimiter.tryAcquire()) return { status: 429, error: 'Another attempt is being checked. Try again in a moment.', retryAfter: '2' };
+  try {
+    return await check();
+  } finally {
+    loginLimiter.release();
+  }
+}
+
+function newPasswordProblem(password: string, confirm: string) {
+  return passwordProblem(password) ?? (password === confirm ? undefined : 'The two passwords do not match.');
+}
+
+/** `/login`: the sign-in form. */
+async function loginRoute(req: IncomingMessage, res: ServerResponse, url: URL) {
+  const mode = auth;
   const next = safeNext(url.searchParams.get('next'));
-  if (url.pathname === '/logout') {
-    if (req.method !== 'POST') return respond(res, 405, { error: 'method_not_allowed' });
-    if (!sameOrigin(req, url)) return respond(res, 403, { error: 'invalid_origin' });
-    const session = currentSession(req);
-    if (session) revokedSessions.revoke(session.nonce, session.expires);
-    res.writeHead(303, { location: '/login', 'cache-control': 'no-store', 'set-cookie': sessionCookie(cookieName, '', 0, secureCookie) });
-    res.end();
-    return;
+  if (mode.kind === 'setup') {
+    if (req.method === 'GET') return redirect(res, '/setup' + (next === '/' ? '' : '?next=' + encodeURIComponent(next)));
+    return respond(res, 409, { error: 'setup_required' });
   }
+  if (mode.kind !== 'password') return respond(res, 404, { error: 'route_not_found' });
   if (req.method === 'GET') {
-    if (currentSession(req)) {
-      res.writeHead(303, { location: next, 'cache-control': 'no-store' });
-      res.end();
-      return;
-    }
-    return await sendSignInPage(res, 200, { next });
+    if (currentSession(req)) return redirect(res, next);
+    return await sendPage(res, 200, (stylesheet) => signInPage({ stylesheet, next }));
   }
   if (req.method !== 'POST') return respond(res, 405, { error: 'method_not_allowed' });
   if (!sameOrigin(req, url)) return respond(res, 403, { error: 'invalid_origin' });
@@ -490,45 +518,139 @@ async function signInRoute(req: IncomingMessage, res: ServerResponse, url: URL) 
   const username = (form.get('username') ?? '').trim().slice(0, 64);
   const password = form.get('password') ?? '';
   const destination = safeNext(form.get('next'));
-  const waitMs = loginLimiter.retryAfterMs();
-  if (waitMs > 0) {
-    const minutes = Math.ceil(waitMs / 60_000);
-    return await sendSignInPage(res, 429, { next: destination, username, error: `Too many failed sign-ins. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.` }, { 'retry-after': String(Math.ceil(waitMs / 1000)) });
-  }
-  if (!loginLimiter.tryAcquire()) {
-    return await sendSignInPage(res, 429, { next: destination, username, error: 'Another sign-in is being checked. Try again in a moment.' }, { 'retry-after': '2' });
-  }
-  let valid: boolean;
-  try {
+  const outcome = await limited(async () => {
     // The password is always checked, so a wrong username takes as long as a wrong password.
-    const passwordValid = await verifyPassword(password, auth.passwordHash);
-    valid = constantTimeEqual(username, auth.username) && passwordValid;
-  } finally {
-    loginLimiter.release();
-  }
-  if (!valid) {
+    const passwordValid = await verifyPassword(password, mode.passwordHash);
+    if (constantTimeEqual(username, mode.username) && passwordValid) return { status: 'ok' };
     loginLimiter.fail();
     console.warn('Dashboard sign-in failed.');
-    return await sendSignInPage(res, 401, { next: destination, username, error: 'The username or password is wrong.' });
+    return error(401, 'The username or password is wrong.');
+  });
+  if (outcome.status !== 'ok') {
+    return await sendPage(res, outcome.status, (stylesheet) => signInPage({ stylesheet, next: destination, username, message: { tone: 'error', text: outcome.error } }), outcome.retryAfter ? { 'retry-after': outcome.retryAfter } : {});
   }
   loginLimiter.succeed();
-  res.writeHead(303, {
-    location: destination, 'cache-control': 'no-store',
-    'set-cookie': sessionCookie(cookieName, issueSession(auth), Math.floor(auth.sessionMs / 1000), secureCookie),
-  });
-  res.end();
+  redirect(res, destination, { 'set-cookie': signedInCookie(mode) });
 }
+
+/** `/setup`: create the first account with the one-time code from the worker log. */
+async function setupRoute(req: IncomingMessage, res: ServerResponse, url: URL) {
+  const mode = auth;
+  if (mode.kind === 'password') {
+    // Setup is refused for good once an account exists.
+    if (req.method === 'GET') return redirect(res, '/login');
+    return respond(res, 409, { error: 'account_exists' });
+  }
+  if (mode.kind !== 'setup' || !setupCode) return respond(res, 404, { error: 'route_not_found' });
+  const next = safeNext(url.searchParams.get('next'));
+  if (req.method === 'GET') {
+    if (!setupCode.usable()) return await sendPage(res, 410, (stylesheet) => setupPage({ stylesheet, next, expired: true }));
+    return await sendPage(res, 200, (stylesheet) => setupPage({ stylesheet, next }));
+  }
+  if (req.method !== 'POST') return respond(res, 405, { error: 'method_not_allowed' });
+  if (!sameOrigin(req, url)) return respond(res, 403, { error: 'invalid_origin' });
+  const form = await readForm(req);
+  const code = form.get('code') ?? '';
+  const username = (form.get('username') ?? '').trim();
+  const password = form.get('password') ?? '';
+  const confirm = form.get('confirm') ?? '';
+  const destination = safeNext(form.get('next'));
+  if (!setupCode.usable()) return await sendPage(res, 410, (stylesheet) => setupPage({ stylesheet, next: destination, expired: true }));
+  let created: PasswordMode | undefined;
+  const outcome = await limited(async () => {
+    if (auth.kind !== 'setup') return error(409, 'An account already exists. Sign in instead.');
+    if (!setupCode.matches(code)) {
+      loginLimiter.fail();
+      console.warn('Dashboard setup was tried with a wrong or expired setup code.');
+      return error(401, 'The setup code is wrong. Copy it from the worker log.');
+    }
+    if (!usernamePattern.test(username)) return error(400, `That username will not work. ${usernameRule}`);
+    const problem = newPasswordProblem(password, confirm);
+    if (problem) return error(400, problem);
+    const account = { username, passwordHash: await hashPassword(password), sessionSecret: newSessionSecret() };
+    if (!createAccount(accountFile, account)) return error(409, 'An account already exists. Sign in instead.');
+    setupCode.consume();
+    loginLimiter.succeed();
+    const next = authFromEnv(process.env, { demo, stored: loadAccount(accountFile) });
+    auth = next;
+    if (next.kind !== 'password') return error(500, 'The account was saved but could not be read back. Check the worker log.');
+    created = next;
+    console.info(`Dashboard account "${username}" created in ${accountFile}. The setup code is used up.`);
+    return { status: 'ok' };
+  });
+  if (outcome.status === 'ok' && created) return redirect(res, destination, { 'set-cookie': signedInCookie(created) });
+  if (outcome.status === 409) return respond(res, 409, { error: 'account_exists' });
+  const failure = outcome.status === 'ok' ? { status: 500, error: 'Setup failed.' } : outcome;
+  await sendPage(res, failure.status, (stylesheet) => setupPage({ stylesheet, next: destination, username, message: { tone: 'error', text: failure.error } }), 'retryAfter' in failure && failure.retryAfter ? { 'retry-after': failure.retryAfter } : {});
+}
+
+/** `/account/password`: change the password of the browser-created account. */
+async function changePasswordRoute(req: IncomingMessage, res: ServerResponse, url: URL) {
+  const mode = auth;
+  if (mode.kind === 'open' || mode.kind === 'external') return respond(res, 404, { error: 'route_not_found' });
+  if (mode.kind !== 'password' || !currentSession(req)) return await refuse(req, res, url);
+  const page = (status: number, message?: PageMessage, headers: Record<string, string> = {}) =>
+    sendPage(res, status, (stylesheet) => changePasswordPage({ stylesheet, username: mode.username, managedByEnv: mode.source === 'env', message }), headers);
+  if (req.method === 'GET') {
+    return await page(200, url.searchParams.get('changed') === '1' ? { tone: 'success', text: 'Password changed. Every other session is signed out.' } : undefined);
+  }
+  if (req.method !== 'POST') return respond(res, 405, { error: 'method_not_allowed' });
+  if (!sameOrigin(req, url)) return respond(res, 403, { error: 'invalid_origin' });
+  if (mode.source === 'env') return await page(409);
+  const form = await readForm(req);
+  const current = form.get('current') ?? '';
+  const password = form.get('password') ?? '';
+  const confirm = form.get('confirm') ?? '';
+  let changed: PasswordMode | undefined;
+  const outcome = await limited(async () => {
+    if (!await verifyPassword(current, mode.passwordHash)) {
+      loginLimiter.fail();
+      return error(401, 'The current password is wrong.');
+    }
+    const problem = newPasswordProblem(password, confirm);
+    if (problem) return error(400, problem);
+    // A new session secret makes every cookie signed with the old one invalid.
+    replaceAccount(accountFile, { username: mode.username, passwordHash: await hashPassword(password), sessionSecret: newSessionSecret() });
+    const next = authFromEnv(process.env, { demo, stored: loadAccount(accountFile) });
+    auth = next;
+    if (next.kind !== 'password') return error(500, 'The new password was saved but could not be read back. Check the worker log.');
+    changed = next;
+    console.info('Dashboard password changed; every earlier session is signed out.');
+    return { status: 'ok' };
+  });
+  if (outcome.status !== 'ok' || !changed) {
+    if (outcome.status === 'ok') return await page(500, { tone: 'error', text: 'The password could not be changed.' });
+    return await page(outcome.status, { tone: 'error', text: outcome.error }, outcome.retryAfter ? { 'retry-after': outcome.retryAfter } : {});
+  }
+  redirect(res, '/account/password?changed=1', { 'set-cookie': signedInCookie(changed) });
+}
+
+/** `/logout`: forget this session and clear the cookie. */
+async function logoutRoute(req: IncomingMessage, res: ServerResponse, url: URL) {
+  if (auth.kind === 'open' || auth.kind === 'external') return respond(res, 404, { error: 'route_not_found' });
+  if (req.method !== 'POST') return respond(res, 405, { error: 'method_not_allowed' });
+  if (!sameOrigin(req, url)) return respond(res, 403, { error: 'invalid_origin' });
+  const session = currentSession(req);
+  if (session) revokedSessions.revoke(session.nonce, session.expires);
+  redirect(res, '/login', { 'set-cookie': sessionCookie(cookieName, '', 0, secureCookie) });
+}
+
+const accountRoutes: Record<string, (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<void>> = {
+  '/login': loginRoute, '/setup': setupRoute, '/logout': logoutRoute, '/account/password': changePasswordRoute,
+};
 
 /** Answers a request that has no valid session. */
 async function refuse(req: IncomingMessage, res: ServerResponse, url: URL) {
-  if (auth.kind === 'closed') {
-    if (req.method === 'GET' && !url.pathname.startsWith('/api/')) return await sendSignInPage(res, 503, { next: '/', unavailable: auth.reason });
+  const mode = auth;
+  const page = req.method === 'GET' && !url.pathname.startsWith('/api/');
+  if (mode.kind === 'closed') {
+    if (page) return await sendPage(res, 503, (stylesheet) => unavailablePage({ stylesheet, reason: mode.reason }));
     return respond(res, 503, { error: 'dashboard_auth_not_configured' });
   }
-  if (req.method === 'GET' && !url.pathname.startsWith('/api/')) {
-    res.writeHead(303, { location: '/login?next=' + encodeURIComponent(url.pathname + url.search), 'cache-control': 'no-store' });
-    res.end();
-    return;
+  if (page) {
+    const next = url.pathname + url.search;
+    const target = mode.kind === 'setup' ? '/setup' : '/login';
+    return redirect(res, next === '/' ? target : `${target}?next=${encodeURIComponent(next)}`);
   }
   return respond(res, 401, { error: 'unauthenticated' });
 }
@@ -545,10 +667,11 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   res.setHeader('referrer-policy', 'no-referrer');
   // The badge is public by design: it carries no path, title or source text.
   if (url.pathname.startsWith('/badge/')) return await badge(req, res, url);
-  if (url.pathname === '/login' || url.pathname === '/logout') return await signInRoute(req, res, url);
-  // The stylesheet and fonts hold no review data; the sign-in page needs them before sign-in.
+  const accountRoute = Object.hasOwn(accountRoutes, url.pathname) ? accountRoutes[url.pathname] : undefined;
+  if (accountRoute) return await accountRoute(req, res, url);
+  // The stylesheet and fonts hold no review data; the account pages need them before sign-in.
   const openAsset = req.method === 'GET' && publicAsset.test(url.pathname);
-  if (auth.kind === 'closed' && !openAsset) return await refuse(req, res, url);
+  if ((auth.kind === 'closed' || auth.kind === 'setup') && !openAsset) return await refuse(req, res, url);
   if (auth.kind === 'password' && !openAsset && !currentSession(req)) return await refuse(req, res, url);
   if (url.pathname.startsWith('/api/')) return await api(req, res, url);
   if (req.method !== 'GET') return respond(res, 405, { error: 'method_not_allowed' });
@@ -556,7 +679,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (asset !== dist && !asset.startsWith(dist + sep)) return respond(res, 404, { error: 'route_not_found' });
   const info = await stat(asset).catch(() => null);
   if (openAsset && !info?.isFile()) return respond(res, 404, { error: 'route_not_found' });
-  const file =info?.isFile() ? asset : resolve(dist, 'index.html');
+  const file = info?.isFile() ? asset : resolve(dist, 'index.html');
   const body = await readFile(file).catch(() => null);
   if (!body) return respond(res, 503, { error: 'dashboard_build_missing' });
   res.writeHead(200, { 'content-type': contentTypes[extname(file)] ?? 'application/octet-stream' });
@@ -573,7 +696,14 @@ const server = createServer((req, res) => {
 server.listen(port, host, () => {
   console.info(`Review dashboard listening on http://${host}:${port}${demo ? ' (demo)' : ''}`);
   if (!demo && !configured) console.info('Worker is paused until Convex and GitHub App settings are configured.');
-  if (auth.kind === 'password') console.info('Dashboard sign-in is required.');
+  if (auth.kind === 'password') console.info(`Dashboard sign-in is required (account from ${auth.source === 'env' ? 'DASHBOARD_* variables' : accountFile}).`);
+  if (auth.kind === 'setup' && setupCode) {
+    console.info([
+      'No dashboard account exists yet. Open the dashboard, choose "Create your account" and enter this code.',
+      `Dashboard setup code: ${setupCode.display()}`,
+      'It works once and expires in 1 hour; restart the worker for a new one.',
+    ].join('\n'));
+  }
   if (auth.kind === 'external') console.info('Dashboard sign-in is left to the proxy in front of this worker (DASHBOARD_AUTH=external).');
   if (auth.kind === 'closed') console.error(`Dashboard sign-in is not working, so the dashboard is closed: ${auth.reason}`);
   // Reading the embedding settings at startup reports an invalid setting, and a key that would be sent over

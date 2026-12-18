@@ -61,14 +61,31 @@ describe('password hashes', () => {
 });
 
 describe('authFromEnv', () => {
-  it('keeps loopback-only dashboards open when nothing is configured', () => {
-    expect(authFromEnv({})).toEqual({ kind: 'open' });
+  it('asks for first-run setup when a live worker has no account', () => {
+    expect(authFromEnv({}).kind).toBe('setup');
+    expect(authFromEnv({}, { stored: { status: 'missing' } }).kind).toBe('setup');
   });
 
-  it('fails closed when the dashboard is exposed without sign-in', () => {
-    expect(authFromEnv({ DASHBOARD_ALLOWED_HOSTS: 'dash.example.com' }).kind).toBe('closed');
-    expect(authFromEnv({ DASHBOARD_HTTPS_PROXY: 'true' }).kind).toBe('closed');
-    expect(authFromEnv({ PUBLIC_URL: 'https://reviews.example.com' }).kind).toBe('closed');
+  it('keeps the demo open on loopback, but not when it is exposed or asked for accounts', () => {
+    expect(authFromEnv({}, { demo: true })).toEqual({ kind: 'open' });
+    expect(authFromEnv({ DASHBOARD_ALLOWED_HOSTS: 'dash.example.com' }, { demo: true }).kind).toBe('setup');
+    expect(authFromEnv({ DASHBOARD_HTTPS_PROXY: 'true' }, { demo: true }).kind).toBe('setup');
+    expect(authFromEnv({ PUBLIC_URL: 'https://reviews.example.com' }, { demo: true }).kind).toBe('setup');
+    expect(authFromEnv({ DASHBOARD_AUTH: 'password' }, { demo: true }).kind).toBe('setup');
+  });
+
+  it('uses the account file, and fails closed when it is damaged', async () => {
+    const account = { username: 'owner', passwordHash: await hashPassword('correct horse', fast), sessionSecret: 'k'.repeat(43) };
+    const mode = authFromEnv({}, { stored: { status: 'ok', account } });
+    expect(mode.kind === 'password' && mode.source).toBe('file');
+    expect(authFromEnv({}, { stored: { status: 'invalid', reason: 'broken' } })).toEqual({ kind: 'closed', reason: 'broken' });
+  });
+
+  it('lets the DASHBOARD_* variables override the account file', async () => {
+    const account = { username: 'file-user', passwordHash: await hashPassword('correct horse', fast), sessionSecret: 'k'.repeat(43) };
+    const env = { DASHBOARD_USERNAME: 'env-user', DASHBOARD_PASSWORD_HASH: await hashPassword('correct horse', fast), DASHBOARD_SESSION_SECRET: secret };
+    const mode = authFromEnv(env, { stored: { status: 'ok', account } });
+    expect(mode.kind === 'password' && [mode.source, mode.username]).toEqual(['env', 'env-user']);
   });
 
   it('fails closed when sign-in is only half configured', async () => {
@@ -76,7 +93,6 @@ describe('authFromEnv', () => {
     expect(authFromEnv({ DASHBOARD_USERNAME: 'owner', DASHBOARD_PASSWORD_HASH: 'hunter22', DASHBOARD_SESSION_SECRET: secret }).kind).toBe('closed');
     const hash = await hashPassword('correct horse', fast);
     expect(authFromEnv({ DASHBOARD_USERNAME: 'owner', DASHBOARD_PASSWORD_HASH: hash, DASHBOARD_SESSION_SECRET: 'short' }).kind).toBe('closed');
-    expect(authFromEnv({ DASHBOARD_AUTH: 'password' }).kind).toBe('closed');
     expect(authFromEnv({ DASHBOARD_AUTH: 'nonsense' }).kind).toBe('closed');
   });
 
