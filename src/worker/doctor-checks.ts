@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { z } from 'zod';
 import {
   coordinatorConfig, defaultModel, githubConfig, minimumWebhookSecretLength, parseProviderName,
@@ -406,16 +407,16 @@ function modelFix(probe: ModelProbe, error: unknown) {
 
 export interface DataDirProbe {
   dir: string;
-  write(path: string, content: string): void;
+  createExclusive(path: string, content: string): void;
   remove(path: string): void;
 }
 
 /** DATA_DIR must exist, be a directory and be writable by this user. */
 export function checkDataDir(probe: DataDirProbe): CheckResult {
   const name = 'data directory';
-  const file = `${probe.dir}/.doctor-probe`;
+  const file = `${probe.dir}/.doctor-probe-${randomUUID()}`;
   try {
-    probe.write(file, 'doctor');
+    probe.createExclusive(file, 'doctor');
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code ?? 'unwritable';
     return fail(

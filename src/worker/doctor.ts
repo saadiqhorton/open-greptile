@@ -119,7 +119,7 @@ if (providerName) {
 // 7. The worker's own filesystem, port and build.
 report(checkDataDir({
   dir: resolve(env.DATA_DIR ?? '.data'),
-  write: (path, content) => writeFileSync(path, content, { mode: 0o600 }),
+  createExclusive: (path, content) => writeFileSync(path, content, { mode: 0o600, flag: 'wx' }),
   remove: (path) => rmSync(path, { force: true }),
 }));
 const dashboardHost = env.DASHBOARD_HOST ?? '127.0.0.1';
