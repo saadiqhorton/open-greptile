@@ -22,6 +22,11 @@ import { slowReviewMs, summarizeTimings, timingStats } from './timings.ts';
 import { repoKey, type Job } from './types.ts';
 import { ReviewPolicy } from '../review/policy.ts';
 import { policyPreview } from '../review/preview.ts';
+import {
+  authFromEnv, constantTimeEqual, issueSession, LoginLimiter, readCookie, readSession, RevokedSessions, safeNext,
+  sessionCookie, sessionCookieName, verifyPassword,
+} from './auth.ts';
+import { signInPage, stylesheetFrom } from './sign-in-page.ts';
 
 const demo = process.argv.includes('--demo');
 const host = process.env.DASHBOARD_HOST ?? '127.0.0.1';
@@ -39,6 +44,13 @@ if (publicUrl) {
     console.warn('PUBLIC_URL is not a valid URL; badge embeds stay disabled.');
   }
 }
+// Dashboard sign-in (see auth.ts). Exposed without a working sign-in, the dashboard fails closed.
+const auth = authFromEnv(process.env);
+const secureCookie = process.env.DASHBOARD_HTTPS_PROXY === 'true';
+const cookieName = sessionCookieName(secureCookie);
+const revokedSessions = new RevokedSessions();
+const loginLimiter = new LoginLimiter();
+const publicAsset = /^\/assets\/[\w-]+\.(?:css|woff2)$/;
 const badgeCache = new BadgeCache();
 const dist = resolve('dist');
 const stop = new AbortController();
@@ -142,7 +154,10 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     const enriched = demo ? page : await Promise.all(page.map(async (job, index) => {
       try { return { ...job, ...await pullRequestSummary(job, index < historyPageSize ? 60_000 : 600_000) }; } catch { return job; }
     }));
-    return respond(res, 200, { jobs: enriched, hasMore: jobs.length > limit, worker: { mode: defaultMode, provider: defaultProvider, active: demo || configured, configured, demo } });
+    return respond(res, 200, {
+      jobs: enriched, hasMore: jobs.length > limit,
+      worker: { mode: defaultMode, provider: defaultProvider, active: demo || configured, configured, demo, ...(auth.kind === 'password' ? { signedIn: auth.username } : {}) },
+    });
   }
   if (method === 'GET' && path === '/api/stats') {
     // Stage timings are measured and stored on this worker (P2-01). Percentiles
@@ -408,6 +423,116 @@ async function badge(req: IncomingMessage, res: ServerResponse, url: URL) {
   res.end(value.body);
 }
 
+function currentSession(req: IncomingMessage) {
+  if (auth.kind !== 'password') return undefined;
+  const session = readSession(auth, readCookie(req.headers.cookie, cookieName));
+  return session && !revokedSessions.has(session.nonce) ? session : undefined;
+}
+
+/** A state-changing sign-in request must come from this origin. */
+function sameOrigin(req: IncomingMessage, url: URL) {
+  const origin = req.headers.origin;
+  if (origin && origin !== 'null') return origin === url.origin;
+  // A form POST under `referrer-policy: no-referrer` may send `Origin: null`; the
+  // browser-set Sec-Fetch-Site header still proves the request came from this page.
+  return req.headers['sec-fetch-site'] === 'same-origin';
+}
+
+/** Read per request, like index.html itself, so a rebuild's new hashed name is picked up. */
+async function signInStylesheet() {
+  return stylesheetFrom(await readFile(resolve(dist, 'index.html'), 'utf8').catch(() => undefined));
+}
+
+async function sendSignInPage(res: ServerResponse, status: number, options: Omit<Parameters<typeof signInPage>[0], 'stylesheet'>, headers: Record<string, string> = {}) {
+  res.writeHead(status, {
+    'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
+    'content-security-policy': "default-src 'none'; style-src 'self'; font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    // Keep the Origin header on the form POST (no-referrer can turn it into "null").
+    'referrer-policy': 'same-origin',
+    ...headers,
+  });
+  res.end(signInPage({ ...options, stylesheet: await signInStylesheet() }));
+}
+
+async function readForm(req: IncomingMessage) {
+  if (!req.headers['content-type']?.startsWith('application/x-www-form-urlencoded')) throw new WorkerError('invalid_request');
+  return new URLSearchParams((await rawBody(req, 8_192)).toString('utf8'));
+}
+
+/** `/login` and `/logout`. */
+async function signInRoute(req: IncomingMessage, res: ServerResponse, url: URL) {
+  if (auth.kind === 'open' || auth.kind === 'external') return respond(res, 404, { error: 'route_not_found' });
+  if (auth.kind === 'closed') {
+    if (req.method === 'GET' && url.pathname === '/login') return await sendSignInPage(res, 503, { next: '/', unavailable: auth.reason });
+    return respond(res, 503, { error: 'dashboard_auth_not_configured' });
+  }
+  const next = safeNext(url.searchParams.get('next'));
+  if (url.pathname === '/logout') {
+    if (req.method !== 'POST') return respond(res, 405, { error: 'method_not_allowed' });
+    if (!sameOrigin(req, url)) return respond(res, 403, { error: 'invalid_origin' });
+    const session = currentSession(req);
+    if (session) revokedSessions.revoke(session.nonce, session.expires);
+    res.writeHead(303, { location: '/login', 'cache-control': 'no-store', 'set-cookie': sessionCookie(cookieName, '', 0, secureCookie) });
+    res.end();
+    return;
+  }
+  if (req.method === 'GET') {
+    if (currentSession(req)) {
+      res.writeHead(303, { location: next, 'cache-control': 'no-store' });
+      res.end();
+      return;
+    }
+    return await sendSignInPage(res, 200, { next });
+  }
+  if (req.method !== 'POST') return respond(res, 405, { error: 'method_not_allowed' });
+  if (!sameOrigin(req, url)) return respond(res, 403, { error: 'invalid_origin' });
+  const form = await readForm(req);
+  const username = (form.get('username') ?? '').trim().slice(0, 64);
+  const password = form.get('password') ?? '';
+  const destination = safeNext(form.get('next'));
+  const waitMs = loginLimiter.retryAfterMs();
+  if (waitMs > 0) {
+    const minutes = Math.ceil(waitMs / 60_000);
+    return await sendSignInPage(res, 429, { next: destination, username, error: `Too many failed sign-ins. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.` }, { 'retry-after': String(Math.ceil(waitMs / 1000)) });
+  }
+  if (!loginLimiter.tryAcquire()) {
+    return await sendSignInPage(res, 429, { next: destination, username, error: 'Another sign-in is being checked. Try again in a moment.' }, { 'retry-after': '2' });
+  }
+  let valid: boolean;
+  try {
+    // The password is always checked, so a wrong username takes as long as a wrong password.
+    const passwordValid = await verifyPassword(password, auth.passwordHash);
+    valid = constantTimeEqual(username, auth.username) && passwordValid;
+  } finally {
+    loginLimiter.release();
+  }
+  if (!valid) {
+    loginLimiter.fail();
+    console.warn('Dashboard sign-in failed.');
+    return await sendSignInPage(res, 401, { next: destination, username, error: 'The username or password is wrong.' });
+  }
+  loginLimiter.succeed();
+  res.writeHead(303, {
+    location: destination, 'cache-control': 'no-store',
+    'set-cookie': sessionCookie(cookieName, issueSession(auth), Math.floor(auth.sessionMs / 1000), secureCookie),
+  });
+  res.end();
+}
+
+/** Answers a request that has no valid session. */
+async function refuse(req: IncomingMessage, res: ServerResponse, url: URL) {
+  if (auth.kind === 'closed') {
+    if (req.method === 'GET' && !url.pathname.startsWith('/api/')) return await sendSignInPage(res, 503, { next: '/', unavailable: auth.reason });
+    return respond(res, 503, { error: 'dashboard_auth_not_configured' });
+  }
+  if (req.method === 'GET' && !url.pathname.startsWith('/api/')) {
+    res.writeHead(303, { location: '/login?next=' + encodeURIComponent(url.pathname + url.search), 'cache-control': 'no-store' });
+    res.end();
+    return;
+  }
+  return respond(res, 401, { error: 'unauthenticated' });
+}
+
 async function handle(req: IncomingMessage, res: ServerResponse) {
   if (new URL(req.url ?? '/', 'http://worker').pathname === '/github/webhook') return await webhook(req, res);
   const host = req.headers.host?.toLowerCase();
@@ -418,13 +543,20 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   res.setHeader('x-frame-options', 'DENY');
   res.setHeader('x-content-type-options', 'nosniff');
   res.setHeader('referrer-policy', 'no-referrer');
-  if (url.pathname.startsWith('/api/')) return await api(req, res, url);
+  // The badge is public by design: it carries no path, title or source text.
   if (url.pathname.startsWith('/badge/')) return await badge(req, res, url);
+  if (url.pathname === '/login' || url.pathname === '/logout') return await signInRoute(req, res, url);
+  // The stylesheet and fonts hold no review data; the sign-in page needs them before sign-in.
+  const openAsset = req.method === 'GET' && publicAsset.test(url.pathname);
+  if (auth.kind === 'closed' && !openAsset) return await refuse(req, res, url);
+  if (auth.kind === 'password' && !openAsset && !currentSession(req)) return await refuse(req, res, url);
+  if (url.pathname.startsWith('/api/')) return await api(req, res, url);
   if (req.method !== 'GET') return respond(res, 405, { error: 'method_not_allowed' });
   const asset = resolve(dist, '.' + url.pathname);
   if (asset !== dist && !asset.startsWith(dist + sep)) return respond(res, 404, { error: 'route_not_found' });
   const info = await stat(asset).catch(() => null);
-  const file = info?.isFile() ? asset : resolve(dist, 'index.html');
+  if (openAsset && !info?.isFile()) return respond(res, 404, { error: 'route_not_found' });
+  const file =info?.isFile() ? asset : resolve(dist, 'index.html');
   const body = await readFile(file).catch(() => null);
   if (!body) return respond(res, 503, { error: 'dashboard_build_missing' });
   res.writeHead(200, { 'content-type': contentTypes[extname(file)] ?? 'application/octet-stream' });
@@ -441,6 +573,9 @@ const server = createServer((req, res) => {
 server.listen(port, host, () => {
   console.info(`Review dashboard listening on http://${host}:${port}${demo ? ' (demo)' : ''}`);
   if (!demo && !configured) console.info('Worker is paused until Convex and GitHub App settings are configured.');
+  if (auth.kind === 'password') console.info('Dashboard sign-in is required.');
+  if (auth.kind === 'external') console.info('Dashboard sign-in is left to the proxy in front of this worker (DASHBOARD_AUTH=external).');
+  if (auth.kind === 'closed') console.error(`Dashboard sign-in is not working, so the dashboard is closed: ${auth.reason}`);
   // Reading the embedding settings at startup reports an invalid setting, and a key that would be sent over
   // cleartext http, before the first review instead of on it (T11).
   configuredEmbedder();

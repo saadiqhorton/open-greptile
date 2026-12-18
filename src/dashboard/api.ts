@@ -28,6 +28,8 @@ export interface Worker {
   active: boolean;
   configured: boolean;
   demo?: boolean;
+  /** The signed-in username, present only when the worker requires sign-in. */
+  signedIn?: string;
 }
 
 export interface History {
@@ -133,6 +135,11 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init);
   if (!response.ok) {
     const body = await response.json().catch(() => ({})) as { error?: string };
+    if (response.status === 401 && body.error === "unauthenticated") {
+      // The session expired or was signed out elsewhere: go back through sign-in to this same view.
+      window.location.assign(`/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`);
+      throw new Error("Your session ended. Sign in again to continue.");
+    }
     const messages: Record<string, string> = {
       review_not_found: "This review is unavailable on this worker.",
       job_not_found: "This review job is no longer available.",
@@ -141,7 +148,8 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
       chat_unavailable: "The PR chat could not reach the review provider. Check provider credentials and retry.",
       tour_unavailable: "The code tour could not be generated. Check provider credentials and retry.",
       stale_revision: "This pull request has new commits. Rerun the review before using its chat or tour.",
-      preview_unavailable: "The rule tester could not read this repository's configuration. Check that the worker can reach GitHub for it, then retry.",
+      dashboard_auth_not_configured: "Sign-in is not configured on this worker, so the dashboard is closed.",
+      preview_unavailable:"The rule tester could not read this repository's configuration. Check that the worker can reach GitHub for it, then retry.",
     };
     throw new Error(messages[body.error ?? ""] ?? `The worker returned HTTP ${response.status}.`);
   }

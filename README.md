@@ -162,13 +162,26 @@ docker compose -f compose.yaml -f compose.live.yaml up -d --build
 
 `docker compose down -v` removes containers and volumes but **not** the image. Use `docker compose down -v --rmi local` to reclaim the 2.6 GB as well.
 
-Use the local dashboard through an SSH tunnel, or place it behind your own authenticated reverse proxy.
+Use the local dashboard through an SSH tunnel, or turn on the built-in [dashboard sign-in](#dashboard-sign-in) before you put it behind a reverse proxy.
 
 ```sh
 ssh -L 4311:127.0.0.1:4311 your-worker-host
 ```
 
-For proxy hosting, preserve the public Host header, set `DASHBOARD_ALLOWED_HOSTS` to that host, and enable `DASHBOARD_HTTPS_PROXY=true` when the proxy serves HTTPS. Expose only `/github/webhook` publicly: that route validates GitHub's HMAC signature before processing the event, and the dashboard stays private.
+For proxy hosting, preserve the public Host header, set `DASHBOARD_ALLOWED_HOSTS` to that host, and enable `DASHBOARD_HTTPS_PROXY=true` when the proxy serves HTTPS. `/github/webhook` validates GitHub's HMAC signature before processing the event and needs no sign-in.
+
+### Dashboard sign-in
+
+The worker has its own sign-in: one account, a password stored only as an scrypt hash, and an HttpOnly, `SameSite=Strict` session cookie signed with HMAC-SHA256 (`Secure` and `__Host-` prefixed when `DASHBOARD_HTTPS_PROXY=true`). It needs no extra service and no database.
+
+```sh
+npm run dashboard:password          # asks twice, prints DASHBOARD_PASSWORD_HASH; at least 8 characters
+openssl rand -hex 32                # DASHBOARD_SESSION_SECRET
+```
+
+Put `DASHBOARD_USERNAME`, `DASHBOARD_PASSWORD_HASH` and `DASHBOARD_SESSION_SECRET` in `.env` (`DASHBOARD_SESSION_HOURS` is optional, default 12). With them set, every dashboard page and `/api/` route requires sign-in, on loopback too: pages redirect to `/login`, API calls answer `401 unauthenticated`. `/github/webhook` and the `/badge/` images stay public. Ten failed sign-ins within 15 minutes pause sign-in for the rest of that window, worker-wide, and a sign-out is remembered until the worker restarts; to end every session at once, change the secret.
+
+**Exposed dashboards fail closed.** With no sign-in configured, the dashboard works on loopback exactly as before. As soon as `DASHBOARD_ALLOWED_HOSTS`, `DASHBOARD_HTTPS_PROXY=true` or `PUBLIC_URL` is set, or any sign-in variable is set but invalid, every dashboard route answers `503 dashboard_auth_not_configured` and the startup log names the missing piece. If an authenticating proxy already guards the dashboard, `DASHBOARD_AUTH=external` turns the built-in sign-in off.
 
 ## First-run traps
 
