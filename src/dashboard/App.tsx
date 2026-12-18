@@ -97,7 +97,7 @@ export function App() {
       <aside className="side-nav">
         <div className="brand"><span aria-hidden="true" className="brand-mark" />Open Greptile</div>
         <nav className="side-nav-links" aria-label="Dashboard">{nav}</nav>
-        <div className="side-nav-footer"><WorkerStatus worker={history?.worker} connectionProblem={Boolean(error)} /><span className="nav-hint"><span>Hide sidebar</span><kbd>⌘B</kbd></span><span className="privacy-note">Review data stays with this instance.</span></div>
+        <div className="side-nav-footer"><WorkerStatus worker={history?.worker} connectionProblem={Boolean(error)} />{history?.worker.signedIn && <form className="signed-in" method="post" action="/logout"><span>Signed in as <strong>{history.worker.signedIn}</strong></span><span className="signed-in-actions"><a className="button" href="/account/password">Change password</a><button className="button" type="submit">Sign out</button></span></form>}<span className="nav-hint"><span>Hide sidebar</span><kbd>⌘B</kbd></span><span className="privacy-note">Review data stays with this instance.</span></div>
       </aside>
       <main className="workspace" id="main" data-page={page}>
         <header className="top-bar">

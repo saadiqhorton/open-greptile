@@ -13,6 +13,7 @@
     "start": "node --env-file-if-exists=.env --experimental-strip-types src/worker/main.ts",
     "demo:free": "npm run build && node --experimental-strip-types src/worker/main.ts --demo",
     "doctor": "node --env-file-if-exists=.env --experimental-strip-types src/worker/doctor.ts",
+    "dashboard:password": "node --experimental-strip-types src/worker/dashboard-password.ts",
     "review": "node --env-file-if-exists=.env --experimental-strip-types src/worker/cli.ts",
     "convex:dev": "convex dev",
     "mcp:worker": "node --env-file-if-exists=.env --experimental-strip-types src/worker/mcp.ts",

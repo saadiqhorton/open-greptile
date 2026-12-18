@@ -162,13 +162,33 @@ docker compose -f compose.yaml -f compose.live.yaml up -d --build
 
 `docker compose down -v` removes containers and volumes but **not** the image. Use `docker compose down -v --rmi local` to reclaim the 2.6 GB as well.
 
-Use the local dashboard through an SSH tunnel, or place it behind your own authenticated reverse proxy.
+Use the local dashboard through an SSH tunnel, or turn on the built-in [dashboard sign-in](#dashboard-sign-in) before you put it behind a reverse proxy.
 
 ```sh
 ssh -L 4311:127.0.0.1:4311 your-worker-host
 ```
 
-For proxy hosting, preserve the public Host header, set `DASHBOARD_ALLOWED_HOSTS` to that host, and enable `DASHBOARD_HTTPS_PROXY=true` when the proxy serves HTTPS. Expose only `/github/webhook` publicly: that route validates GitHub's HMAC signature before processing the event, and the dashboard stays private.
+For proxy hosting, preserve the public Host header, set `DASHBOARD_ALLOWED_HOSTS` to that host, and enable `DASHBOARD_HTTPS_PROXY=true` when the proxy serves HTTPS. `/github/webhook` validates GitHub's HMAC signature before processing the event and needs no sign-in.
+
+### Dashboard sign-in
+
+The worker has its own sign-in: one account, a password stored only as an scrypt hash, and an HttpOnly, `SameSite=Strict` session cookie signed with HMAC-SHA256 (`Secure` and `__Host-` prefixed when `DASHBOARD_HTTPS_PROXY=true`). It needs no extra service and no database.
+
+**First visit.** A worker with no account prints a one-time setup code in its log when it starts:
+
+```text
+Dashboard setup code: ABCD-EFGH-JKMN
+```
+
+Every dashboard visit goes to **Create your account**. Enter that code, a username and a password (at least 8 characters, twice), and the worker signs you in. The code is never shown in the page or sent over the network, so whoever reaches the public hostname first cannot claim the dashboard without access to the worker's log. It works once and expires one hour after the start; restart the worker for a new one. Once an account exists, setup is refused.
+
+The account is stored in `DATA_DIR/dashboard-account.json` (`.data/` locally, the worker volume in Docker), mode `0600`: the username, the scrypt hash and a generated session secret. Nothing is written to `.env`. **Change password** in the sidebar asks for the current password and the new one twice; it generates a new session secret, so every other session is signed out. To start over, stop the worker, delete the file and start it again.
+
+With an account, every dashboard page and `/api/` route requires sign-in, on loopback too: pages redirect to `/login`, API calls answer `401 unauthenticated`. `/github/webhook` and the `/badge/` images stay public. Ten failed attempts (sign-in, setup code or current password) within 15 minutes pause them for the rest of that window, worker-wide. `DASHBOARD_SESSION_HOURS` sets the session length (default 12).
+
+**Environment override.** `DASHBOARD_USERNAME`, `DASHBOARD_PASSWORD_HASH` (from `npm run dashboard:password`) and `DASHBOARD_SESSION_SECRET` (`openssl rand -hex 32`) still work and take precedence over the file; that account's password is changed in `.env`, not in the browser.
+
+**Fails closed.** A damaged account file, or a sign-in variable that is set but invalid, closes every dashboard route with `503 dashboard_auth_not_configured`, and the startup log names the problem. The demo (`--demo`) stays credential-free on loopback; exposed through `DASHBOARD_ALLOWED_HOSTS`, `DASHBOARD_HTTPS_PROXY=true` or `PUBLIC_URL`, or with `DASHBOARD_AUTH=password`, it asks for an account like a live worker. If an authenticating proxy already guards the dashboard, `DASHBOARD_AUTH=external` turns the built-in sign-in off.
 
 ## First-run traps
 
