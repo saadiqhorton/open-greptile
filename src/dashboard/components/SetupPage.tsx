@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { errorMessage, setupRequest } from "../api";
-import type { SetupCheck, SetupField, SetupStatus } from "../api";
+import type { ModelOption, SetupCheck, SetupField, SetupStatus } from "../api";
+import { ModelPicker } from "./ModelPicker";
 
 type Tone = "success" | "attention" | "error" | "neutral";
 type Note = { tone: "error" | "success"; text: string };
@@ -9,7 +10,7 @@ type Note = { tone: "error" | "success"; text: string };
 const stepIds = ["model", "github", "token", "convex", "review"] as const;
 
 function sourceNote(field: SetupField | { source: SetupField["source"] }) {
-  return field.source === "env" ? <span className="setup-source">Set in .env, which overrides this page.</span> : null;
+  return field.source === "env" ? <span className="setup-source">Set in .env</span> : null;
 }
 
 /** A saved secret is never sent back, so the field says only that one is there. */
@@ -79,6 +80,20 @@ export function SetupPage({ onChanged }: { onChanged: () => void }) {
 
 type StepProps = { status: SetupStatus; onChanged: (next?: SetupStatus) => void };
 
+/**
+ * Says which settings of a step .env overrides, and why those fields are locked.
+ * Only variable names reach the browser, never values.
+ */
+function EnvWarning({ keys }: { keys: string[] }) {
+  if (!keys.length) return null;
+  return (
+    <p className="message warning-message" role="note">
+      {keys.join(", ")} {keys.length === 1 ? "is" : "are"} set in .env, which overrides this page, so {keys.length === 1 ? "that field is" : "those fields are"} locked.
+      To manage {keys.length === 1 ? "it" : "them"} here, remove {keys.length === 1 ? "that line" : "those lines"} from .env and restart the worker.
+    </p>
+  );
+}
+
 function ModelStep({ status, onChanged }: StepProps) {
   const { model, prefill } = status;
   const saved = model.provider.value;
@@ -91,7 +106,19 @@ function ModelStep({ status, onChanged }: StepProps) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<Note>();
   const keyField = provider === "openai" ? model.openaiKey : model.anthropicKey;
-  const locked = model.provider.source === "env";
+  const modelField = provider === "ollama" ? model.ollamaModel : provider === "openai" ? model.openaiModel : model.anthropicModel;
+  const providerLocked = model.provider.source === "env";
+  // Each field locks on its own: .env may set only some of them.
+  const editable = provider === "ollama"
+    ? [model.ollamaUrl.source, model.ollamaModel.source]
+    : [keyField.source, modelField.source];
+  const allLocked = providerLocked && editable.every((source) => source === "env");
+  const currentModel = provider === "ollama" ? ollamaModel : provider === "openai" ? openaiModel : anthropicModel;
+  const setCurrentModel = provider === "ollama" ? setOllamaModel : provider === "openai" ? setOpenaiModel : setAnthropicModel;
+  const loadModels = useCallback(async () => {
+    const { models } = await setupRequest<{ models: ModelOption[] }>("/api/setup/models", provider === "ollama" ? { provider, ollamaUrl } : { provider });
+    return models;
+  }, [provider, ollamaUrl]);
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
@@ -100,7 +127,7 @@ function ModelStep({ status, onChanged }: StepProps) {
     try {
       const body = provider === "ollama"
         ? { provider, ollamaUrl, model: ollamaModel }
-        : { provider, model: provider === "openai" ? openaiModel : anthropicModel, ...(apiKey ? { apiKey } : {}) };
+        : { provider, model: currentModel, ...(apiKey ? { apiKey } : {}) };
       onChanged(await setupRequest<SetupStatus>("/api/setup/model", body, "PUT"));
       setApiKey("");
       setNote({ tone: "success", text: "Saved. Press Test to ask the model a tiny review question." });
@@ -126,28 +153,34 @@ function ModelStep({ status, onChanged }: StepProps) {
   return (
     <Step id="model" number={1} title="Model provider" tone={saved ? "success" : "attention"} state={saved ? `${saved} · ${model.effectiveModel ?? ""}` : "Not set"}>
       <p className="subtle">The model that writes the reviews. Ollama runs on your own machine or network; OpenAI and Anthropic need an API key.</p>
-      {sourceNote(model.provider)}
+      <EnvWarning keys={status.envOverrides.model} />
       <form className="setup-form" onSubmit={(event) => void save(event)}>
-        <label>Provider
-          <select value={provider} disabled={locked || busy} onChange={(event) => setProvider(event.target.value as typeof provider)}>
+        <label><span className="setup-label">Provider {sourceNote(model.provider)}</span>
+          <select value={provider} disabled={providerLocked || busy} onChange={(event) => setProvider(event.target.value as typeof provider)}>
             <option value="ollama">Ollama</option>
             <option value="openai">OpenAI</option>
             <option value="anthropic">Anthropic</option>
           </select>
         </label>
         {provider === "ollama" ? (
-          <>
-            <label>Ollama address<input value={ollamaUrl} onChange={(event) => setOllamaUrl(event.target.value)} disabled={locked || busy || model.ollamaUrl.source === "env"} spellCheck={false} placeholder="http://192.168.1.100:11434" /></label>
-            <label>Model<input value={ollamaModel} onChange={(event) => setOllamaModel(event.target.value)} disabled={locked || busy || model.ollamaModel.source === "env"} spellCheck={false} /></label>
-          </>
+          <label><span className="setup-label">Ollama address {sourceNote(model.ollamaUrl)}</span><input value={ollamaUrl} onChange={(event) => setOllamaUrl(event.target.value)} disabled={busy || model.ollamaUrl.source === "env"} spellCheck={false} placeholder="http://192.168.1.100:11434" /></label>
         ) : (
-          <>
-            <label>API key<input type="password" autoComplete="off" value={apiKey} onChange={(event) => setApiKey(event.target.value)} disabled={locked || busy || keyField.source === "env"} placeholder={secretPlaceholder(keyField)} /></label>
-            <label>Model<input value={provider === "openai" ? openaiModel : anthropicModel} onChange={(event) => (provider === "openai" ? setOpenaiModel : setAnthropicModel)(event.target.value)} disabled={locked || busy} spellCheck={false} placeholder={provider === "openai" ? "gpt-5-mini" : "claude-sonnet-4-5"} /></label>
-          </>
+          <label><span className="setup-label">API key {sourceNote(keyField)}</span><input type="password" autoComplete="off" value={apiKey} onChange={(event) => setApiKey(event.target.value)} disabled={busy || keyField.source === "env"} placeholder={secretPlaceholder(keyField)} /></label>
         )}
+        <div className="setup-field-wide">
+          <ModelPicker
+            label="Model"
+            value={currentModel}
+            onChange={setCurrentModel}
+            load={loadModels}
+            disabled={busy}
+            locked={modelField.source === "env"}
+            reloadKey={`${provider}|${provider === "ollama" ? ollamaUrl : keyField.set ? "key" : "nokey"}`}
+          />
+          {sourceNote(modelField)}
+        </div>
         <div className="setup-actions">
-          <button className="button" type="submit" disabled={locked || busy}>Save</button>
+          <button className="button" type="submit" disabled={allLocked || busy}>Save</button>
           <button className="button" type="button" disabled={busy || !saved} onClick={() => void test()}>Test</button>
         </div>
       </form>
@@ -226,6 +259,7 @@ function GithubStep({ status, onChanged }: StepProps) {
   return (
     <Step id="github" number={2} title="GitHub App" tone={!appId ? "attention" : installed ? "success" : "attention"} state={state}>
       <p className="subtle">Creates a private GitHub App with the review permissions and events, and stores its ID, private key and webhook secret on this worker. You confirm twice on GitHub: Create, then Install.</p>
+      <EnvWarning keys={status.envOverrides.github} />
       {sourceNote(github.appId)}
       {appId && (
         <dl className="settings-pairs">
@@ -339,6 +373,7 @@ function ConvexStep({ status, onChanged }: StepProps) {
         an <span className="mono">open-greptile</span> project, deploys its functions and sets WORKER_TOKEN{github.installationId.value ? " and GITHUB_INSTALLATION_ID" : ""} there.
         A production deploy key with the environment-variable permission works too. <a href="https://dashboard.convex.dev" target="_blank" rel="noopener noreferrer">Open the Convex dashboard</a>.
       </p>
+      <EnvWarning keys={status.envOverrides.convex} />
       {sourceNote(convex.siteUrl)}
       {connected && (
         <dl className="settings-pairs">

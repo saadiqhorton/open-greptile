@@ -15,6 +15,7 @@ import {
 import { parseBody, respond } from './http-util.ts';
 import { errorDetail, redact } from './redact.ts';
 import { EnvOverrideError, secretKeys, type SettingKey, type SettingsStore } from './settings-store.ts';
+import { listModels, ModelListError } from './model-list.ts';
 import { noticePage, type PageMessage } from './sign-in-page.ts';
 
 /**
@@ -70,6 +71,18 @@ const stepOf: Record<string, string> = {
   'data directory': 'worker', 'dashboard port': 'worker', 'dashboard build': 'worker',
 };
 
+const modelsSchema = z.strictObject({
+  provider: z.enum(['ollama', 'openai', 'anthropic']),
+  ollamaUrl: z.string().trim().max(500).optional(),
+});
+
+/** The settings each step owns, for the "overridden by .env" warnings. */
+const stepKeys: Record<'model' | 'github' | 'convex', SettingKey[]> = {
+  model: ['MODEL_PROVIDER', 'OLLAMA_URL', 'OLLAMA_MODEL', 'OPENAI_API_KEY', 'OPENAI_MODEL', 'ANTHROPIC_API_KEY', 'ANTHROPIC_MODEL'],
+  github: ['GITHUB_APP_ID', 'GITHUB_INSTALLATION_ID', 'GITHUB_PRIVATE_KEY_FILE', 'GITHUB_BOT_LOGIN', 'GITHUB_WEBHOOK_SECRET'],
+  convex: ['WORKER_TOKEN', 'CONVEX_SITE_URL', 'CONVEX_DEPLOYMENT_URL', 'CONVEX_DEPLOY_KEY'],
+};
+
 class SetupInputError extends Error {}
 
 export function createSetup(ctx: SetupContext) {
@@ -93,6 +106,8 @@ export function createSetup(ctx: SetupContext) {
       demo: ctx.demo,
       settingsError: settings.error ?? null,
       prefill: setupPrefill,
+      // Variable names only, never values: which settings .env sets, so the page can say why a field is locked.
+      envOverrides: Object.fromEntries(Object.entries(stepKeys).map(([step, keys]) => [step, keys.filter((key) => settings.source(key) === 'env')])),
       model: {
         provider: { value: env.MODEL_PROVIDER ? provider : null, source: settings.source('MODEL_PROVIDER') ?? null },
         effectiveModel: provider ? defaultModel(provider as Parameters<typeof defaultModel>[0], env) : null,
@@ -199,8 +214,29 @@ export function createSetup(ctx: SetupContext) {
           if (!body.model && body.provider === 'anthropic' && !env.ANTHROPIC_MODEL) throw new SetupInputError('Name the Anthropic model, for example claude-sonnet-4-5.');
           if (body.model) changes[modelName] = body.model;
         }
+        // A value .env already sets is left to .env when the form sends it unchanged (the field is shown locked);
+        // only an attempt to change it is refused.
+        for (const key of Object.keys(changes) as SettingKey[]) {
+          if (settings.source(key) !== 'env') continue;
+          const wanted = changes[key];
+          const current = env[key];
+          const same = key === 'OLLAMA_URL' ? wanted?.replace(/\/+$/, '') === current?.replace(/\/+$/, '') : wanted === current;
+          if (!same) throw new EnvOverrideError(key);
+          delete changes[key];
+        }
         save(changes);
         return respond(res, 200, status()), true;
+      }
+      if (method === 'POST' && path === '/api/setup/models') {
+        // The worker fetches the list: the browser may not reach a LAN Ollama, and never sees an API key.
+        const body = await parseBody(req, modelsSchema);
+        try {
+          const models = await listModels(body.provider, env, { ollamaUrl: body.provider === 'ollama' ? body.ollamaUrl : undefined });
+          return respond(res, 200, { models }), true;
+        } catch (error) {
+          if (error instanceof ModelListError) return respond(res, 502, { error: 'model_list_failed', message: redact(error.message, env) }), true;
+          throw error;
+        }
       }
       if (method === 'POST' && path === '/api/setup/model/test') {
         await parseBody(req, z.strictObject({}));

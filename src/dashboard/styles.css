@@ -366,6 +366,7 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
 .workspace-body > .message { margin: 12px 16px 0; }
 .error-message { border-color: #6b2a2a; color: var(--err); background: var(--panel); }
 .success-message { border-color: #1f5b3d; color: var(--ok); background: var(--panel); }
+.warning-message { border-color: #5c4321; color: var(--p1); background: var(--panel); }
 /* Setup page: one column of numbered step cards, hairlines inside, one mint action per step at most. */
 .setup-page { width: min(100%, 760px); display: grid; gap: 12px; }
 .setup-intro { max-width: 70ch; }
@@ -384,7 +385,32 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
 .setup-details summary { cursor: pointer; }
 .setup-details[open] summary { margin-bottom: 10px; }
 .setup-details > label { display: grid; gap: 6px; }
-.setup-hint, .setup-source { color: var(--text-3); font-size: 12px; line-height: 1.5; }
+.setup-hint { color: var(--text-3); font-size: 12px; line-height: 1.5; }
+.setup-label { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.setup-source { color: var(--p1); font: 400 11px var(--mono); }
+.setup-field-wide { grid-column: 1 / -1; display: grid; gap: 6px; }
+
+/* Model picker: a select-styled trigger and a popover with search, a scrolling list and a typed-name fallback. */
+.picker { position: relative; display: grid; gap: 6px; min-width: 0; }
+.picker-label { color: var(--text-2); font-size: 12px; }
+.picker-trigger { width: 100%; min-height: 32px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 10px; border: 1px solid var(--line-strong); border-radius: var(--r); color: var(--text); background: var(--panel); font-size: 13px; text-align: left; }
+.picker-trigger > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picker-trigger .mono { font-size: 12px; }
+.picker-trigger:focus-visible, .picker-trigger[aria-expanded="true"] { border-color: var(--accent); outline: 1px solid var(--accent); outline-offset: 0; }
+.picker-trigger .icon { color: var(--text-3); }
+.picker-placeholder { color: var(--text-3); }
+.picker-popover { position: absolute; z-index: 15; top: calc(100% + 4px); left: 0; right: 0; display: grid; gap: 6px; padding: 8px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--panel); }
+.picker-search { display: flex; gap: 6px; }
+.picker-search input { flex: 1; min-width: 0; }
+.picker-search .button { min-height: 32px; flex: none; }
+.picker-status { min-height: 16px; color: var(--text-3); font-size: 11px; }
+.picker-list { max-height: 240px; margin: 0; padding: 0; overflow-y: auto; overscroll-behavior: contain; list-style: none; border-top: 1px solid var(--line); }
+.picker-list li { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 6px 8px; border-radius: var(--r); color: var(--text-2); font-size: 12px; cursor: pointer; }
+.picker-list li .mono { min-width: 0; color: var(--text); overflow-wrap: anywhere; }
+.picker-list li small { flex: none; color: var(--text-3); font-size: 11px; }
+.picker-list li[data-active="true"] { background: var(--raised); }
+.picker-list li[aria-selected="true"] { box-shadow: inset 2px 0 var(--text); }
+.picker-list .picker-empty { color: var(--text-3); cursor: default; }
 .setup-token { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--canvas); }
 .setup-token code { color: var(--text); font-size: 12px; overflow-wrap: anywhere; user-select: all; }
 .setup-results { display: grid; gap: 4px; margin: 0; padding-left: 18px; color: var(--text-2); font-size: 12px; }

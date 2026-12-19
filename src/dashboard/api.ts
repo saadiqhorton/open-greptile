@@ -200,6 +200,8 @@ export interface SetupStatus {
   demo: boolean;
   settingsError: string | null;
   prefill: { ollamaUrl: string; ollamaModel: string; webhookUrl: string };
+  /** Variable names (never values) that .env sets for each step; those fields are locked. */
+  envOverrides: { model: string[]; github: string[]; convex: string[] };
   model: {
     provider: { value: string | null; source: "env" | "setup" | null };
     effectiveModel: string | null;
@@ -214,6 +216,12 @@ export interface SetupStatus {
   };
   workerToken: SetupField;
   convex: { siteUrl: SetupField; deploymentUrl: SetupField; deployKey: SetupField };
+}
+
+/** One entry of a provider's model list, as the worker fetched it. */
+export interface ModelOption {
+  id: string;
+  detail?: string;
 }
 
 export interface SetupCheck {

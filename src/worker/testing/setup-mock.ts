@@ -9,8 +9,22 @@
  *   App JWTs are verified against the key this mock handed out.
  * - Convex management API (/mgmt/...), deployment API (/api/v1/...) and the
  *   worker routes (/worker/...).
- * - Ollama (/api/chat), answering a schema-valid review with no findings.
+ * - Ollama (/api/chat), answering a schema-valid review with no findings, and
+ *   /api/tags with ollamaModelNames (45 models, so a picker has to scroll).
+ * - OpenAI and Anthropic model lists at /v1/models, told apart by their auth header.
  */
+
+/** 45 Ollama models, including the owner's default. */
+export const ollamaModelNames = [
+  'deepseek-v4.1-flash:cloud', 'deepseek-r1:7b', 'deepseek-r1:14b', 'deepseek-r1:32b', 'deepseek-coder-v2:16b', 'gpt-oss:20b', 'gpt-oss:120b-cloud',
+  'qwen2.5-coder:1.5b', 'qwen2.5-coder:7b', 'qwen2.5-coder:14b', 'qwen2.5-coder:32b', 'qwen3:4b', 'qwen3:8b', 'qwen3:14b', 'qwen3:30b', 'qwen3-coder:30b',
+  'llama3.1:8b', 'llama3.1:70b', 'llama3.2:1b', 'llama3.2:3b', 'llama3.3:70b', 'codellama:7b', 'codellama:13b', 'codellama:34b',
+  'mistral:7b', 'mistral-nemo:12b', 'mistral-small:24b', 'mixtral:8x7b', 'codestral:22b', 'devstral:24b', 'gemma2:9b', 'gemma2:27b',
+  'gemma3:4b', 'gemma3:12b', 'gemma3:27b', 'phi3:3.8b', 'phi4:14b', 'granite-code:8b', 'granite3.3:8b', 'starcoder2:7b', 'starcoder2:15b',
+  'command-r:35b', 'yi-coder:9b', 'nomic-embed-text:latest', 'kimi-k2:1t-cloud',
+];
+export const openaiTestKey = 'sk-test-openai-key-0123456789';
+export const anthropicTestKey = 'sk-ant-test-key-0123456789';
 import { generateKeyPairSync, verify } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -145,6 +159,30 @@ export async function startSetupMock(): Promise<SetupMock> {
     }
 
     // Ollama
+    if (req.method === 'GET' && path === '/api/tags') {
+      return json(res, 200, { models: ollamaModelNames.map((name, index) => ({
+        name, model: name, modified_at: '2026-12-01T00:00:00Z', size: 1_000_000 * (index + 1), digest: index.toString(16).padStart(64, '0'),
+        details: { format: 'gguf', family: name.split(/[-:.]/)[0], parameter_size: name.split(':')[1] ?? 'latest', quantization_level: 'Q4_K_M' },
+        ...(name.endsWith('cloud') ? { remote_model: name, remote_host: 'https://ollama.com:443' } : {}),
+      })) });
+    }
+    // OpenAI and Anthropic model lists
+    if (req.method === 'GET' && path === '/v1/models') {
+      if (req.headers['x-api-key'] !== undefined) {
+        if (req.headers['x-api-key'] !== anthropicTestKey || !req.headers['anthropic-version']) return json(res, 401, { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } });
+        return json(res, 200, { data: [
+          { type: 'model', id: 'claude-opus-5-5', display_name: 'Claude Opus 5.5', created_at: '2026-09-21T00:00:00Z' },
+          { type: 'model', id: 'claude-sonnet-4-5', display_name: 'Claude Sonnet 4.5', created_at: '2025-09-29T00:00:00Z' },
+        ], has_more: false, first_id: 'claude-opus-5-5', last_id: 'claude-sonnet-4-5' });
+      }
+      if (req.headers.authorization !== `Bearer ${openaiTestKey}`) return json(res, 401, { error: { message: 'Incorrect API key provided', type: 'invalid_request_error' } });
+      return json(res, 200, { object: 'list', data: [
+        { id: 'gpt-5-mini', object: 'model', created: 1, owned_by: 'openai' },
+        { id: 'gpt-5', object: 'model', created: 1, owned_by: 'openai' },
+        { id: 'text-embedding-3-small', object: 'model', created: 1, owned_by: 'openai' },
+        { id: 'whisper-1', object: 'model', created: 1, owned_by: 'openai' },
+      ] });
+    }
     if (req.method === 'POST' && path === '/api/chat') {
       return json(res, 200, { message: { content: JSON.stringify({ summary: 'Looks fine.', findings: [], diagram: null, draftTests: null }) } });
     }
