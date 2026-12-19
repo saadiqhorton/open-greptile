@@ -65,7 +65,7 @@ const stop = new AbortController();
 const contentTypes: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
 const idSchema = z.object({ id: z.string().regex(/^[\w-]{1,100}$/) });
 const repoSchema = z.object({ owner: z.string(), repo: z.string() });
-const settingsSchema = repoSchema.extend({ mode: z.enum(['preview', 'automatic']).nullish(), provider: z.enum(['ollama', 'openai', 'anthropic', 'codex-agent', 'claude-code']).nullish() });
+const settingsSchema = repoSchema.extend({ mode: z.enum(['preview', 'automatic']).nullish(), provider: z.enum(['ollama', 'openai', 'anthropic', 'openai-compatible', 'codex-agent', 'claude-code']).nullish() });
 const knowledgeSchema = repoSchema.extend({ content: z.string().max(30_000) });
 const previewSchema = repoSchema.extend({ diff: z.string().trim().min(1).max(40_000) });
 const chatSchema = z.object({

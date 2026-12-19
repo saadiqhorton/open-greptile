@@ -19,7 +19,7 @@ import {
   checkPort, checkPrivateKey, fixtureInput, checkWebhookSecret, type CheckResult,
 } from './doctor-checks.ts';
 import {
-  coordinatorConfig, defaultModel, githubApiUrl, githubConfig, parseProviderName, providerFromEnv, type GithubConfig, type ProviderId,
+  coordinatorConfig, defaultModel, githubApiUrl, githubConfig, parseProviderName, providerFromEnv, providerNames, type GithubConfig, type ProviderId,
 } from './config-schema.ts';
 import { modelReview } from '../review/providers.ts';
 import { ReviewEngineError } from '../review/types.ts';
@@ -116,7 +116,7 @@ export async function runDoctor(options: DoctorOptions): Promise<CheckResult[]> 
       run: (signal) => runFixtureReview(env, providerName, signal, modelTimeoutMs),
     }));
   } else {
-    skipped('model provider', 'MODEL_PROVIDER must name a provider', 'Choose a provider on the Setup page, or set MODEL_PROVIDER to one of: ollama, openai, anthropic, codex-agent, claude-code.');
+    skipped('model provider', 'MODEL_PROVIDER must name a provider', `Choose a provider on the Setup page, or set MODEL_PROVIDER to one of: ${providerNames.join(', ')}.`);
   }
 
   // 7. The worker's own filesystem, port and build.
