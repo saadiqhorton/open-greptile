@@ -134,3 +134,98 @@ describe('model list endpoint', () => {
     expect(JSON.parse(reply.body).message).toMatch(/Could not reach the Ollama server/);
   });
 });
+
+describe('OpenAI-compatible servers', () => {
+  it('normalises the base URL and hints when /v1 is missing', async () => {
+    const { compatibleBaseUrl, compatibleBaseUrlHint } = await import('./config-schema.ts');
+    expect(compatibleBaseUrl('http://192.168.1.50:1234/v1/')).toBe('http://192.168.1.50:1234/v1');
+    expect(compatibleBaseUrl(' http://host:8080/v1 ')).toBe('http://host:8080/v1');
+    expect(compatibleBaseUrl('ftp://host/v1')).toBeUndefined();
+    expect(compatibleBaseUrl('http://user:pass@host/v1')).toBeUndefined();
+    expect(compatibleBaseUrl('http://host/v1?x=1')).toBeUndefined();
+    expect(compatibleBaseUrl('not a url')).toBeUndefined();
+    expect(compatibleBaseUrlHint('http://192.168.1.50:1234')).toMatch(/does not end in \/v1.*LM Studio http:\/\/<host>:1234\/v1.*llama\.cpp http:\/\/<host>:8080\/v1/);
+    expect(compatibleBaseUrlHint('http://192.168.1.50:1234/v1')).toBeUndefined();
+  });
+
+  it('parses the {data:[{id}]} list, llama.cpp\'s models array, and refuses an unknown shape', async () => {
+    const { parseCompatibleModels } = await import('./model-list.ts');
+    expect(parseCompatibleModels({ object: 'list', data: [{ id: 'b-model', owned_by: 'me' }, { id: 'a-model' }, { id: 'a-model' }] }))
+      .toEqual([{ id: 'a-model' }, { id: 'b-model', detail: 'me' }]);
+    expect(parseCompatibleModels({ models: [{ model: 'gguf/model.gguf', name: 'model' }] })).toEqual([{ id: 'gguf/model.gguf' }]);
+    expect(() => parseCompatibleModels({ result: [] })).toThrow(/not in a shape this worker recognises/);
+  });
+
+  describe('against the stand-in server', () => {
+    let mock: SetupMock;
+    beforeAll(async () => { mock = await startSetupMock(); });
+    afterAll(() => mock.close());
+
+    it('lists models without a key, sends the key as Bearer when set, and explains a missing /v1', async () => {
+      const models = await listModels('openai-compatible', {}, { baseUrl: `${mock.origin}/compat/v1/` });
+      expect(models.map((model) => model.id)).toEqual(['llama-3.1-8b-instruct', 'mistral-small-3.2-24b', 'qwen2.5-coder-7b-instruct']);
+      expect(mock.compatRequests.at(-1)?.authorization).toBeUndefined();
+      await listModels('openai-compatible', { OPENAI_COMPATIBLE_API_KEY: 'local-key-0123456789' }, { baseUrl: `${mock.origin}/compat/v1` });
+      expect(mock.compatRequests.at(-1)?.authorization).toBe('Bearer local-key-0123456789');
+      await expect(listModels('openai-compatible', {}, { baseUrl: `${mock.origin}/compat` })).rejects.toThrow(/HTTP 404.*does not end in \/v1/);
+      await expect(listModels('openai-compatible', {}, { baseUrl: `${mock.origin}/compat-odd/v1` })).rejects.toThrow(/not in a shape/);
+      await expect(listModels('openai-compatible', {}, { baseUrl: 'file:///v1' })).rejects.toThrow(/starting with http/);
+    });
+
+    it('reviews through Chat Completions with the json_schema response format', async () => {
+      const { modelReview } = await import('../review/providers.ts');
+      const { fixtureInput } = await import('./doctor-checks.ts');
+      const result = await modelReview({ kind: 'openai-compatible', model: 'qwen2.5-coder-7b-instruct', baseUrl: `${mock.origin}/compat/v1` }, fixtureInput(), undefined, { timeoutMs: 10_000 });
+      expect(result.findings).toEqual([]);
+      const sent = mock.compatRequests.at(-1)!;
+      expect(sent.path).toBe('/compat/v1/chat/completions');
+      expect(sent.authorization).toBeUndefined();
+      expect(sent.body).toMatchObject({ model: 'qwen2.5-coder-7b-instruct', temperature: 0, response_format: { type: 'json_schema', json_schema: { strict: true } } });
+    });
+  });
+});
+
+describe('OpenAI-compatible on the Setup page', () => {
+  let mock: SetupMock;
+  let worker: LiveWorker;
+  beforeAll(async () => {
+    mock = await startSetupMock();
+    worker = await startLiveWorker();
+  }, 30_000);
+  afterAll(async () => {
+    await worker?.stop();
+    await mock?.close();
+  });
+
+  it('saves its own settings group, keeps the key write-only, lists models and passes Test', async () => {
+    // An OpenAI setting first, to prove the compatible group does not overwrite it.
+    expect((await worker.call('/api/setup/model', { method: 'PUT', json: { provider: 'openai', apiKey: openaiTestKey, model: 'gpt-5-mini' } })).status).toBe(200);
+    const saved = await worker.call('/api/setup/model', { method: 'PUT', json: { provider: 'openai-compatible', baseUrl: `${mock.origin}/compat/v1/`, apiKey: 'local-key-0123456789', model: 'qwen2.5-coder-7b-instruct' } });
+    expect(saved.status).toBe(200);
+    expect(saved.body).not.toContain('local-key-0123456789');
+    const status = JSON.parse(saved.body);
+    expect(status.hint).toBeUndefined();
+    expect(status.model).toMatchObject({
+      provider: { value: 'openai-compatible' },
+      compatibleUrl: { value: `${mock.origin}/compat/v1`, source: 'setup' }, compatibleModel: { value: 'qwen2.5-coder-7b-instruct' }, compatibleKey: { set: true, source: 'setup' },
+      openaiModel: { value: 'gpt-5-mini' }, openaiKey: { set: true },
+    });
+    const list = await worker.call('/api/setup/models', { json: { provider: 'openai-compatible', baseUrl: `${mock.origin}/compat/v1` } });
+    expect(list.status).toBe(200);
+    expect(list.body).not.toContain('local-key-0123456789');
+    expect(JSON.parse(list.body).models).toHaveLength(3);
+    expect(mock.compatRequests.at(-1)?.authorization).toBe('Bearer local-key-0123456789');
+    const test = await worker.call('/api/setup/model/test', { json: {} });
+    expect(JSON.parse(test.body).result).toMatchObject({ ok: true, name: 'model provider' });
+    expect(mock.compatRequests.at(-1)?.path).toBe('/compat/v1/chat/completions');
+  });
+
+  it('refuses a base URL that is not http or https, and hints at a missing /v1', async () => {
+    const ftp = await worker.call('/api/setup/model', { method: 'PUT', json: { provider: 'openai-compatible', baseUrl: 'ftp://192.168.1.50/v1', model: 'x' } });
+    expect(ftp.status).toBe(400);
+    expect(JSON.parse(ftp.body).message).toContain('starting with http:// or https://');
+    const noV1 = await worker.call('/api/setup/model', { method: 'PUT', json: { provider: 'openai-compatible', baseUrl: 'http://192.168.1.50:1234', model: 'x' } });
+    expect(noV1.status).toBe(200);
+    expect(JSON.parse(noV1.body).hint).toContain('does not end in /v1');
+  });
+});

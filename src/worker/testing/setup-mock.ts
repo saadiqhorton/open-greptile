@@ -12,6 +12,8 @@
  * - Ollama (/api/chat), answering a schema-valid review with no findings, and
  *   /api/tags with ollamaModelNames (45 models, so a picker has to scroll).
  * - OpenAI and Anthropic model lists at /v1/models, told apart by their auth header.
+ * - An OpenAI-compatible server (LM Studio or llama.cpp style) at /compat/v1: /models and
+ *   /chat/completions. /compat-odd/v1/models answers a shape no list parser knows.
  */
 
 /** 45 Ollama models, including the owner's default. */
@@ -42,6 +44,8 @@ export interface SetupMock {
   pem: string;
   /** Environment variables the worker set on the "deployment". */
   convexEnv: Map<string, string>;
+  /** Requests the OpenAI-compatible stand-in received. */
+  compatRequests: Array<{ path: string; authorization?: string; body?: unknown }>;
   calls: string[];
   close(): Promise<void>;
 }
@@ -76,6 +80,7 @@ export async function startSetupMock(): Promise<SetupMock> {
     installationId: 42,
     webhookSecret: 'whsec'.repeat(8),
     convexEnv: new Map<string, string>(),
+    compatRequests: [] as Array<{ path: string; authorization?: string; body?: unknown }>,
     calls: [] as string[],
     /** The redirect and setup URLs from the last manifest, as GitHub would remember them. */
     manifest: undefined as { redirect_url: string; setup_url: string } | undefined,
@@ -166,6 +171,20 @@ export async function startSetupMock(): Promise<SetupMock> {
         ...(name.endsWith('cloud') ? { remote_model: name, remote_host: 'https://ollama.com:443' } : {}),
       })) });
     }
+    // OpenAI-compatible server
+    if (path.startsWith('/compat/v1/')) {
+      state.compatRequests.push({ path, ...(req.headers.authorization ? { authorization: req.headers.authorization } : {}), ...(text ? { body: JSON.parse(text) } : {}) });
+      if (req.method === 'GET' && path === '/compat/v1/models') {
+        return json(res, 200, { object: 'list', data: ['qwen2.5-coder-7b-instruct', 'llama-3.1-8b-instruct', 'mistral-small-3.2-24b'].map((id) => ({ id, object: 'model', created: 0, owned_by: 'organization_owner' })) });
+      }
+      if (req.method === 'POST' && path === '/compat/v1/chat/completions') {
+        const request = JSON.parse(text) as { response_format?: { type?: string; json_schema?: { schema?: unknown } } };
+        if (request.response_format?.type !== 'json_schema' || !request.response_format.json_schema?.schema) return json(res, 400, { error: { message: 'response_format json_schema required' } });
+        return json(res, 200, { id: 'chatcmpl-1', object: 'chat.completion', choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify({ summary: 'Looks fine.', findings: [], diagram: null, draftTests: null }) } }] });
+      }
+      return json(res, 404, { error: { message: 'not found' } });
+    }
+    if (req.method === 'GET' && path === '/compat-odd/v1/models') return json(res, 200, { result: ['something-else'] });
     // OpenAI and Anthropic model lists
     if (req.method === 'GET' && path === '/v1/models') {
       if (req.headers['x-api-key'] !== undefined) {
@@ -193,7 +212,7 @@ export async function startSetupMock(): Promise<SetupMock> {
   return {
     origin, managementUrl: `${origin}/mgmt`,
     teamToken: state.teamToken, deployKey: state.deployKey, appId: state.appId, slug: state.slug, installationId: state.installationId,
-    webhookSecret: state.webhookSecret, pem, convexEnv: state.convexEnv, calls: state.calls,
+    webhookSecret: state.webhookSecret, pem, convexEnv: state.convexEnv, compatRequests: state.compatRequests, calls: state.calls,
     close: () => new Promise<void>((done) => server.close(() => done())),
   };
 }

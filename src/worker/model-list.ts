@@ -7,9 +7,14 @@
  * - Anthropic: GET {base}/models?limit=1000 (x-api-key, anthropic-version)
  *                                              → { data: [{ id, display_name }], has_more, last_id }
  *
+ * - OpenAI-compatible (LM Studio, llama.cpp, vLLM): GET {base URL}/models, Bearer key only when one is set
+ *                                              → { object: 'list', data: [{ id }] } (llama.cpp may add models: [{ model }])
+ *
  * {base} is OPENAI_BASE_URL / ANTHROPIC_BASE_URL, else the public API (both end in /v1).
  * Nothing returned from here contains a key.
  */
+
+import { compatibleBaseUrl, compatibleBaseUrlHint } from './config-schema.ts';
 
 export interface ModelOption {
   id: string;
@@ -74,6 +79,22 @@ export function parseAnthropicModels(body: unknown): { models: ModelOption[]; ne
   return { models, ...(page.has_more === true && text(page.last_id) ? { next: text(page.last_id) } : {}) };
 }
 
+/** The common OpenAI list form, with llama.cpp's extra "models" array as a fallback. */
+export function parseCompatibleModels(body: unknown): ModelOption[] {
+  const record = body as { data?: unknown; models?: unknown } | null;
+  const entries = Array.isArray(record?.data) ? record.data : Array.isArray(record?.models) ? record.models : undefined;
+  if (!entries) {
+    throw new ModelListError('The server answered /models, but not in a shape this worker recognises (expected {"data":[{"id":…}]}). Type the model name instead.');
+  }
+  return unique(entries.flatMap((item) => {
+    const entry = item as { id?: unknown; model?: unknown; name?: unknown; owned_by?: unknown };
+    const id = text(entry?.id) ?? text(entry?.model) ?? text(entry?.name);
+    if (!id) return [];
+    const owner = text(entry.owned_by);
+    return [{ id, ...(owner ? { detail: owner } : {}) }];
+  })).sort((a, b) => a.id.localeCompare(b.id));
+}
+
 async function getJson(url: string, headers: Record<string, string>, what: string) {
   let response: Response;
   try {
@@ -108,7 +129,19 @@ export function validProviderUrl(value: string) {
   }
 }
 
-export async function listModels(provider: 'ollama' | 'openai' | 'anthropic', env: Env, options: { ollamaUrl?: string } = {}): Promise<ModelOption[]> {
+export async function listModels(provider: 'ollama' | 'openai' | 'anthropic' | 'openai-compatible', env: Env, options: { ollamaUrl?: string; baseUrl?: string } = {}): Promise<ModelOption[]> {
+  if (provider === 'openai-compatible') {
+    const address = compatibleBaseUrl(options.baseUrl || env.OPENAI_COMPATIBLE_BASE_URL);
+    if (!address) throw new ModelListError('Enter the server\'s base URL, starting with http:// or https://, for example http://192.168.1.50:1234/v1.');
+    const key = env.OPENAI_COMPATIBLE_API_KEY;
+    try {
+      return parseCompatibleModels(await getJson(`${address}/models`, key ? { authorization: `Bearer ${key}` } : {}, `the server at ${address}`));
+    } catch (error) {
+      const hint = compatibleBaseUrlHint(address);
+      if (error instanceof ModelListError && hint && /HTTP 404/.test(error.message)) throw new ModelListError(`${error.message} ${hint}`);
+      throw error;
+    }
+  }
   if (provider === 'ollama') {
     const address = base(options.ollamaUrl || env.OLLAMA_URL, 'http://127.0.0.1:11434');
     if (!validProviderUrl(address)) throw new ModelListError('The Ollama address must start with http:// or https://, like http://192.168.1.100:11434.');

@@ -208,6 +208,7 @@ export interface SetupStatus {
     ollamaUrl: SetupField; ollamaModel: SetupField;
     openaiModel: SetupField; openaiKey: SetupField;
     anthropicModel: SetupField; anthropicKey: SetupField;
+    compatibleUrl: SetupField; compatibleModel: SetupField; compatibleKey: SetupField;
   };
   github: {
     appId: SetupField; slug: SetupField; appUrl: SetupField; owner: SetupField; installationId: SetupField; botLogin: SetupField;

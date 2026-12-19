@@ -79,10 +79,34 @@ test.describe("model picker", () => {
     await expect(step.getByRole("button", { name: /Model/ })).toHaveText(/my-own-model:latest/);
   });
 
+  test("connects an OpenAI-compatible server: lists its models and warns about a key over http", async ({ page }) => {
+    await signedIn(page, worker);
+    const step = page.locator("#setup-model");
+    await step.locator("select").selectOption("openai-compatible");
+    await step.getByRole("textbox", { name: /Base URL/ }).fill(`${mock.origin}/compat/v1`);
+    await expect(step.getByRole("note").filter({ hasText: "unencrypted" })).toHaveCount(0);
+    await step.getByRole("button", { name: /Model/ }).click();
+    await expect(step.getByRole("status").filter({ hasText: / of \d+ models/ })).toHaveText("3 of 3 models");
+    await step.getByRole("combobox", { name: /Search or type/ }).fill("coder");
+    await step.getByRole("combobox", { name: /Search or type/ }).press("Enter");
+    await expect(step.getByRole("button", { name: /Model/ })).toHaveText(/qwen2\.5-coder-7b-instruct/);
+    await step.getByLabel(/API key/).fill("local-key-0123456789");
+    await expect(step.getByRole("note").filter({ hasText: "unencrypted" })).toContainText("the API key travels unencrypted");
+    await step.getByRole("button", { name: "Save" }).click();
+    await expect(step.locator(".success-message")).toContainText("Saved");
+    const status = JSON.parse((await worker.call("/api/setup")).body);
+    expect(status.model.compatibleModel.value).toBe("qwen2.5-coder-7b-instruct");
+    expect(JSON.stringify(status)).not.toContain("local-key-0123456789");
+    await step.getByRole("button", { name: "Test" }).click();
+    await expect(step.locator(".success-message")).toContainText("The model answered", { timeout: 20_000 });
+  });
+
   test("fits a phone screen with the list open", async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 800 });
     await signedIn(page, worker);
     const step = page.locator("#setup-model");
+    // The worker is shared with the tests above, which may have saved another provider.
+    await step.locator("select").selectOption("ollama");
     await step.getByRole("textbox", { name: /Ollama address/ }).fill(mock.origin);
     await step.getByRole("button", { name: /Model/ }).click();
     await expect(step.getByRole("listbox").getByRole("option").first()).toBeVisible();

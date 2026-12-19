@@ -213,6 +213,7 @@ async function rawModelRequest(
     return typeof response === "string" ? response : JSON.stringify(response);
   }
   const defaultUrls = {
+    "openai-compatible": "",
     ollama: "http://127.0.0.1:11434",
     openai: "https://api.openai.com/v1",
     anthropic: "https://api.anthropic.com/v1",
@@ -223,7 +224,19 @@ async function rawModelRequest(
   let url: string;
   let payload: object;
 
-  if (provider.kind === "ollama") {
+  if (provider.kind === "openai-compatible") {
+    // Local servers speak Chat Completions, not the Responses API the OpenAI provider uses.
+    // Both LM Studio and llama.cpp accept OpenAI's json_schema response_format.
+    url = baseUrl + "/chat/completions";
+    if (provider.apiKey) headers.authorization = "Bearer " + provider.apiKey;
+    payload = {
+      model: provider.model,
+      messages: [{ role: "system", content: instructions }, { role: "user", content: input }],
+      temperature: 0,
+      stream: false,
+      response_format: { type: "json_schema", json_schema: { name: format.name, strict: true, schema: format.schema } },
+    };
+  } else if (provider.kind === "ollama") {
     url = baseUrl + "/api/chat";
     if (provider.apiKey) headers.authorization = "Bearer " + provider.apiKey;
     payload = {
@@ -306,10 +319,16 @@ async function rawModelRequest(
       `the Anthropic response stopped early (stop_reason ${String(data.stop_reason)}); raise max_tokens or lower the diff size`,
     );
   }
+  const choice = provider.kind === "openai-compatible" && Array.isArray(data.choices) && isRecord(data.choices[0]) ? data.choices[0] : undefined;
+  if (choice?.finish_reason === "length") {
+    throw new ReviewEngineError("provider_response", "the response was cut off at the server's token limit (finish_reason length); raise the context or output limit, or lower the diff size");
+  }
   if (provider.kind === "ollama" && data.done === false) {
     throw new ReviewEngineError("provider_response", "the Ollama response was truncated (done: false)");
   }
-  const raw = provider.kind === "ollama"
+  const raw = provider.kind === "openai-compatible"
+    ? isRecord(choice?.message) ? choice.message.content : undefined
+    : provider.kind === "ollama"
     ? isRecord(data.message) ? data.message.content : undefined
     : provider.kind === "anthropic"
       ? Array.isArray(data.content) ? data.content.find((item) => isRecord(item) && item.type === "text") && (data.content.find((item) => isRecord(item) && item.type === "text") as Record<string, unknown>).text : undefined

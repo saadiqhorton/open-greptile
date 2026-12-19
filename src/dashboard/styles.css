@@ -372,12 +372,17 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
 .setup-intro { max-width: 70ch; }
 .setup-step { display: grid; gap: 12px; padding: 16px; }
 .setup-step-head { display: flex; align-items: center; gap: 10px; }
-.setup-step-head h2 { flex: 1; }
+.setup-step-head h2 { flex: 1; min-width: 0; }
+/* A long provider and model name (openai-compatible · qwen2.5-coder-7b-instruct) must not widen a phone screen. */
+.setup-step-head .badge { min-width: 0; max-width: 60%; overflow: hidden; text-overflow: ellipsis; }
 .setup-step-number { width: 20px; height: 20px; display: grid; place-items: center; border: 1px solid var(--line-strong); border-radius: var(--r); color: var(--text-2); font-size: 11px; }
 .setup-step .settings-pairs { margin: 0; }
 .setup-step .message { margin-top: 0; }
 .setup-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 12px; }
-.setup-form label { display: grid; gap: 6px; color: var(--text-2); font-size: 12px; }
+.setup-form label { display: grid; gap: 6px; color: var(--text-2); font-size: 12px; min-width: 0; }
+/* Grid items default to their content width; a long option or model name must not widen the page. */
+.setup-page > *, .setup-step > *, .setup-form > * { min-width: 0; }
+.setup-form select { min-width: 0; max-width: 100%; }
 .setup-form input, .setup-form select { width: 100%; }
 .setup-form .setup-actions, .setup-form .setup-details, .setup-form .setup-hint { grid-column: 1 / -1; }
 .setup-actions { display: flex; flex-wrap: wrap; gap: 8px; }
