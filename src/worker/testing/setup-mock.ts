@@ -30,7 +30,7 @@ export const ollamaModelNames = [
 export const openaiTestKey = 'sk-test-openai-key-0123456789';
 export const anthropicTestKey = 'sk-ant-test-key-0123456789';
 export const opencodeTestKey = 'oc-test-key-0123456789';
-import { generateKeyPairSync, verify } from 'node:crypto';
+import { generateKeyPairSync, randomBytes, verify } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
@@ -47,6 +47,11 @@ export interface SetupMock {
   pem: string;
   /** Environment variables the worker set on the "deployment". */
   convexEnv: Map<string, string>;
+  /** Changes what the installation can reach, as if the owner edited it on GitHub. */
+  setRepositories(names: string[], selection?: 'all' | 'selected'): void;
+  /** Installation tokens handed out, and the token each repository-list request used. */
+  issuedTokens: string[];
+  repositoryListTokens: string[];
   /** Requests the OpenAI-compatible stand-in received. */
   compatRequests: Array<{ path: string; authorization?: string; session?: string; userAgent?: string; body?: unknown }>;
   calls: string[];
@@ -83,6 +88,10 @@ export async function startSetupMock(): Promise<SetupMock> {
     installationId: 42,
     webhookSecret: 'whsec'.repeat(8),
     convexEnv: new Map<string, string>(),
+    repositories: ['owner/api', 'owner/web'] as string[],
+    selection: 'selected' as 'all' | 'selected',
+    issuedTokens: [] as string[],
+    repositoryListTokens: [] as string[],
     compatRequests: [] as Array<{ path: string; authorization?: string; session?: string; userAgent?: string; body?: unknown }>,
     calls: [] as string[],
     /** The redirect and setup URLs from the last manifest, as GitHub would remember them. */
@@ -130,13 +139,30 @@ export async function startSetupMock(): Promise<SetupMock> {
       if (!validJwt(req)) return json(res, 401, { message: 'A JSON web token could not be decoded' });
       if (req.method === 'GET' && path === '/app') return json(res, 200, { id: state.appId, slug: state.slug, name: state.slug });
       if (req.method === 'GET' && path === '/app/installations') return json(res, 200, [{ id: state.installationId, account: { login: 'owner' } }]);
-      if (req.method === 'GET' && path === `/app/installations/${state.installationId}`) return json(res, 200, { id: state.installationId, account: { login: 'owner' } });
+      if (req.method === 'GET' && path === `/app/installations/${state.installationId}`) {
+        return json(res, 200, { id: state.installationId, account: { login: 'owner', type: 'User' }, repository_selection: state.selection, html_url: `https://github.com/settings/installations/${state.installationId}` });
+      }
       if (req.method === 'POST' && path === `/app/installations/${state.installationId}/access_tokens`) {
-        return json(res, 201, { token: `ghs_${'a'.repeat(36)}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() });
+        // A new token each time, as GitHub does; tests check which token a request used.
+        const token = `ghs_${randomBytes(18).toString('hex')}`;
+        state.issuedTokens.push(token);
+        return json(res, 201, { token, expires_at: new Date(Date.now() + 3_600_000).toISOString() });
       }
       return json(res, 404, { message: 'Not Found' });
     }
-    if (req.method === 'GET' && path === '/installation/repositories') return json(res, 200, { total_count: 2, repositories: [] });
+    if (req.method === 'GET' && path === '/installation/repositories') {
+      // Paginated like GitHub: per_page (max 100) and page.
+      const token = /^(?:bearer|token) (.+)$/i.exec(req.headers.authorization ?? '')?.[1] ?? '';
+      state.repositoryListTokens.push(token);
+      if (!state.issuedTokens.includes(token)) return json(res, 401, { message: 'Bad credentials' });
+      const perPage = Math.min(100, Number(url.searchParams.get('per_page') ?? 30));
+      const pageNumber = Number(url.searchParams.get('page') ?? 1);
+      const slice = state.repositories.slice((pageNumber - 1) * perPage, pageNumber * perPage);
+      return json(res, 200, {
+        total_count: state.repositories.length, repository_selection: state.selection,
+        repositories: slice.map((fullName) => ({ id: 1000 + state.repositories.indexOf(fullName), name: fullName.split('/')[1], full_name: fullName, private: fullName.endsWith('-private'), html_url: `https://github.com/${fullName}`, owner: { login: fullName.split('/')[0] } })),
+      });
+    }
 
     // Convex management API
     if (path.startsWith('/mgmt/')) {
@@ -237,6 +263,8 @@ export async function startSetupMock(): Promise<SetupMock> {
     origin, managementUrl: `${origin}/mgmt`,
     teamToken: state.teamToken, deployKey: state.deployKey, appId: state.appId, slug: state.slug, installationId: state.installationId,
     webhookSecret: state.webhookSecret, pem, convexEnv: state.convexEnv, compatRequests: state.compatRequests, calls: state.calls,
+    issuedTokens: state.issuedTokens, repositoryListTokens: state.repositoryListTokens,
+    setRepositories: (names, selection) => { state.repositories = names; if (selection) state.selection = selection; },
     close: () => new Promise<void>((done) => server.close(() => done())),
   };
 }

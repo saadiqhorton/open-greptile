@@ -13,6 +13,8 @@ import {
   ConvexSetupError, deploymentUrlFor, provisionWithTeamToken, pushFunctions, readCredential, setDeploymentEnv, siteUrlFor,
 } from './convex-setup.ts';
 import { parseBody, respond } from './http-util.ts';
+import { forgetInstalledRepositories } from './github.ts';
+import { repositoryAccess } from './repo-access.ts';
 import { errorDetail, redact } from './redact.ts';
 import { EnvOverrideError, secretKeys, type SettingKey, type SettingsStore } from './settings-store.ts';
 import { listModels, ModelListError } from './model-list.ts';
@@ -318,6 +320,16 @@ export function createSetup(ctx: SetupContext) {
         const slug = env.GITHUB_APP_SLUG;
         if (!slug) throw new SetupInputError('Create the GitHub App first.');
         return respond(res, 200, { url: installUrl(env, slug, installStates.create(true)) }), true;
+      }
+      if (method === 'POST' && path === '/api/setup/github/repositories') {
+        // Fetched with a fresh installation token that never leaves the worker. Asking also
+        // drops the dashboard's cached list, so a change made on GitHub shows at once.
+        await parseBody(req, z.strictObject({}));
+        const installationId = Number(env.GITHUB_INSTALLATION_ID);
+        if (!env.GITHUB_APP_ID || !Number.isSafeInteger(installationId) || installationId <= 0) throw new SetupInputError('Install the GitHub App first; then its repositories show here.');
+        const access = await repositoryAccess(env, env.GITHUB_APP_ID, privateKey(), installationId);
+        forgetInstalledRepositories();
+        return respond(res, 200, access), true;
       }
       if (method === 'POST' && path === '/api/setup/github/detect') {
         const body = await parseBody(req, detectSchema);

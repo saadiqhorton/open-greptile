@@ -222,6 +222,16 @@ export interface SetupStatus {
   convex: { siteUrl: SetupField; deploymentUrl: SetupField; deployKey: SetupField };
 }
 
+/** What the GitHub App's installation can reach, as the worker fetched it (never with a token in it). */
+export interface RepositoryAccess {
+  account: string;
+  accountType: "User" | "Organization";
+  selection: "all" | "selected";
+  total: number;
+  repositories: Array<{ id: number; fullName: string; private: boolean; url: string }>;
+  manageUrl: string;
+}
+
 /** One entry of a provider's model list, as the worker fetched it. */
 export interface ModelOption {
   id: string;

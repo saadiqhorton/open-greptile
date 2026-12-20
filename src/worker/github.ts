@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { Octokit } from '@octokit/rest';
 import { createAppAuth } from '@octokit/auth-app';
 import { dataDir, github } from './config.ts';
+import { githubApiUrl } from './config-schema.ts';
 import { errorDetail, redact } from './redact.ts';
 import { beginPublication, cancelPublication, publication, recordPublication } from './store.ts';
 import { severityRank } from '../review/severity.ts';
@@ -93,11 +94,12 @@ async function installationClient(installationId: number) {
   const privateKey = readPrivateKey(github.data.privateKeyFile);
   let token: string;
   try {
-    token = (await createAppAuth({
-      appId: github.data.appId,
-      privateKey,
-      installationId: github.data.installationId,
-    })({ type: 'installation' })).token;
+    // Through an Octokit with the API base URL, so GITHUB_API_URL (GitHub Enterprise Server, a test stand-in) is honoured.
+    const appClient = new Octokit({
+      baseUrl: githubApiUrl(process.env), authStrategy: createAppAuth,
+      auth: { appId: github.data.appId, privateKey, installationId: github.data.installationId },
+    });
+    token = (await appClient.auth({ type: 'installation' }) as { token: string }).token;
   } catch (error) {
     // A wrong App ID, a rotated key, an uninstalled App or a wrong installation
     // ID all land here. Those are permanent, so retrying cannot help; a 5xx or a
@@ -110,7 +112,7 @@ async function installationClient(installationId: number) {
       'Check the App ID, the installation ID, that the App is installed on this repository, and that the key belongs to the App; `npm run doctor` verifies all four.',
     );
   }
-  return { token, octokit: new Octokit({ auth: token }) };
+  return { token, octokit: new Octokit({ auth: token, baseUrl: githubApiUrl(process.env) }) };
 }
 
 const privateKeyPattern = /-----BEGIN (?:RSA )?PRIVATE KEY-----[\s\S]+-----END (?:RSA )?PRIVATE KEY-----/;
@@ -143,6 +145,14 @@ function readPrivateKey(path: string) {
 }
 
 let installedCache: { expiresAt: number; entries: Array<{ owner: string; repo: string }> } | undefined;
+
+/**
+ * Drops the cached list, so the next dashboard request asks GitHub again. Reviews never use
+ * this cache: each job gets a fresh installation token, which carries the current access.
+ */
+export function forgetInstalledRepositories() {
+  installedCache = undefined;
+}
 
 export async function installedRepositories() {
   if (!github.success) return [];
