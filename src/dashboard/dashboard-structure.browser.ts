@@ -297,6 +297,73 @@ test("PR overview shows GitHub screenshots and pull request comments", async ({ 
     .toHaveAttribute("href", "https://github.com/northstar/web-console/pull/88#issuecomment-1");
 });
 
+test("PR overview screenshots open an accessible zoomable viewer and return focus", async ({ page }) => {
+  const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+  await page.route("https://github.com/user-attachments/assets/**", (route) => route.fulfill({ status: 200, contentType: "image/png", body: pixel }));
+  await page.route("**/api/merge-status/demo-1", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: {
+      ...await response.json(),
+      description: "Fixes **checkout** navigation.\n\n![Checkout screenshot](https://github.com/user-attachments/assets/shot.png)",
+      comments: [{
+        id: "c1", kind: "comment", author: "reviewer",
+        body: "Here is what I saw:\n\n![Comment screenshot](https://github.com/user-attachments/assets/comment.png)",
+        url: "https://github.com/northstar/web-console/pull/88#issuecomment-1", createdAt: 1_700_000_000_000,
+      }],
+    } });
+  });
+  await page.goto("/?review=demo-1&tab=overview");
+  const overview = page.locator("#overview-panel-demo-1");
+  const descriptionShot = overview.getByRole("img", { name: "Checkout screenshot" });
+  await expect(descriptionShot).toHaveAttribute("tabindex", "0");
+  await expect(descriptionShot).toHaveAttribute("aria-haspopup", "dialog");
+
+  // Clicking opens the native dialog with the same trusted screenshot.
+  await descriptionShot.click();
+  const viewer = page.getByRole("dialog", { name: "Screenshot: Checkout screenshot" });
+  await expect(viewer).toBeVisible();
+  const enlarged = viewer.getByRole("img", { name: "Checkout screenshot" });
+  await expect(enlarged).toHaveAttribute("src", "https://github.com/user-attachments/assets/shot.png");
+  await viewer.getByLabel("Screenshot zoom").selectOption("200");
+  await expect(enlarged).toHaveAttribute("data-zoom", "200");
+  expect(await viewer.getByRole("region", { name: "Scrollable screenshot" }).evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(true);
+  await viewer.getByRole("button", { name: "Close" }).click();
+  await expect(viewer).toBeHidden();
+  await expect(descriptionShot).toBeFocused();
+
+  // Keyboard Enter opens a comment screenshot; Escape closes it and restores focus.
+  const commentShot = overview.getByRole("img", { name: "Comment screenshot" });
+  await commentShot.focus();
+  await page.keyboard.press("Enter");
+  const commentViewer = page.getByRole("dialog", { name: "Screenshot: Comment screenshot" });
+  await expect(commentViewer).toBeVisible();
+  await expect(commentViewer.getByRole("img", { name: "Comment screenshot" }))
+    .toHaveAttribute("src", "https://github.com/user-attachments/assets/comment.png");
+  await page.keyboard.press("Escape");
+  await expect(commentViewer).toBeHidden();
+  await expect(commentShot).toBeFocused();
+
+  // Space opens it again; a backdrop click closes it and returns focus.
+  await page.keyboard.press("Space");
+  await expect(commentViewer).toBeVisible();
+  await page.mouse.click(2, 2);
+  await expect(commentViewer).toBeHidden();
+  await expect(commentShot).toBeFocused();
+
+  // At phone width the dialog stays inside the viewport and the page does not scroll sideways.
+  await page.setViewportSize({ width: 375, height: 800 });
+  await commentShot.focus();
+  await page.keyboard.press("Enter");
+  await expect(commentViewer).toBeVisible();
+  const box = (await commentViewer.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(375);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
+  await page.keyboard.press("Escape");
+  await expect(commentViewer).toBeHidden();
+  await expect(commentShot).toBeFocused();
+});
+
 test("PR overview does not claim there are no comments when they could not be loaded", async ({ page }) => {
   await page.route("**/api/merge-status/demo-1", async (route) => {
     const response = await route.fetch();

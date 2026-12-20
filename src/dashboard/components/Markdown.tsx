@@ -1,5 +1,6 @@
-import { useMemo, useState } from "react";
-import { highlight, markdownIsOversized, markdownPreviewLimit, renderGithubMarkdown, renderMarkdown, sanitizeHtml } from "../markdown";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { highlight, markdownIsOversized, markdownPreviewLimit, renderGithubMarkdown, renderMarkdown, safeGithubImageUrl, sanitizeHtml } from "../markdown";
+import { ScreenshotViewer, type ScreenshotImage } from "./ScreenshotViewer";
 
 /**
  * Renders untrusted Markdown (tour, chat answers, summaries) as sanitized HTML.
@@ -11,7 +12,51 @@ export function Markdown({ source, className, github = false }: { source: string
   const oversized = markdownIsOversized(source);
   const html = useMemo(() => (oversized ? "" : github ? renderGithubMarkdown(source) : renderMarkdown(source)), [source, oversized, github]);
   const classes = className ? `markdown ${className}` : "markdown";
-  if (!oversized) return <div className={classes} dangerouslySetInnerHTML={{ __html: html }} />;
+  const container = useRef<HTMLDivElement>(null);
+  const [viewing, setViewing] = useState<{ image: ScreenshotImage; trigger: HTMLImageElement }>();
+
+  useEffect(() => {
+    if (!github || oversized || !container.current) return;
+    const root = container.current;
+    const cleanups: Array<() => void> = [];
+    for (const image of root.querySelectorAll<HTMLImageElement>("img")) {
+      const src = safeGithubImageUrl(image.getAttribute("src") ?? "");
+      if (!src) continue;
+      image.tabIndex = 0;
+      image.setAttribute("aria-haspopup", "dialog");
+      image.setAttribute("data-screenshot-trigger", "");
+      if (!image.alt) image.setAttribute("aria-label", "View screenshot");
+      const activate = (event: Event) => {
+        if (event instanceof KeyboardEvent) {
+          if (event.key !== "Enter" && event.key !== " ") return;
+        } else if (event instanceof MouseEvent && event.button !== 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        image.focus({ preventScroll: true });
+        setViewing({ image: { src, alt: image.alt || "Screenshot" }, trigger: image });
+      };
+      image.addEventListener("click", activate);
+      image.addEventListener("keydown", activate);
+      cleanups.push(() => {
+        image.removeEventListener("click", activate);
+        image.removeEventListener("keydown", activate);
+      });
+    }
+    return () => { for (const cleanup of cleanups) cleanup(); };
+  }, [github, oversized, html]);
+
+  function closeViewer() {
+    const trigger = viewing?.trigger;
+    setViewing(undefined);
+    if (trigger?.isConnected) window.requestAnimationFrame(() => trigger.focus({ preventScroll: true }));
+  }
+
+  if (!oversized) return (
+    <>
+      <div ref={container} className={classes} dangerouslySetInnerHTML={{ __html: html }} />
+      {github && <ScreenshotViewer image={viewing?.image} onClose={closeViewer} />}
+    </>
+  );
   const shown = expanded ? source : source.slice(0, markdownPreviewLimit);
   return (
     <div className={`${classes} markdown-capped`} data-expanded={expanded}>
