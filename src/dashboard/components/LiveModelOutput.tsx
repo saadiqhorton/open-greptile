@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { errorMessage, request } from "../api";
 import type { Job, LiveModelSnapshot } from "../api";
 import { severityLabel } from "../format";
@@ -6,7 +6,7 @@ import { buildLiveDraft, digestReasoning, formatClock, formatElapsed, noteSegmen
 import { reviewStepSummary } from "../review-steps";
 
 const POLL_MS = 600;
-/** Newest notes shown before "Show earlier notes"; the rest stay one click away, never in a nested scroller. */
+/** Newest notes shown until "Show all"; the rest stay one click away, never in a nested scroller. */
 const RECENT_NOTES = 5;
 const RECENT_NOTES_COMPACT = 3;
 const MAX_NOTES = 300;
@@ -81,6 +81,15 @@ function NoteText({ text }: { text: string }) {
   return <>{noteSegments(text).map((part, index) => part.code ? <code key={index}>{part.text}</code> : <span key={index}>{part.text}</span>)}</>;
 }
 
+function NotesTitle({ count }: { count: number }) {
+  return (
+    <span className="live-notes-title">
+      Model notes
+      {count > 0 && <span className="live-notes-count">{count}</span>}
+    </span>
+  );
+}
+
 export function LiveModelOutput({ job, active = true, compact = false }: { job: Job; active?: boolean; compact?: boolean }) {
   const [snapshot, setSnapshot] = useState<LiveModelSnapshot>();
   const [error, setError] = useState("");
@@ -88,6 +97,7 @@ export function LiveModelOutput({ job, active = true, compact = false }: { job: 
   const running = job.status === "running";
   const polling = running && active;
   const now = useNow(polling);
+  const listId = `live-notes-${useId()}`;
 
   useEffect(() => {
     setSnapshot(undefined);
@@ -181,6 +191,7 @@ export function LiveModelOutput({ job, active = true, compact = false }: { job: 
 
   // Once the draft is streaming it is the main content; earlier notes step back.
   const limit = compact || draft.hasContent ? RECENT_NOTES_COMPACT : RECENT_NOTES;
+  const canToggle = items.length > limit;
   const hidden = showAll ? 0 : Math.max(0, items.length - limit);
   const visibleItems = items.slice(hidden);
   const latestKey = items.at(-1)?.key;
@@ -204,44 +215,74 @@ export function LiveModelOutput({ job, active = true, compact = false }: { job: 
         {detail && <p className={state === "error" ? "live-model-error" : "live-now-detail"}>{detail}</p>}
       </div>
 
-      {shownFiles.length > 0 && (
-        <p className="live-files">
-          <span>Mentioned</span>
-          {shownFiles.map((file) => <code key={file} title={file}>{file.split("/").at(-1)}</code>)}
-        </p>
-      )}
-
+      {/* Secondary controls sit above the streaming content so they never shift under the pointer. */}
+      {hasOutput && <details className="live-raw">
+        <summary>
+          <span>Show raw model output</span>
+          <span className="live-raw-count">{rawChars.toLocaleString()} chars</span>
+        </summary>
+        <div className="live-raw-body" role="region" aria-label="Full raw model trace" tabIndex={0}>
+          {truncated && <p className="live-model-truncated">Earlier output was trimmed; this shows the newest 8,000 characters of each stream.</p>}
+          {reasoningRaw && (
+            <section className="live-raw-section" aria-label="Raw reasoning">
+              <h5>Reasoning{repairAttempt > 0 ? ` · repair attempt ${repairAttempt}` : ""}</h5>
+              <pre className="live-raw-text">{reasoningRaw}</pre>
+            </section>
+          )}
+          {contentRaw && (
+            <section className="live-raw-section" aria-label="Raw model content">
+              <h5>Response{repairAttempt > 0 ? ` · repair attempt ${repairAttempt}` : ""}</h5>
+              <pre className="live-raw-text">{contentRaw}</pre>
+            </section>
+          )}
+        </div>
+      </details>}
       {showNotes && (
         <section className="live-notes" aria-label="Model notes">
-          <h5>Model notes</h5>
+          {/* The toggle lives in this fixed header row: notes only ever grow below it, so it never moves while the model streams. */}
+          <h5 className="live-notes-head">
+            {canToggle ? (
+              <button
+                type="button"
+                className="live-notes-toggle"
+                aria-expanded={showAll}
+                aria-controls={listId}
+                onClick={() => setShowAll((value) => !value)}
+              >
+                <NotesTitle count={items.length} />
+                <span className="live-notes-action">
+                  {showAll ? "Show recent" : "Show all"}
+                  <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14"><path d={showAll ? "M4 10l4-4 4 4" : "M4 6l4 4 4-4"} /></svg>
+                </span>
+              </button>
+            ) : (
+              <span className="live-notes-static"><NotesTitle count={items.length} /></span>
+            )}
+          </h5>
           {items.length === 0 ? (
             <p className="live-notes-empty">The model is reasoning. Its complete sentences appear here; code and partial lines stay in the raw output.</p>
           ) : (
-            <>
-              {hidden > 0 && (
-                <button type="button" className="live-notes-more" onClick={() => setShowAll(true)}>
-                  Show {hidden} earlier {hidden === 1 ? "note" : "notes"}
-                </button>
-              )}
-              <ol className="live-notes-list">
-                {visibleItems.map((item) => (
-                  item.kind === "repair" ? (
-                    <li key={item.key} className="live-note live-note-repair">
-                      <span className="live-note-time">{formatClock(item.at - startedAt)}</span>
-                      <span className="live-note-text">Repair attempt {item.attempt} started</span>
-                    </li>
-                  ) : (
-                    <li key={item.key} className="live-note" data-latest={item.key === latestKey && notesLive ? "true" : undefined}>
-                      <span className="live-note-time">{formatClock(item.at - startedAt)}</span>
-                      <span className="live-note-text"><NoteText text={item.text} /></span>
-                    </li>
-                  )
-                ))}
-              </ol>
-              {showAll && items.length > limit && (
-                <button type="button" className="live-notes-more" onClick={() => setShowAll(false)}>Show only recent notes</button>
-              )}
-            </>
+            <ol className="live-notes-list" id={listId}>
+              {visibleItems.map((item) => (
+                item.kind === "repair" ? (
+                  <li key={item.key} className="live-note live-note-repair">
+                    <span className="live-note-time">{formatClock(item.at - startedAt)}</span>
+                    <span className="live-note-text">Repair attempt {item.attempt} started</span>
+                  </li>
+                ) : (
+                  <li key={item.key} className="live-note" data-latest={item.key === latestKey && notesLive ? "true" : undefined}>
+                    <span className="live-note-time">{formatClock(item.at - startedAt)}</span>
+                    <span className="live-note-text"><NoteText text={item.text} /></span>
+                  </li>
+                )
+              ))}
+            </ol>
+          )}
+          {shownFiles.length > 0 && (
+            <p className="live-files">
+              <span>Mentioned</span>
+              {shownFiles.map((file) => <code key={file} title={file}>{file.split("/").at(-1)}</code>)}
+            </p>
           )}
         </section>
       )}
@@ -282,27 +323,6 @@ export function LiveModelOutput({ job, active = true, compact = false }: { job: 
         </section>
       )}
 
-      {hasOutput && <details className="live-raw">
-        <summary>
-          <span>Show raw model output</span>
-          <span className="live-raw-count">{rawChars.toLocaleString()} chars</span>
-        </summary>
-        <div className="live-raw-body" role="region" aria-label="Full raw model trace" tabIndex={0}>
-          {truncated && <p className="live-model-truncated">Earlier output was trimmed; this shows the newest 8,000 characters of each stream.</p>}
-          {reasoningRaw && (
-            <section className="live-raw-section" aria-label="Raw reasoning">
-              <h5>Reasoning{repairAttempt > 0 ? ` · repair attempt ${repairAttempt}` : ""}</h5>
-              <pre className="live-raw-text">{reasoningRaw}</pre>
-            </section>
-          )}
-          {contentRaw && (
-            <section className="live-raw-section" aria-label="Raw model content">
-              <h5>Response{repairAttempt > 0 ? ` · repair attempt ${repairAttempt}` : ""}</h5>
-              <pre className="live-raw-text">{contentRaw}</pre>
-            </section>
-          )}
-        </div>
-      </details>}
       <p className="live-model-note">Unverified and worker-local. Raw output is never saved to Convex.</p>
     </section>
   );

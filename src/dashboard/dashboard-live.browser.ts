@@ -292,3 +292,70 @@ test("live draft and status card stay readable without horizontal overflow on mo
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
   await expect(panel.locator(".live-model-entry")).toHaveCount(0);
 });
+
+for (const viewport of [{ name: "desktop", width: 1280, height: 800 }, { name: "phone", width: 390, height: 844 }]) {
+  test(`the model notes toggle stays put while notes stream in (${viewport.name})`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    const lines = Array.from({ length: 60 }, (_, index) => index % 2
+      ? `The idempotency key is rebuilt on attempt ${index}, so this order may be charged twice.`
+      : `Checking how \`src/retry-${index}.ts\` handles retry ${index} before the ledger write commits.`);
+    let count = 7;
+    const panel = await openLive(page, () => snapshot({ phase: "reasoning", reasoning: `${lines.slice(0, count).join("\n")}\nStill reading` }));
+
+    // Each poll adds one note, so the list below the toggle keeps changing.
+    await page.route("**/api/reviews/demo-1/live", async (route) => {
+      count = Math.min(lines.length, count + 1);
+      await route.fulfill({ json: { ...snapshot({ phase: "reasoning", reasoning: `${lines.slice(0, count).join("\n")}\nStill reading` }), updatedAt: Date.now() } });
+    });
+
+    const toggle = panel.getByRole("button", { name: /^Model notes/ });
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(toggle).toContainText("Show all");
+    await toggle.scrollIntoViewIfNeeded();
+    const target = await toggle.boundingBox();
+    expect(target!.height).toBeGreaterThanOrEqual(40);
+
+    const sampleStable = async (expanded: boolean) => {
+      const start = Number(await panel.locator(".live-notes-count").innerText());
+      const reference = await toggle.boundingBox();
+      for (let sample = 0; sample < 8; sample++) {
+        await page.waitForTimeout(400);
+        const box = await toggle.boundingBox();
+        expect(Math.abs(box!.y - reference!.y)).toBeLessThanOrEqual(1);
+        expect(Math.abs(box!.x - reference!.x)).toBeLessThanOrEqual(1);
+        expect(Math.abs(box!.height - reference!.height)).toBeLessThanOrEqual(1);
+        await expect(toggle).toHaveAttribute("aria-expanded", String(expanded));
+      }
+      // Notes really did arrive during the sample window.
+      expect(Number(await panel.locator(".live-notes-count").innerText())).toBeGreaterThan(start + 2);
+    };
+
+    await sampleStable(false);
+    await expect(panel.locator(".live-note")).toHaveCount(5);
+
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(toggle).toContainText("Show recent");
+    const total = Number(await panel.locator(".live-notes-count").innerText());
+    expect(await panel.locator(".live-note").count()).toBeGreaterThanOrEqual(total);
+
+    // Expanded stays expanded across polls, and the toggle still does not move.
+    await sampleStable(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(panel.locator(".live-note")).toHaveCount(5);
+  });
+}
+
+test("the PR overview links to the Live tab instead of embedding the model output", async ({ page }) => {
+  await openLive(page, () => snapshot({ phase: "reasoning", reasoning: "Reading the change in api.ts. The auth check looks correct." }));
+  await page.goto("/?review=demo-1&tab=overview");
+  const overview = page.locator("#overview-panel-demo-1");
+  await expect(overview.getByRole("heading", { name: "Live model output" })).toHaveCount(0);
+  await expect(overview.locator(".live-note")).toHaveCount(0);
+  await overview.getByRole("button", { name: "Open live output" }).click();
+  await expect(page.getByRole("tab", { name: "Live" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("#live-panel-demo-1").getByRole("heading", { name: "Live model output" })).toBeVisible();
+});

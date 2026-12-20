@@ -2,7 +2,6 @@ import { githubUrl, safeGithubUrl } from "../api";
 import type { Job, PullRequestComment } from "../api";
 import { dateFormat } from "../format";
 import { reviewSteps } from "../review-steps";
-import { LiveModelOutput } from "./LiveModelOutput";
 import { Markdown } from "./Markdown";
 import type { MergeStatus } from "./MergeStatusPanel";
 
@@ -24,7 +23,7 @@ function commentKindLabel(comment: PullRequestComment) {
   return "Comment";
 }
 
-export function ReviewOverview({ job, status, hidden }: { job: Job; status?: MergeStatus | null; hidden: boolean }) {
+export function ReviewOverview({ job, status, hidden, onOpenLive }: { job: Job; status?: MergeStatus | null; hidden: boolean; /** Switches to the Live tab, where the model output is shown. */ onOpenLive?: () => void }) {
   const { progress } = job;
   const queued = job.status === "queued" || job.status === "retry";
   const running = job.status === "running";
@@ -49,7 +48,7 @@ export function ReviewOverview({ job, status, hidden }: { job: Job; status?: Mer
               })}
             </ol>
           )}
-          {running && !hidden && <LiveModelOutput job={job} compact />}
+          {running && onOpenLive && <button className="button secondary" type="button" onClick={onOpenLive}>Open live output</button>}
         </section>
       )}
       <section className="pr-overview-section">

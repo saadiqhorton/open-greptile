@@ -224,7 +224,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
           </button>
         ))}
       </div>
-      <ReviewOverview job={job} status={mergeStatus} hidden={visibleTab !== "overview"} />
+      <ReviewOverview job={job} status={mergeStatus} hidden={visibleTab !== "overview"} onOpenLive={() => setActiveTab("live")} />
       {job.status === "running" && (
         <section className="review-tab-panel live-panel" id={`live-panel-${job.id}`} role="tabpanel" aria-labelledby={`live-tab-${job.id}`} tabIndex={0} hidden={visibleTab !== "live"}>
           <LiveReviewPanel job={job} />
