@@ -1,5 +1,5 @@
 export type Mode = 'preview' | 'automatic';
-export type ProviderName = 'ollama' | 'openai' | 'anthropic' | 'openai-compatible' | 'codex-agent' | 'claude-code';
+export type ProviderName = 'ollama' | 'openai' | 'anthropic' | 'openai-compatible' | 'opencode' | 'codex-agent' | 'claude-code';
 
 export interface Job {
   id: string;

@@ -394,6 +394,8 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
 .setup-label { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
 .setup-source { color: var(--p1); font: 400 11px var(--mono); }
 .setup-field-wide { grid-column: 1 / -1; display: grid; gap: 6px; }
+/* Full-width text in the form grid; it must stay one flowing paragraph, not a grid of its words and links. */
+.setup-wide { grid-column: 1 / -1; }
 
 /* Model picker: a select-styled trigger and a popover with search, a scrolling list and a typed-name fallback. */
 .picker { position: relative; display: grid; gap: 6px; min-width: 0; }

@@ -209,6 +209,8 @@ export interface SetupStatus {
     openaiModel: SetupField; openaiKey: SetupField;
     anthropicModel: SetupField; anthropicKey: SetupField;
     compatibleUrl: SetupField; compatibleModel: SetupField; compatibleKey: SetupField;
+    opencodeKey: SetupField; opencodeModel: SetupField; opencodePlan: SetupField;
+    opencodeBaseUrls: { paygo: string; go: string };
   };
   github: {
     appId: SetupField; slug: SetupField; appUrl: SetupField; owner: SetupField; installationId: SetupField; botLogin: SetupField;

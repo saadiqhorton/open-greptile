@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 
 /**
@@ -9,7 +10,7 @@ import { z } from 'zod';
  * same names and rules without those side effects, so they live here.
  */
 
-export const providerNames = ['ollama', 'openai', 'anthropic', 'openai-compatible', 'codex-agent', 'claude-code'] as const;
+export const providerNames = ['ollama', 'openai', 'anthropic', 'openai-compatible', 'opencode', 'codex-agent', 'claude-code'] as const;
 export type ProviderId = (typeof providerNames)[number];
 
 export const providerLabels: Record<ProviderId, string> = {
@@ -17,6 +18,7 @@ export const providerLabels: Record<ProviderId, string> = {
   openai: 'OpenAI API',
   anthropic: 'Anthropic API',
   'openai-compatible': 'OpenAI-compatible server',
+  opencode: 'OpenCode Zen',
   'codex-agent': 'Codex (ChatGPT subscription)',
   'claude-code': 'Claude Code',
 };
@@ -101,6 +103,8 @@ export function requiredProviderEnv(provider: ProviderId): string[] {
       return ['ANTHROPIC_API_KEY', 'ANTHROPIC_MODEL'];
     case 'openai-compatible':
       return ['OPENAI_COMPATIBLE_BASE_URL', 'OPENAI_COMPATIBLE_MODEL'];
+    case 'opencode':
+      return ['OPENCODE_API_KEY', 'OPENCODE_MODEL'];
   }
 }
 
@@ -150,6 +154,17 @@ export function providerFromEnv(
       if (!baseUrl || !model) return undefined;
       return { kind: 'openai-compatible', model, baseUrl, ...(env.OPENAI_COMPATIBLE_API_KEY ? { apiKey: env.OPENAI_COMPATIBLE_API_KEY } : {}) };
     }
+    case 'opencode': {
+      // OpenCode Zen speaks OpenAI Chat Completions for every paid text model, so it reuses that path.
+      const model = env.OPENCODE_MODEL?.trim();
+      if (!env.OPENCODE_API_KEY || !model) return undefined;
+      // OpenCode Go asks clients for their own user agent and a stable x-opencode-session per conversation
+      // (opencode.ai/docs/go); one review, including its schema-repair retry, is one conversation.
+      return {
+        kind: 'openai-compatible', model, baseUrl: opencodeBaseUrl(env), apiKey: env.OPENCODE_API_KEY,
+        headers: { 'user-agent': 'open-greptile', 'x-opencode-session': randomUUID() },
+      };
+    }
     case 'codex-agent':
       return { kind: 'codex-agent', model: env.CODEX_REVIEW_MODEL };
     case 'claude-code':
@@ -173,6 +188,20 @@ export function compatibleBaseUrl(value: string | undefined) {
   }
 }
 
+/**
+ * OpenCode Zen's OpenAI Chat Completions base (opencode.ai/docs/console/harnesses, "Base URLs"):
+ * pay-as-you-go https://opencode.ai/inference, Go subscriptions https://opencode.ai/inference/go,
+ * each followed by /openai/v1. OPENCODE_BASE_URL overrides it (tests, or a future address).
+ */
+export const opencodeBaseUrls = {
+  paygo: 'https://opencode.ai/inference/openai/v1',
+  go: 'https://opencode.ai/inference/go/openai/v1',
+} as const;
+
+export function opencodeBaseUrl(env: Record<string, string | undefined>, plan = env.OPENCODE_PLAN) {
+  return compatibleBaseUrl(env.OPENCODE_BASE_URL) ?? (plan === 'go' ? opencodeBaseUrls.go : opencodeBaseUrls.paygo);
+}
+
 /** Most servers serve the API under /v1; a URL without it usually answers 404. */
 export function compatibleBaseUrlHint(url: string) {
   return /\/v1$/.test(new URL(url).pathname) ? undefined
@@ -190,6 +219,8 @@ export function defaultModel(provider: ProviderId, env: Record<string, string | 
       return env.ANTHROPIC_MODEL?.trim() || '(none)';
     case 'openai-compatible':
       return env.OPENAI_COMPATIBLE_MODEL?.trim() || '(none)';
+    case 'opencode':
+      return env.OPENCODE_MODEL?.trim() || '(none)';
     case 'codex-agent':
       return env.CODEX_REVIEW_MODEL?.trim() || "the subscription's default";
     case 'claude-code':

@@ -228,6 +228,10 @@ async function rawModelRequest(
     // Local servers speak Chat Completions, not the Responses API the OpenAI provider uses.
     // Both LM Studio and llama.cpp accept OpenAI's json_schema response_format.
     url = baseUrl + "/chat/completions";
+    // Extra headers a gateway asks for (OpenCode: user agent, session); they never replace auth or content type.
+    for (const [name, value] of Object.entries(provider.headers ?? {})) {
+      if (!["authorization", "content-type"].includes(name.toLowerCase())) headers[name.toLowerCase()] = value;
+    }
     if (provider.apiKey) headers.authorization = "Bearer " + provider.apiKey;
     payload = {
       model: provider.model,

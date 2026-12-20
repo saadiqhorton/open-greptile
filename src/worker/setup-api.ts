@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
 import { checkModel, type CheckResult } from './doctor-checks.ts';
 import { runDoctor, runFixtureReview, workerHistory } from './doctor-run.ts';
-import { compatibleBaseUrl, compatibleBaseUrlHint, defaultModel, githubWebUrl, parseProviderName } from './config-schema.ts';
+import { compatibleBaseUrl, compatibleBaseUrlHint, defaultModel, githubWebUrl, opencodeBaseUrl, parseProviderName } from './config-schema.ts';
 import {
   appEvents, appNamePattern, appPermissions, buildManifest, convertManifestCode, defaultAppName, GithubSetupError, installUrl,
   listInstallations, manifestAction, PendingStates, validOrganization, validWebhookUrl, verifyInstallation,
@@ -49,9 +49,10 @@ export const setupPrefill = {
 };
 
 const modelSchema = z.strictObject({
-  provider: z.enum(['ollama', 'openai', 'anthropic', 'openai-compatible']),
+  provider: z.enum(['ollama', 'openai', 'anthropic', 'openai-compatible', 'opencode']),
   ollamaUrl: z.string().trim().max(500).optional(),
   baseUrl: z.string().trim().max(500).optional(),
+  plan: z.enum(['paygo', 'go']).optional(),
   model: z.string().trim().max(200).optional(),
   apiKey: z.string().trim().max(500).optional(),
 });
@@ -73,14 +74,15 @@ const stepOf: Record<string, string> = {
 };
 
 const modelsSchema = z.strictObject({
-  provider: z.enum(['ollama', 'openai', 'anthropic', 'openai-compatible']),
+  provider: z.enum(['ollama', 'openai', 'anthropic', 'openai-compatible', 'opencode']),
   ollamaUrl: z.string().trim().max(500).optional(),
   baseUrl: z.string().trim().max(500).optional(),
+  plan: z.enum(['paygo', 'go']).optional(),
 });
 
 /** The settings each step owns, for the "overridden by .env" warnings. */
 const stepKeys: Record<'model' | 'github' | 'convex', SettingKey[]> = {
-  model: ['MODEL_PROVIDER', 'OLLAMA_URL', 'OLLAMA_MODEL', 'OPENAI_API_KEY', 'OPENAI_MODEL', 'ANTHROPIC_API_KEY', 'ANTHROPIC_MODEL', 'OPENAI_COMPATIBLE_BASE_URL', 'OPENAI_COMPATIBLE_MODEL', 'OPENAI_COMPATIBLE_API_KEY'],
+  model: ['MODEL_PROVIDER', 'OLLAMA_URL', 'OLLAMA_MODEL', 'OPENAI_API_KEY', 'OPENAI_MODEL', 'ANTHROPIC_API_KEY', 'ANTHROPIC_MODEL', 'OPENAI_COMPATIBLE_BASE_URL', 'OPENAI_COMPATIBLE_MODEL', 'OPENAI_COMPATIBLE_API_KEY', 'OPENCODE_API_KEY', 'OPENCODE_MODEL', 'OPENCODE_PLAN'],
   github: ['GITHUB_APP_ID', 'GITHUB_INSTALLATION_ID', 'GITHUB_PRIVATE_KEY_FILE', 'GITHUB_BOT_LOGIN', 'GITHUB_WEBHOOK_SECRET'],
   convex: ['WORKER_TOKEN', 'CONVEX_SITE_URL', 'CONVEX_DEPLOYMENT_URL', 'CONVEX_DEPLOY_KEY'],
 };
@@ -117,6 +119,9 @@ export function createSetup(ctx: SetupContext) {
         openaiModel: field('OPENAI_MODEL'), openaiKey: field('OPENAI_API_KEY'),
         anthropicModel: field('ANTHROPIC_MODEL'), anthropicKey: field('ANTHROPIC_API_KEY'),
         compatibleUrl: field('OPENAI_COMPATIBLE_BASE_URL'), compatibleModel: field('OPENAI_COMPATIBLE_MODEL'), compatibleKey: field('OPENAI_COMPATIBLE_API_KEY'),
+        opencodeKey: field('OPENCODE_API_KEY'), opencodeModel: field('OPENCODE_MODEL'), opencodePlan: field('OPENCODE_PLAN'),
+        // Where OpenCode requests go (not a secret), so the page can warn about a key over plain http.
+        opencodeBaseUrls: { paygo: opencodeBaseUrl(env, 'paygo'), go: opencodeBaseUrl(env, 'go') },
       },
       github: {
         appId: field('GITHUB_APP_ID'), slug: field('GITHUB_APP_SLUG'), appUrl: field('GITHUB_APP_URL'), owner: field('GITHUB_APP_OWNER'),
@@ -210,6 +215,13 @@ export function createSetup(ctx: SetupContext) {
           if (!/^https?:\/\/[^\s/]+/.test(base)) throw new SetupInputError('The Ollama address must start with http:// or https://, like http://192.168.1.100:11434.');
           changes.OLLAMA_URL = base.replace(/\/+$/, '');
           changes.OLLAMA_MODEL = body.model || setupPrefill.ollamaModel;
+        } else if (body.provider === 'opencode') {
+          // Its own settings group, like the OpenAI-compatible one.
+          if (body.apiKey) changes.OPENCODE_API_KEY = body.apiKey;
+          else if (!env.OPENCODE_API_KEY) throw new SetupInputError('Paste your OpenCode API key (OpenCode Console → API keys → Create API key).');
+          if (!body.model && !env.OPENCODE_MODEL) throw new SetupInputError('Choose or type the OpenCode model, for example deepseek-v4.1-flash.');
+          if (body.model) changes.OPENCODE_MODEL = body.model;
+          changes.OPENCODE_PLAN = body.plan ?? env.OPENCODE_PLAN ?? 'paygo';
         } else if (body.provider === 'openai-compatible') {
           // Its own settings group: it never touches the OpenAI or Ollama values.
           const base = compatibleBaseUrl(body.baseUrl || env.OPENAI_COMPATIBLE_BASE_URL);
@@ -247,6 +259,7 @@ export function createSetup(ctx: SetupContext) {
           const models = await listModels(body.provider, env, {
             ...(body.provider === 'ollama' ? { ollamaUrl: body.ollamaUrl } : {}),
             ...(body.provider === 'openai-compatible' ? { baseUrl: body.baseUrl } : {}),
+            ...(body.provider === 'opencode' && body.plan ? { plan: body.plan } : {}),
           });
           return respond(res, 200, { models }), true;
         } catch (error) {

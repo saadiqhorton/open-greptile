@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { listModels, ModelListError, parseAnthropicModels, parseOllamaTags, parseOpenAIModels } from './model-list.ts';
-import { anthropicTestKey, ollamaModelNames, openaiTestKey, startSetupMock, type SetupMock } from './testing/setup-mock.ts';
+import { anthropicTestKey, ollamaModelNames, opencodeTestKey, openaiTestKey, startSetupMock, type SetupMock } from './testing/setup-mock.ts';
 import { startLiveWorker, type LiveWorker } from './testing/live-worker.ts';
 
 describe('model list parsers', () => {
@@ -227,5 +227,76 @@ describe('OpenAI-compatible on the Setup page', () => {
     const noV1 = await worker.call('/api/setup/model', { method: 'PUT', json: { provider: 'openai-compatible', baseUrl: 'http://192.168.1.50:1234', model: 'x' } });
     expect(noV1.status).toBe(200);
     expect(JSON.parse(noV1.body).hint).toContain('does not end in /v1');
+  });
+});
+
+describe('OpenCode Zen', () => {
+  it('keeps only paid chat models from its list', async () => {
+    const { parseOpenCodeModels } = await import('./model-list.ts');
+    expect(parseOpenCodeModels({ object: 'list', data: [
+      { id: 'kimi-k3', name: 'Kimi K3', type: 'chat' }, { id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash 1214', type: 'chat' },
+      { id: 'deepseek-v4.1-flash-free', type: 'chat' }, { id: 'big-pickle', type: 'chat' },
+      { id: 'gpt-image-2.5-sunburst', type: 'image' }, { id: 'bge-m3', type: 'embedding' }, { id: 'kokoro-82m', type: 'speech' },
+    ] })).toEqual([{ id: 'deepseek-v4.1-flash', detail: 'DeepSeek V4.1 Flash 1214' }, { id: 'kimi-k3', detail: 'Kimi K3' }]);
+    expect(() => parseOpenCodeModels({ models: [] })).toThrow(/OpenCode answered, but not with a model list/);
+  });
+
+  it('uses the documented base URL for each plan, unless overridden', async () => {
+    const { opencodeBaseUrl } = await import('./config-schema.ts');
+    expect(opencodeBaseUrl({})).toBe('https://opencode.ai/inference/openai/v1');
+    expect(opencodeBaseUrl({ OPENCODE_PLAN: 'go' })).toBe('https://opencode.ai/inference/go/openai/v1');
+    expect(opencodeBaseUrl({ OPENCODE_PLAN: 'go' }, 'paygo')).toBe('https://opencode.ai/inference/openai/v1');
+    expect(opencodeBaseUrl({ OPENCODE_BASE_URL: 'http://127.0.0.1:9/opencode/openai/v1/' })).toBe('http://127.0.0.1:9/opencode/openai/v1');
+  });
+
+  it('reviews through the OpenAI-compatible path with the OpenCode key', async () => {
+    const { providerFromEnv } = await import('./config-schema.ts');
+    const provider = providerFromEnv('opencode', { OPENCODE_API_KEY: 'k', OPENCODE_MODEL: 'kimi-k3', OPENCODE_PLAN: 'go' });
+    expect(provider).toMatchObject({ kind: 'openai-compatible', model: 'kimi-k3', baseUrl: 'https://opencode.ai/inference/go/openai/v1', apiKey: 'k', headers: { 'user-agent': 'open-greptile' } });
+    expect((provider as { headers: Record<string, string> }).headers['x-opencode-session']).toMatch(/^[0-9a-f-]{36}$/);
+    expect(providerFromEnv('opencode', { OPENCODE_MODEL: 'kimi-k3' })).toBeUndefined();
+  });
+
+  describe('on the Setup page, against a stand-in OpenCode', () => {
+    let mock: SetupMock;
+    let worker: LiveWorker;
+    beforeAll(async () => {
+      mock = await startSetupMock();
+      worker = await startLiveWorker({ env: { OPENCODE_BASE_URL: `${mock.origin}/opencode/openai/v1` } });
+    }, 30_000);
+    afterAll(async () => {
+      await worker?.stop();
+      await mock?.close();
+    });
+
+    it('needs a key, keeps it write-only, lists paid chat models and passes Test', async () => {
+      const missing = await worker.call('/api/setup/model', { method: 'PUT', json: { provider: 'opencode', model: 'kimi-k3' } });
+      expect(missing.status).toBe(400);
+      expect(JSON.parse(missing.body).message).toContain('OpenCode Console');
+      const saved = await worker.call('/api/setup/model', { method: 'PUT', json: { provider: 'opencode', apiKey: opencodeTestKey, model: 'deepseek-v4.1-flash', plan: 'paygo' } });
+      expect(saved.status).toBe(200);
+      expect(saved.body).not.toContain(opencodeTestKey);
+      expect(JSON.parse(saved.body).model).toMatchObject({
+        provider: { value: 'opencode' }, opencodeKey: { set: true, source: 'setup' }, opencodeModel: { value: 'deepseek-v4.1-flash' }, opencodePlan: { value: 'paygo' },
+        opencodeBaseUrls: { paygo: `${mock.origin}/opencode/openai/v1` },
+      });
+      const list = await worker.call('/api/setup/models', { json: { provider: 'opencode', plan: 'paygo' } });
+      expect(list.status).toBe(200);
+      expect(list.body).not.toContain(opencodeTestKey);
+      expect(JSON.parse(list.body).models.map((model: { id: string }) => model.id)).toEqual(['claude-sonnet-5-5', 'deepseek-v4.1-flash', 'glm-5.3', 'gpt-5.5', 'kimi-k3']);
+      expect(mock.compatRequests.at(-1)).toMatchObject({ path: '/opencode/openai/v1/models', authorization: `Bearer ${opencodeTestKey}` });
+      const test = JSON.parse((await worker.call('/api/setup/model/test', { json: {} })).body);
+      expect(test.result).toMatchObject({ ok: true, name: 'model provider' });
+      expect(mock.compatRequests.at(-1)).toMatchObject({ path: '/opencode/openai/v1/chat/completions', authorization: `Bearer ${opencodeTestKey}`, userAgent: 'open-greptile' });
+      expect(mock.compatRequests.at(-1)?.session).toMatch(/^[0-9a-f-]{36}$/);
+    });
+
+    it('names a rejected key in plain language', async () => {
+      expect((await worker.call('/api/setup/model', { method: 'PUT', json: { provider: 'opencode', apiKey: 'oc-wrong-key-0123456789', model: 'kimi-k3' } })).status).toBe(200);
+      const test = JSON.parse((await worker.call('/api/setup/model/test', { json: {} })).body);
+      expect(test.result.ok).toBe(false);
+      expect(test.result.detail).toContain('HTTP 401');
+      expect(JSON.stringify(test)).not.toContain('oc-wrong-key-0123456789');
+    });
   });
 });
