@@ -189,7 +189,7 @@ describe('dashboard sign-in gate', () => {
 
     const live = await call(worker!.port, '/api/reviews/demo-0/live', { headers: { cookie } });
     expect(live.status).toBe(200);
-    expect(JSON.parse(live.body)).toMatchObject({ stage: 'fetch', text: '', active: false, truncated: false });
+    expect(JSON.parse(live.body)).toMatchObject({ stage: 'fetch', phase: 'waiting', reasoning: '', content: '', repairAttempt: 0, active: false, truncated: false });
     const missingLive = await call(worker!.port, '/api/reviews/no-such-live/live', { headers: { cookie } });
     expect(missingLive.status).toBe(404);
     expect(JSON.parse(missingLive.body)).toEqual({ error: 'job_not_found' });
@@ -291,7 +291,7 @@ describe('first-run signup in the browser', () => {
 
     const live = await call(worker!.port, '/api/reviews/demo-0/live', { headers: { cookie } });
     expect(live.status).toBe(200);
-    expect(JSON.parse(live.body)).toMatchObject({ stage: 'fetch', text: '', active: false, truncated: false });
+    expect(JSON.parse(live.body)).toMatchObject({ stage: 'fetch', phase: 'waiting', reasoning: '', content: '', repairAttempt: 0, active: false, truncated: false });
     const missingLive = await call(worker!.port, '/api/reviews/no-such-live/live', { headers: { cookie } });
     expect(missingLive.status).toBe(404);
     expect(JSON.parse(missingLive.body)).toEqual({ error: 'job_not_found' });

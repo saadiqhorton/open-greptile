@@ -362,7 +362,9 @@ test("a running review Live tab streams worker-local model output and stops when
   let running = true;
   let liveHits = 0;
   let livePayload = {
-    stage: "model", text: "", updatedAt: Date.now(), attempt: 1, active: true, truncated: false,
+    stage: "model", phase: "waiting", reasoning: "", content: "",
+    updatedAt: Date.now(), startedAt: Date.now() - 4_000, stageStartedAt: Date.now() - 2_000,
+    attempt: 1, repairAttempt: 0, active: true, truncated: false,
   };
   await page.route("**/api/history?*", async (route) => {
     const response = await route.fetch();
@@ -394,55 +396,24 @@ test("a running review Live tab streams worker-local model output and stops when
   await expect(panel.getByText(/Waiting for model output/)).toBeVisible();
   await expect(panel.locator(".live-model-state")).toHaveAttribute("role", "status");
 
-  livePayload = { ...livePayload, text: '{"summary":"Hel' };
-  await expect(panel.locator(".live-model-entry-text")).toHaveText('{"summary":"Hel', { timeout: 3_000 });
+  // The default view waits for a complete sentence instead of showing raw JSON fragments.
+  livePayload = { ...livePayload, phase: "content", content: '{"summary":"Hel' };
+  await expect(panel.getByText("Model is writing the review…")).toBeVisible({ timeout: 3_000 });
+  await expect(panel.locator(".live-now")).not.toContainText('{"summary"');
+  await expect(panel.locator(".live-now-text")).toHaveCount(0);
+  await expect(panel.locator(".live-now-empty")).toContainText("Waiting for the first complete sentence or paragraph");
+
+  livePayload = { ...livePayload, content: '{"summary":"Retried orders can be charged twice."}' };
+  await expect(panel.locator(".live-now-text")).toHaveText("Retried orders can be charged twice.", { timeout: 3_000 });
   await expect(panel.locator(".live-model-status")).toHaveText("Live");
-  await expect(panel.locator(".live-model-state")).toContainText("Receiving live model output");
-  livePayload = { ...livePayload, text: '{"summary":"Hello world","findings":[]}' };
-  await expect(panel.locator(".live-model-entry-text")).toHaveText('{"summary":"Hello world","findings":[]}', { timeout: 3_000 });
+  await expect(panel.locator(".live-model-state")).toContainText("Model is writing the review");
 
-  // Raw model text is split into escaped, readable trace entries that stay bounded and auto-follow.
-  const longRaw = Array.from({ length: 120 }, (_, index) => `line ${index}: <img src=x onerror="window.__pwned='live'">`).join("\n");
-  livePayload = { ...livePayload, text: longRaw, truncated: true };
-  const raw = panel.locator(".live-model-scroll");
-  await expect(panel.getByRole("region", { name: "Live model output text" })).toBeVisible();
-  await expect(raw).toContainText("line 119:", { timeout: 3_000 });
-  await expect(raw.locator("img")).toHaveCount(0);
-  await expect(panel.locator(".live-model-entry")).toHaveCount(120);
-  await expect(panel.locator(".live-model-entry-index").first()).toHaveText("01");
-  expect(await panel.locator(".live-model-entry-text").evaluateAll((nodes) => nodes.map((node) => node.textContent ?? "").join(""))).toBe(longRaw);
-  const entryStyle = await panel.locator(".live-model-entry-text").first().evaluate((node) => {
-    const style = getComputedStyle(node);
-    return { whiteSpace: style.whiteSpace, overflowWrap: style.overflowWrap };
-  });
-  expect(entryStyle).toEqual({ whiteSpace: "pre-wrap", overflowWrap: "anywhere" });
-  expect(await page.evaluate(() => (window as unknown as { __pwned?: string }).__pwned)).toBeUndefined();
-  const metrics = await raw.evaluate((node) => ({
-    clientHeight: node.clientHeight, scrollHeight: node.scrollHeight, scrollTop: node.scrollTop,
-  }));
-  expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
-  expect(metrics.scrollTop).toBeGreaterThan(0);
-  await expect(panel.getByText("Following latest output")).toBeVisible();
-  await expect(panel.getByRole("button", { name: /Jump to latest/ })).toHaveCount(0);
-  await expect(panel.getByText(/trimmed to keep this preview bounded/)).toBeVisible();
-
-  // Scrolling up pauses auto-follow; new output waits until Jump to latest is used.
-  await raw.evaluate((node) => { node.scrollTop = 0; node.dispatchEvent(new Event("scroll")); });
-  const jump = panel.getByRole("button", { name: /Jump to latest/ });
-  await expect(jump).toBeVisible();
-  await expect(panel.getByText("Following latest output")).toHaveCount(0);
-  livePayload = { ...livePayload, text: `${longRaw}\nline 120: <img src=x onerror="window.__pwned='later'">` };
-  await expect(raw).toContainText("line 120:", { timeout: 3_000 });
-  const paused = await raw.evaluate((node) => ({ scrollTop: node.scrollTop, scrollHeight: node.scrollHeight, clientHeight: node.clientHeight }));
-  expect(paused.scrollTop).toBeLessThan(50);
-  expect(paused.scrollHeight).toBeGreaterThan(paused.clientHeight);
-  expect(await page.evaluate(() => (window as unknown as { __pwned?: string }).__pwned)).toBeUndefined();
-  await jump.focus();
-  await page.keyboard.press("Enter");
-  await expect(panel.getByText("Following latest output")).toBeVisible();
-  await expect(jump).toHaveCount(0);
-  const resumed = await raw.evaluate((node) => ({ scrollTop: node.scrollTop, scrollHeight: node.scrollHeight, clientHeight: node.clientHeight }));
-  expect(resumed.scrollHeight - resumed.scrollTop - resumed.clientHeight).toBeLessThanOrEqual(2);
+  // Full raw output stays behind a disclosure and is escaped.
+  await expect(panel.locator(".live-raw-body")).toBeHidden();
+  await panel.locator(".live-raw summary").click();
+  await expect(panel.locator(".live-raw-body")).toBeVisible();
+  await expect(panel.locator(".live-raw-text")).toContainText('{"summary":"Retried orders can be charged twice."}');
+  await expect(panel.locator(".live-model-entry")).toHaveCount(0);
 
   // Keyboard tab navigation includes the Live tab while running.
   const overviewTab = page.getByRole("tab", { name: "PR overview" });

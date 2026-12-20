@@ -52,8 +52,11 @@ export interface RelatedRepository {
 /** The stages a review reports timings for (P2-01). Kept here so the engine and the worker agree. */
 export type ReviewStage = "fetch" | "index" | "model" | "publish";
 
+/** Separate streams from a provider: reasoning/thinking and the final structured content. */
+export type ModelTextChannel = "reasoning" | "content";
+
 /** Receives incremental model text. `reset` marks a new attempt (e.g. a schema repair). */
-export type ModelTextCallback = (text: string, reset?: boolean) => void;
+export type ModelTextCallback = (text: string, reset?: boolean, channel?: ModelTextChannel) => void;
 
 export interface ReviewOptions {
   repositoryPath: string;

@@ -326,7 +326,7 @@ async function readModelStream(provider: Provider, result: Response, onModelText
   const emit = (chunk: string) => {
     if (!chunk) return;
     text += chunk;
-    onModelText(chunk);
+    onModelText(chunk, false, "content");
   };
 
   if (provider.kind === "ollama") {
@@ -336,7 +336,7 @@ async function readModelStream(provider: Provider, result: Response, onModelText
       if (value.error !== undefined) throw streamError(provider, value.error);
       if (value.done !== undefined) lastDone = value.done;
       const message = isRecord(value.message) ? value.message : undefined;
-      if (message && typeof message.thinking === "string" && message.thinking) onModelText(message.thinking);
+      if (message && typeof message.thinking === "string" && message.thinking) onModelText(message.thinking, false, "reasoning");
       if (message && typeof message.content === "string") {
         seen = true;
         emit(message.content);
@@ -349,7 +349,6 @@ async function readModelStream(provider: Provider, result: Response, onModelText
 
   if (provider.kind === "openai-compatible") {
     let finishReason: unknown;
-    let sawReasoning = false;
     await readSseEvents(body, (data) => {
       if (!data.trim() || data === "[DONE]") return;
       let event: unknown;
@@ -366,16 +365,12 @@ async function readModelStream(provider: Provider, result: Response, onModelText
       const delta = isRecord(choice?.delta) ? choice.delta : undefined;
       const reasoning = typeof delta?.reasoning_content === "string" ? delta.reasoning_content
         : typeof delta?.reasoning === "string" ? delta.reasoning : undefined;
-      if (reasoning) {
-        sawReasoning = true;
-        onModelText(reasoning);
-      }
+      if (reasoning) onModelText(reasoning, false, "reasoning");
       let content: string | undefined;
       if (typeof delta?.content === "string") content = delta.content;
       else if (Array.isArray(delta?.content)) content = delta.content.map((part) => isRecord(part) && typeof part.text === "string" ? part.text : "").join("");
       else if (!seen && isRecord(choice?.message) && typeof choice.message.content === "string") content = choice.message.content;
       if (content !== undefined) {
-        if (!seen && sawReasoning) onModelText("\n\n");
         seen = true;
         emit(content);
       }
@@ -400,11 +395,11 @@ async function readModelStream(provider: Provider, result: Response, onModelText
       if (event.error !== undefined) throw streamError(provider, event.error);
       const type = typeof event.type === "string" ? event.type : "";
       if (type === "response.reasoning_summary_text.delta" && typeof event.delta === "string") {
-        onModelText(event.delta);
+        onModelText(event.delta, false, "reasoning");
         return;
       }
       if ((type === "response.reasoning_text.delta" || type === "response.reasoning.delta") && typeof event.delta === "string") {
-        onModelText(event.delta);
+        onModelText(event.delta, false, "reasoning");
         return;
       }
       if (type === "response.output_text.delta" && typeof event.delta === "string") {
@@ -460,7 +455,7 @@ async function readModelStream(provider: Provider, result: Response, onModelText
         return;
       }
       if (event.type === "content_block_delta" && isRecord(event.delta) && event.delta.type === "thinking_delta" && typeof event.delta.thinking === "string") {
-        onModelText(event.delta.thinking);
+        onModelText(event.delta.thinking, false, "reasoning");
         return;
       }
       if (event.type === "content_block_delta" && isRecord(event.delta) && event.delta.type === "text_delta" && typeof event.delta.text === "string") {

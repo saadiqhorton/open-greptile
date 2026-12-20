@@ -132,7 +132,7 @@ export async function processJob(job: Job) {
       knowledge,
       relatedRepositories: relatedRepositories[repoKey(job.owner, job.repo)] ?? [],
       extras: process.env.REVIEW_EXTRAS === 'true',
-      onModelText: (text, reset) => appendLiveModelText(key, text, reset === true, job.attempts),
+      onModelText: (text, reset, channel) => appendLiveModelText(key, text, reset === true, job.attempts, channel),
       record: (name, ms) => {
         timer.record(name, ms);
         // The engine reports index before the model request and model before the

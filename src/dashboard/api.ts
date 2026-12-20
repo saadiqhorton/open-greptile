@@ -1,11 +1,18 @@
 import type { PullRequestComment, ReviewProgress, ReviewStageName } from "../worker/types";
 export type { PullRequestComment };
 
+export type LiveModelPhase = "waiting" | "reasoning" | "content" | "repairing";
+
 export interface LiveModelSnapshot {
   stage: ReviewStageName;
-  text: string;
+  phase: LiveModelPhase;
+  reasoning: string;
+  content: string;
   updatedAt: number;
+  startedAt: number;
+  stageStartedAt: number;
   attempt?: number;
+  repairAttempt: number;
   active: boolean;
   truncated: boolean;
 }
@@ -17,6 +24,7 @@ export interface Job {
   number: number;
   head: string;
   status: string;
+  attempts?: number;
   createdAt: number;
   updatedAt?: number;
   progress?: ReviewProgress;

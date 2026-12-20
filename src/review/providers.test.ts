@@ -252,10 +252,54 @@ describe('streaming model text', () => {
       }
       outgoing.end(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
     });
-    const chunks: string[] = [];
-    const result = await modelReview(provider, '{"patches":[]}', undefined, { onModelText: (text) => chunks.push(text) });
+    const chunks: Array<{ text: string; channel?: string }> = [];
+    const result = await modelReview(provider, '{"patches":[]}', undefined, {
+      onModelText: (text, _reset, channel) => chunks.push({ text, channel }),
+    });
     expect(result).toEqual(validReview);
-    expect(chunks.join('')).toBe('Inspecting the changed return type.\n\n' + raw);
+    expect(chunks.filter((chunk) => chunk.channel === 'reasoning').map((chunk) => chunk.text).join('')).toBe('Inspecting the changed return type.');
+    expect(chunks.filter((chunk) => chunk.channel === 'content').map((chunk) => chunk.text).join('')).toBe(raw);
+  });
+
+  it('keeps reasoning and final content separate for ollama, openai and anthropic streams', async () => {
+    const raw = JSON.stringify(validReview);
+    const collect = async (provider: Provider) => {
+      const events: Array<{ text: string; channel?: string }> = [];
+      const result = await modelReview(provider, '{"patches":[]}', undefined, {
+        onModelText: (text, _reset, channel) => events.push({ text, channel }),
+      });
+      expect(result).toEqual(validReview);
+      return {
+        reasoning: events.filter((event) => event.channel === 'reasoning').map((event) => event.text).join(''),
+        content: events.filter((event) => event.channel === 'content').map((event) => event.text).join(''),
+      };
+    };
+
+    const ollama = await httpProvider({ kind: 'ollama', model: 'fixture' }, (_body, _index, outgoing) => {
+      outgoing.writeHead(200, { 'content-type': 'application/x-ndjson' });
+      outgoing.write(JSON.stringify({ message: { thinking: 'Ol ', content: '' }, done: false }) + '\n');
+      outgoing.write(JSON.stringify({ message: { thinking: 'thought. ', content: '' }, done: false }) + '\n');
+      outgoing.end(JSON.stringify({ message: { content: raw }, done: true }) + '\n');
+    });
+    expect(await collect(ollama.provider)).toEqual({ reasoning: 'Ol thought. ', content: raw });
+
+    const openai = await httpProvider({ kind: 'openai', model: 'fixture', apiKey: 'fixture' }, (_body, _index, outgoing) => {
+      outgoing.writeHead(200, { 'content-type': 'text/event-stream' });
+      outgoing.write(`data: ${JSON.stringify({ type: 'response.reasoning_summary_text.delta', delta: 'Checked ' })}\n\n`);
+      outgoing.write(`data: ${JSON.stringify({ type: 'response.reasoning_text.delta', delta: 'the diff.' })}\n\n`);
+      outgoing.write(`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: raw })}\n\n`);
+      outgoing.end(`data: ${JSON.stringify({ type: 'response.completed', response: { status: 'completed' } })}\n\n`);
+    });
+    expect(await collect(openai.provider)).toEqual({ reasoning: 'Checked the diff.', content: raw });
+
+    const anthropic = await httpProvider({ kind: 'anthropic', model: 'fixture', apiKey: 'fixture' }, (_body, _index, outgoing) => {
+      outgoing.writeHead(200, { 'content-type': 'text/event-stream' });
+      outgoing.write(`data: ${JSON.stringify({ type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'Read ' } })}\n\n`);
+      outgoing.write(`data: ${JSON.stringify({ type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'the patch.' } })}\n\n`);
+      outgoing.write(`data: ${JSON.stringify({ type: 'content_block_delta', delta: { type: 'text_delta', text: raw } })}\n\n`);
+      outgoing.end(`data: ${JSON.stringify({ type: 'message_delta', delta: { stop_reason: 'end_turn' } })}\n\n`);
+    });
+    expect(await collect(anthropic.provider)).toEqual({ reasoning: 'Read the patch.', content: raw });
   });
 
   it('streams ollama NDJSON deltas and preserves the done:false truncation error', async () => {
@@ -331,14 +375,15 @@ describe('streaming model text', () => {
       outgoing.write(JSON.stringify({ message: { content: payload.slice(0, 8) }, done: false }) + '\n');
       outgoing.end(JSON.stringify({ message: { content: payload.slice(8) }, done: true }) + '\n');
     });
-    const events: Array<{ text: string; reset: boolean }> = [];
+    const events: Array<{ text: string; reset: boolean; channel?: string }> = [];
     const result = await modelReview(provider, '{"patches":[]}', undefined, {
-      onModelText: (text, reset) => events.push({ text, reset: reset === true }),
+      onModelText: (text, reset, channel) => events.push({ text, reset: reset === true, channel }),
     });
     expect(result).toEqual(validReview);
     const resetAt = events.findIndex((event) => event.reset);
     expect(resetAt).toBeGreaterThan(0);
     expect(events.slice(0, resetAt).map((event) => event.text).join('')).toBe(invalid);
+    expect(events.slice(0, resetAt).every((event) => event.channel === 'content')).toBe(true);
     expect(events[resetAt].text).toBe('');
     expect(events.slice(resetAt + 1).map((event) => event.text).join('')).toBe(valid);
   });

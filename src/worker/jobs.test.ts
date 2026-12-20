@@ -168,16 +168,20 @@ describe('worker and coordinator boundary', () => {
 
   it('streams live model text through the in-memory state and clears it when the job ends', async () => {
     mocks.review.mockImplementation(async (options: {
-      onModelText?: (text: string, reset?: boolean) => void;
+      onModelText?: (text: string, reset?: boolean, channel?: 'reasoning' | 'content') => void;
     }) => {
       const key = liveModelKey(job);
-      options.onModelText?.('{"summary":"streamed', false);
-      expect(liveModelSnapshot(key)).toMatchObject({ active: true, text: '{"summary":"streamed' });
-      options.onModelText?.('"}', false);
-      expect(liveModelSnapshot(key)?.text).toBe('{"summary":"streamed"}');
+      options.onModelText?.('Inspecting the retry path.', false, 'reasoning');
+      options.onModelText?.('{"summary":"streamed', false, 'content');
+      expect(liveModelSnapshot(key)).toMatchObject({
+        active: true, reasoning: 'Inspecting the retry path.', content: '{"summary":"streamed', phase: 'content',
+      });
+      options.onModelText?.('"}', false, 'content');
+      expect(liveModelSnapshot(key)?.content).toBe('{"summary":"streamed"}');
       options.onModelText?.('', true);
-      options.onModelText?.('{"summary":"repaired"}', false);
-      expect(liveModelSnapshot(key)?.text).toBe('{"summary":"repaired"}');
+      expect(liveModelSnapshot(key)).toMatchObject({ reasoning: '', content: '', repairAttempt: 1 });
+      options.onModelText?.('{"summary":"repaired"}', false, 'content');
+      expect(liveModelSnapshot(key)).toMatchObject({ content: '{"summary":"repaired"}', repairAttempt: 1 });
       return { summary: 'Private summary', verdict: 'findings', findings: [finding], outsideDiff: [] };
     });
     await processJob(job);
