@@ -1,4 +1,4 @@
-import { reviewStepLabel, reviewSteps } from "../review-steps";
+import { reviewStepSummary, reviewSteps } from "../review-steps";
 import type { Job } from "../api";
 import { LiveModelOutput } from "./LiveModelOutput";
 
@@ -15,7 +15,7 @@ export function LiveReviewPanel({ job }: { job: Job }) {
         <div>
           <p className="live-review-repo"><span>{job.owner}/{job.repo}</span><span>#{job.number}</span></p>
           <h3>{job.title ?? job.head.slice(0, 7)}</h3>
-          {job.progress?.stage && <p className="subtle">Current stage: {reviewStepLabel(job.progress.stage) ?? job.progress.stage}</p>}
+          {job.progress?.stage && <p className="subtle">Current stage: {reviewStepSummary(job.progress.stage) ?? job.progress.stage}</p>}
         </div>
         <span className="badge" data-tone={job.status === "running" ? "attention" : "neutral"}>{job.status === "running" ? "Running" : job.status}</span>
       </div>
