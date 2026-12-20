@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { errorMessage, githubUrl, request } from "../api";
 import type { CheckEvidence, Job, PullRequestComment, Review } from "../api";
 import { GithubEvidenceLink } from "./GithubEvidenceLink";
@@ -37,21 +37,24 @@ export function MergeStatusPanel({ job, review, status, onStatus }: { job: Job; 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
+  // Read the latest callback without refetching when a parent passes a new function each render.
+  const onStatusRef = useRef(onStatus);
+  useEffect(() => { onStatusRef.current = onStatus; }, [onStatus]);
 
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
     request<MergeStatus>(`/api/merge-status/${encodeURIComponent(job.id)}`, { signal: controller.signal })
-      .then((result) => { if (!controller.signal.aborted) { onStatus(result); setError(""); } })
+      .then((result) => { if (!controller.signal.aborted) { onStatusRef.current(result); setError(""); } })
       .catch((reason: unknown) => {
         if (!controller.signal.aborted) {
           setError(errorMessage(reason));
-          onStatus(null);
+          onStatusRef.current(null);
         }
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [job.id, job.status, refreshKey, onStatus]);
+  }, [job.id, job.status, refreshKey]);
 
   const checks = status?.checks ?? review?.checks ?? [];
   const failed = checks.filter((check) => check.conclusion === "failure" || check.conclusion === "cancelled" || check.conclusion === "timed_out");

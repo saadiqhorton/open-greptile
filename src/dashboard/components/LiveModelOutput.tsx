@@ -233,7 +233,8 @@ export function LiveModelOutput({ job, active = true, compact = false }: { job: 
 
   const stage = snapshot?.stage ?? job.progress?.stage;
   const attempt = snapshot?.attempt ?? job.attempts;
-  const startedAt = snapshot?.startedAt ?? job.updatedAt ?? job.createdAt;
+  // Only an active snapshot's start time belongs to this attempt; a waiting snapshot may carry 0 or an old attempt's time.
+  const startedAt = snapshot?.active && snapshot.startedAt > 0 ? snapshot.startedAt : job.updatedAt ?? job.createdAt;
 
   const findingCount = draft.findings.length;
   const headline = state === "complete"
