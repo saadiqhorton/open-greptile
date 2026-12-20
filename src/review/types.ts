@@ -7,7 +7,7 @@ export type Provider =
   | { kind: "ollama"; model: string; baseUrl?: string; apiKey?: string }
   | { kind: "openai" | "anthropic"; model: string; baseUrl?: string; apiKey?: string }
   /** Any server with OpenAI's Chat Completions API (LM Studio, llama.cpp, vLLM): its base URL ends in /v1, and the key is optional. */
-  | { kind: "openai-compatible"; model: string; baseUrl: string; apiKey?: string };
+  | { kind: "openai-compatible"; model: string; baseUrl: string; apiKey?: string; headers?: Record<string, string> };
 
 export interface SourceLocation {
   path: string;

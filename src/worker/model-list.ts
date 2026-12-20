@@ -9,12 +9,13 @@
  *
  * - OpenAI-compatible (LM Studio, llama.cpp, vLLM): GET {base URL}/models, Bearer key only when one is set
  *                                              → { object: 'list', data: [{ id }] } (llama.cpp may add models: [{ model }])
+ * - OpenCode Zen: GET {plan base}/openai/v1/models → { data: [{ id, name, type: 'chat' | 'image' | … }] }
  *
  * {base} is OPENAI_BASE_URL / ANTHROPIC_BASE_URL, else the public API (both end in /v1).
  * Nothing returned from here contains a key.
  */
 
-import { compatibleBaseUrl, compatibleBaseUrlHint } from './config-schema.ts';
+import { compatibleBaseUrl, compatibleBaseUrlHint, opencodeBaseUrl } from './config-schema.ts';
 
 export interface ModelOption {
   id: string;
@@ -95,6 +96,24 @@ export function parseCompatibleModels(body: unknown): ModelOption[] {
   })).sort((a, b) => a.id.localeCompare(b.id));
 }
 
+/**
+ * OpenCode Zen's list carries every model type (chat, image, embedding, speech…); only chat
+ * models can review. Free models only work inside the OpenCode app, so they are left out
+ * (opencode.ai/docs/zen: "Free-tier chat models require OpenCode"); a typed name still works.
+ */
+export function parseOpenCodeModels(body: unknown): ModelOption[] {
+  const data = (body as { data?: unknown } | null)?.data;
+  if (!Array.isArray(data)) throw new ModelListError('OpenCode answered, but not with a model list ("data" was missing).');
+  return unique(data.flatMap((item) => {
+    const entry = item as { id?: unknown; name?: unknown; type?: unknown };
+    const id = text(entry?.id);
+    if (!id || (entry.type !== undefined && entry.type !== 'chat')) return [];
+    if (/-free$/.test(id) || id === 'big-pickle') return [];
+    const name = text(entry.name);
+    return [{ id, ...(name ? { detail: name } : {}) }];
+  })).sort((a, b) => a.id.localeCompare(b.id));
+}
+
 async function getJson(url: string, headers: Record<string, string>, what: string) {
   let response: Response;
   try {
@@ -129,7 +148,12 @@ export function validProviderUrl(value: string) {
   }
 }
 
-export async function listModels(provider: 'ollama' | 'openai' | 'anthropic' | 'openai-compatible', env: Env, options: { ollamaUrl?: string; baseUrl?: string } = {}): Promise<ModelOption[]> {
+export async function listModels(provider: 'ollama' | 'openai' | 'anthropic' | 'openai-compatible' | 'opencode', env: Env, options: { ollamaUrl?: string; baseUrl?: string; plan?: 'paygo' | 'go' } = {}): Promise<ModelOption[]> {
+  if (provider === 'opencode') {
+    const address = opencodeBaseUrl(env, options.plan);
+    const key = env.OPENCODE_API_KEY;
+    return parseOpenCodeModels(await getJson(`${address}/models`, key ? { authorization: `Bearer ${key}` } : {}, 'OpenCode'));
+  }
   if (provider === 'openai-compatible') {
     const address = compatibleBaseUrl(options.baseUrl || env.OPENAI_COMPATIBLE_BASE_URL);
     if (!address) throw new ModelListError('Enter the server\'s base URL, starting with http:// or https://, for example http://192.168.1.50:1234/v1.');

@@ -34,7 +34,7 @@ describe('MODEL_PROVIDER', () => {
 
   it('names the valid values in a plain Error, not a ZodError', () => {
     expect(() => parseProviderName('gpt-4')).toThrowError(
-      'MODEL_PROVIDER is "gpt-4", which is not a provider. Set it to one of: ollama, openai, anthropic, openai-compatible, codex-agent, claude-code.',
+      'MODEL_PROVIDER is "gpt-4", which is not a provider. Set it to one of: ollama, openai, anthropic, openai-compatible, opencode, codex-agent, claude-code.',
     );
     try {
       parseProviderName('gpt-4');
@@ -50,14 +50,14 @@ describe('MODEL_PROVIDER', () => {
     const failure = importWorker({ MODEL_PROVIDER: 'gpt-4' });
     expect(failure.ok).toBe(false);
     expect(failure.stderr).toContain('MODEL_PROVIDER is "gpt-4", which is not a provider.');
-    expect(failure.stderr).toContain('ollama, openai, anthropic, openai-compatible, codex-agent, claude-code');
+    expect(failure.stderr).toContain('ollama, openai, anthropic, openai-compatible, opencode, codex-agent, claude-code');
     expect(failure.stderr).not.toContain('ZodError');
   });
 
   it('is reported by the doctor as a config failure with the values to use', () => {
     const result = checkConfiguration({ MODEL_PROVIDER: 'gpt-4' });
     expect(result.ok).toBe(false);
-    expect(result.detail).toContain('Set it to one of: ollama, openai, anthropic, openai-compatible, codex-agent, claude-code.');
+    expect(result.detail).toContain('Set it to one of: ollama, openai, anthropic, openai-compatible, opencode, codex-agent, claude-code.');
   });
 
   it('maps each provider to the same runtime shape the worker uses', () => {

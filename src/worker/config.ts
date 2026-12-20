@@ -31,6 +31,7 @@ function providerList() {
     available: id === 'ollama' || (id === 'openai' && !!process.env.OPENAI_API_KEY) ||
       (id === 'anthropic' && !!process.env.ANTHROPIC_API_KEY && !!process.env.ANTHROPIC_MODEL) ||
       (id === 'openai-compatible' && !!providerFromEnv('openai-compatible', process.env)) ||
+      (id === 'opencode' && !!providerFromEnv('opencode', process.env)) ||
       (id === 'codex-agent' && agentAvailable['codex-agent']) ||
       (id === 'claude-code' && agentAvailable['claude-code']),
   }));

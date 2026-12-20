@@ -97,35 +97,40 @@ function EnvWarning({ keys }: { keys: string[] }) {
 function ModelStep({ status, onChanged }: StepProps) {
   const { model, prefill } = status;
   const saved = model.provider.value;
-  const [provider, setProvider] = useState<"ollama" | "openai" | "anthropic" | "openai-compatible">(saved === "openai" || saved === "anthropic" || saved === "openai-compatible" ? saved : "ollama");
+  const [provider, setProvider] = useState<"ollama" | "openai" | "anthropic" | "openai-compatible" | "opencode">(saved === "openai" || saved === "anthropic" || saved === "openai-compatible" || saved === "opencode" ? saved : "ollama");
   const [ollamaUrl, setOllamaUrl] = useState(model.ollamaUrl.value ?? prefill.ollamaUrl);
   const [ollamaModel, setOllamaModel] = useState(model.ollamaModel.value ?? prefill.ollamaModel);
   const [openaiModel, setOpenaiModel] = useState(model.openaiModel.value ?? "");
   const [anthropicModel, setAnthropicModel] = useState(model.anthropicModel.value ?? "");
   const [compatibleUrl, setCompatibleUrl] = useState(model.compatibleUrl.value ?? "");
   const [compatibleModel, setCompatibleModel] = useState(model.compatibleModel.value ?? "");
+  const [opencodeModel, setOpencodeModel] = useState(model.opencodeModel.value ?? "");
+  const [opencodePlan, setOpencodePlan] = useState<"paygo" | "go">(model.opencodePlan.value === "go" ? "go" : "paygo");
   const [apiKey, setApiKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<Note>();
-  const keyField = provider === "openai" ? model.openaiKey : provider === "openai-compatible" ? model.compatibleKey : model.anthropicKey;
-  const modelField = provider === "ollama" ? model.ollamaModel : provider === "openai" ? model.openaiModel : provider === "openai-compatible" ? model.compatibleModel : model.anthropicModel;
+  const keyField = provider === "openai" ? model.openaiKey : provider === "openai-compatible" ? model.compatibleKey : provider === "opencode" ? model.opencodeKey : model.anthropicKey;
+  const modelField = provider === "ollama" ? model.ollamaModel : provider === "openai" ? model.openaiModel : provider === "openai-compatible" ? model.compatibleModel : provider === "opencode" ? model.opencodeModel : model.anthropicModel;
   const providerLocked = model.provider.source === "env";
   // Each field locks on its own: .env may set only some of them.
   const editable = provider === "ollama"
     ? [model.ollamaUrl.source, model.ollamaModel.source]
     : provider === "openai-compatible"
       ? [model.compatibleUrl.source, keyField.source, modelField.source]
-      : [keyField.source, modelField.source];
+      : provider === "opencode"
+        ? [model.opencodePlan.source, keyField.source, modelField.source]
+        : [keyField.source, modelField.source];
   const allLocked = providerLocked && editable.every((source) => source === "env");
-  const currentModel = provider === "ollama" ? ollamaModel : provider === "openai" ? openaiModel : provider === "openai-compatible" ? compatibleModel : anthropicModel;
-  const setCurrentModel = provider === "ollama" ? setOllamaModel : provider === "openai" ? setOpenaiModel : provider === "openai-compatible" ? setCompatibleModel : setAnthropicModel;
+  const currentModel = provider === "ollama" ? ollamaModel : provider === "openai" ? openaiModel : provider === "openai-compatible" ? compatibleModel : provider === "opencode" ? opencodeModel : anthropicModel;
+  const setCurrentModel = provider === "ollama" ? setOllamaModel : provider === "openai" ? setOpenaiModel : provider === "openai-compatible" ? setCompatibleModel : provider === "opencode" ? setOpencodeModel : setAnthropicModel;
   // A key over plain http crosses the network unencrypted; local servers usually run that way, so warn rather than refuse.
-  const keyOverHttp = provider === "openai-compatible" && /^http:\/\//i.test(compatibleUrl.trim()) && Boolean(apiKey || keyField.set);
+  const requestBase = provider === "openai-compatible" ? compatibleUrl.trim() : provider === "opencode" ? model.opencodeBaseUrls[opencodePlan] : "";
+  const keyOverHttp = /^http:\/\//i.test(requestBase) && Boolean(apiKey || keyField.set);
   const loadModels = useCallback(async () => {
-    const body = provider === "ollama" ? { provider, ollamaUrl } : provider === "openai-compatible" ? { provider, baseUrl: compatibleUrl } : { provider };
+    const body = provider === "ollama" ? { provider, ollamaUrl } : provider === "openai-compatible" ? { provider, baseUrl: compatibleUrl } : provider === "opencode" ? { provider, plan: opencodePlan } : { provider };
     const { models } = await setupRequest<{ models: ModelOption[] }>("/api/setup/models", body);
     return models;
-  }, [provider, ollamaUrl, compatibleUrl]);
+  }, [provider, ollamaUrl, compatibleUrl, opencodePlan]);
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
@@ -134,7 +139,7 @@ function ModelStep({ status, onChanged }: StepProps) {
     try {
       const body = provider === "ollama"
         ? { provider, ollamaUrl, model: ollamaModel }
-        : { provider, model: currentModel, ...(provider === "openai-compatible" ? { baseUrl: compatibleUrl } : {}), ...(apiKey ? { apiKey } : {}) };
+        : { provider, model: currentModel, ...(provider === "openai-compatible" ? { baseUrl: compatibleUrl } : {}), ...(provider === "opencode" ? { plan: opencodePlan } : {}), ...(apiKey ? { apiKey } : {}) };
       const next = await setupRequest<SetupStatus & { hint?: string }>("/api/setup/model", body, "PUT");
       onChanged(next);
       setApiKey("");
@@ -160,7 +165,7 @@ function ModelStep({ status, onChanged }: StepProps) {
 
   return (
     <Step id="model" number={1} title="Model provider" tone={saved ? "success" : "attention"} state={saved ? `${saved} · ${model.effectiveModel ?? ""}` : "Not set"}>
-      <p className="subtle">The model that writes the reviews. Ollama runs on your own machine or network; OpenAI and Anthropic need an API key; an OpenAI-compatible server (LM Studio, llama.cpp, vLLM) needs its base URL.</p>
+      <p className="subtle">The model that writes the reviews. Ollama runs on your own machine or network; OpenAI and Anthropic need an API key; an OpenAI-compatible server (LM Studio, llama.cpp, vLLM) needs its base URL; OpenCode Zen needs a Console API key.</p>
       <EnvWarning keys={status.envOverrides.model} />
       <form className="setup-form" onSubmit={(event) => void save(event)}>
         <label><span className="setup-label">Provider {sourceNote(model.provider)}</span>
@@ -169,10 +174,23 @@ function ModelStep({ status, onChanged }: StepProps) {
             <option value="openai">OpenAI</option>
             <option value="anthropic">Anthropic</option>
             <option value="openai-compatible">OpenAI-compatible server</option>
+            <option value="opencode">OpenCode Zen</option>
           </select>
         </label>
         {provider === "ollama" ? (
           <label><span className="setup-label">Ollama address {sourceNote(model.ollamaUrl)}</span><input value={ollamaUrl} onChange={(event) => setOllamaUrl(event.target.value)} disabled={busy || model.ollamaUrl.source === "env"} spellCheck={false} placeholder="http://192.168.1.100:11434" /></label>
+        ) : provider === "opencode" ? (
+          <>
+            <label><span className="setup-label">Plan {sourceNote(model.opencodePlan)}</span>
+              <select value={opencodePlan} disabled={busy || model.opencodePlan.source === "env"} onChange={(event) => setOpencodePlan(event.target.value as "paygo" | "go")}>
+                <option value="paygo">Pay as you go</option>
+                <option value="go">Go subscription</option>
+              </select>
+            </label>
+            <label><span className="setup-label">API key {sourceNote(keyField)}</span><input type="password" autoComplete="off" value={apiKey} onChange={(event) => setApiKey(event.target.value)} disabled={busy || keyField.source === "env"} placeholder={secretPlaceholder(keyField) || "From the OpenCode Console"} /></label>
+            <p className="setup-hint setup-wide">Create a key in the <a href="https://opencode.ai/console" target="_blank" rel="noopener noreferrer">OpenCode Console</a> (API keys → Create API key; it is shown once). Free models only work inside the OpenCode app, so the list shows paid models.</p>
+            {opencodePlan === "go" && <p className="setup-hint setup-wide">Go has 5-hour, weekly and monthly usage limits. DeepSeek V4.1 Flash, DeepSeek V4 Pro and LongCat 2.5 need the Global region enabled in your OpenCode workspace.</p>}
+          </>
         ) : provider === "openai-compatible" ? (
           <>
             <label><span className="setup-label">Base URL {sourceNote(model.compatibleUrl)}</span><input value={compatibleUrl} onChange={(event) => setCompatibleUrl(event.target.value)} disabled={busy || model.compatibleUrl.source === "env"} spellCheck={false} placeholder="http://192.168.1.50:1234/v1" /></label>
@@ -189,11 +207,11 @@ function ModelStep({ status, onChanged }: StepProps) {
             load={loadModels}
             disabled={busy}
             locked={modelField.source === "env"}
-            reloadKey={`${provider}|${provider === "ollama" ? ollamaUrl : provider === "openai-compatible" ? compatibleUrl : ""}|${keyField.set ? "key" : "nokey"}`}
+            reloadKey={`${provider}|${provider === "ollama" ? ollamaUrl : provider === "openai-compatible" ? compatibleUrl : provider === "opencode" ? opencodePlan : ""}|${keyField.set ? "key" : "nokey"}`}
           />
           {sourceNote(modelField)}
         </div>
-        {keyOverHttp && <p className="message warning-message setup-field-wide" role="note">This base URL is plain http, so the API key travels unencrypted to the server. That is usual on a home network; use https if the server is reachable from elsewhere.</p>}
+        {keyOverHttp && <p className="message warning-message setup-wide" role="note">This base URL is plain http, so the API key travels unencrypted to the server. That is usual on a home network; use https if the server is reachable from elsewhere.</p>}
         <div className="setup-actions">
           <button className="button" type="submit" disabled={allLocked || busy}>Save</button>
           <button className="button" type="button" disabled={busy || !saved} onClick={() => void test()}>Test</button>

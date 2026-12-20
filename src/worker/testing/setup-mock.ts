@@ -14,6 +14,8 @@
  * - OpenAI and Anthropic model lists at /v1/models, told apart by their auth header.
  * - An OpenAI-compatible server (LM Studio or llama.cpp style) at /compat/v1: /models and
  *   /chat/completions. /compat-odd/v1/models answers a shape no list parser knows.
+ * - OpenCode Zen at /opencode/openai/v1: a public /models list shaped like the real one
+ *   (chat, image and embedding types, free models) and /chat/completions behind the key.
  */
 
 /** 45 Ollama models, including the owner's default. */
@@ -27,6 +29,7 @@ export const ollamaModelNames = [
 ];
 export const openaiTestKey = 'sk-test-openai-key-0123456789';
 export const anthropicTestKey = 'sk-ant-test-key-0123456789';
+export const opencodeTestKey = 'oc-test-key-0123456789';
 import { generateKeyPairSync, verify } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -45,7 +48,7 @@ export interface SetupMock {
   /** Environment variables the worker set on the "deployment". */
   convexEnv: Map<string, string>;
   /** Requests the OpenAI-compatible stand-in received. */
-  compatRequests: Array<{ path: string; authorization?: string; body?: unknown }>;
+  compatRequests: Array<{ path: string; authorization?: string; session?: string; userAgent?: string; body?: unknown }>;
   calls: string[];
   close(): Promise<void>;
 }
@@ -80,7 +83,7 @@ export async function startSetupMock(): Promise<SetupMock> {
     installationId: 42,
     webhookSecret: 'whsec'.repeat(8),
     convexEnv: new Map<string, string>(),
-    compatRequests: [] as Array<{ path: string; authorization?: string; body?: unknown }>,
+    compatRequests: [] as Array<{ path: string; authorization?: string; session?: string; userAgent?: string; body?: unknown }>,
     calls: [] as string[],
     /** The redirect and setup URLs from the last manifest, as GitHub would remember them. */
     manifest: undefined as { redirect_url: string; setup_url: string } | undefined,
@@ -181,6 +184,27 @@ export async function startSetupMock(): Promise<SetupMock> {
         const request = JSON.parse(text) as { response_format?: { type?: string; json_schema?: { schema?: unknown } } };
         if (request.response_format?.type !== 'json_schema' || !request.response_format.json_schema?.schema) return json(res, 400, { error: { message: 'response_format json_schema required' } });
         return json(res, 200, { id: 'chatcmpl-1', object: 'chat.completion', choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify({ summary: 'Looks fine.', findings: [], diagram: null, draftTests: null }) } }] });
+      }
+      return json(res, 404, { error: { message: 'not found' } });
+    }
+    if (path.startsWith('/opencode/openai/v1/')) {
+      state.compatRequests.push({
+        path, ...(req.headers.authorization ? { authorization: req.headers.authorization } : {}),
+        ...(typeof req.headers['x-opencode-session'] === 'string' ? { session: req.headers['x-opencode-session'] } : {}),
+        ...(req.headers['user-agent'] ? { userAgent: req.headers['user-agent'] } : {}), ...(text ? { body: JSON.parse(text) } : {}),
+      });
+      if (req.method === 'GET' && path === '/opencode/openai/v1/models') {
+        const model = (id: string, name: string, type: string) => ({ id, object: 'model', created: 0, owned_by: 'opencode', name, type });
+        return json(res, 200, { object: 'list', data: [
+          model('deepseek-v4.1-flash', 'DeepSeek V4.1 Flash 1214', 'chat'), model('claude-sonnet-5-5', 'Claude Sonnet 5.5', 'chat'),
+          model('gpt-5.5', 'GPT 5.5', 'chat'), model('kimi-k3', 'Kimi K3', 'chat'), model('glm-5.3', 'GLM 5.3', 'chat'),
+          model('big-pickle', 'Big Pickle', 'chat'), model('deepseek-v4.1-flash-free', 'DeepSeek V4.1 Flash Free', 'chat'),
+          model('gpt-image-2.5-sunburst', 'GPT Image', 'image'), model('text-embedding-3-small', 'Embedding', 'embedding'), model('kokoro-82m', 'Kokoro', 'speech'),
+        ] });
+      }
+      if (req.method === 'POST' && path === '/opencode/openai/v1/chat/completions') {
+        if (req.headers.authorization !== `Bearer ${opencodeTestKey}`) return json(res, 401, { error: { message: 'Invalid API key', type: 'invalid_request_error' } });
+        return json(res, 200, { id: 'chatcmpl-oc', object: 'chat.completion', choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify({ summary: 'Looks fine.', findings: [], diagram: null, draftTests: null }) } }] });
       }
       return json(res, 404, { error: { message: 'not found' } });
     }

@@ -139,3 +139,43 @@ test.describe("settings from .env", () => {
     await expect(page.locator("#setup-convex").getByRole("note")).toHaveCount(0);
   });
 });
+
+test.describe("OpenCode Zen", () => {
+  let mock: SetupMock;
+  let worker: LiveWorker;
+  test.beforeAll(async () => {
+    mock = await startSetupMock();
+    // The stand-in replaces https://opencode.ai/inference/openai/v1; it is plain http, so the key warning shows.
+    worker = await startLiveWorker({ root, env: { OPENCODE_BASE_URL: `${mock.origin}/opencode/openai/v1` } });
+  });
+  test.afterAll(async () => {
+    await worker?.stop();
+    await mock?.close();
+  });
+
+  test("takes a key, lists paid chat models, picks one and passes Test", async ({ page }) => {
+    await signedIn(page, worker);
+    const step = page.locator("#setup-model");
+    await step.locator("select").first().selectOption("opencode");
+    await expect(step.getByRole("link", { name: "OpenCode Console" })).toHaveAttribute("href", "https://opencode.ai/console");
+    await step.getByLabel(/API key/).fill("oc-test-key-0123456789");
+    await expect(step.getByRole("note").filter({ hasText: "unencrypted" })).toBeVisible();
+    await step.getByRole("button", { name: "Save" }).click();
+    await expect(step.locator(".error-message")).toContainText("Choose or type the OpenCode model");
+    await step.getByRole("button", { name: /Model/ }).click();
+    await expect(step.getByRole("status").filter({ hasText: / of \d+ models/ })).toHaveText("5 of 5 models");
+    await expect(step.getByRole("listbox").getByRole("option", { name: /deepseek-v4\.1-flash-free|big-pickle|gpt-image/ })).toHaveCount(0);
+    await step.getByRole("combobox", { name: /Search or type/ }).fill("kimi");
+    await step.getByRole("combobox", { name: /Search or type/ }).press("Enter");
+    await expect(step.getByRole("button", { name: /Model/ })).toHaveText(/kimi-k3/);
+    await step.getByRole("button", { name: "Save" }).click();
+    await expect(step.locator(".success-message")).toContainText("Saved");
+    const status = await worker.call("/api/setup");
+    expect(status.body).not.toContain("oc-test-key-0123456789");
+    expect(JSON.parse(status.body).model).toMatchObject({ opencodeModel: { value: "kimi-k3" }, opencodeKey: { set: true } });
+    await step.getByRole("button", { name: "Test" }).click();
+    await expect(step.locator(".success-message")).toContainText("The model answered", { timeout: 20_000 });
+    await step.locator("select").nth(1).selectOption("go");
+    await expect(step.getByText(/Global region/)).toBeVisible();
+  });
+});
