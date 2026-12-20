@@ -45,10 +45,10 @@ export function Markdown({ source, className, github = false }: { source: string
     return () => { for (const cleanup of cleanups) cleanup(); };
   }, [github, oversized, html]);
 
+  // The native dialog already returns focus to the trigger on close. A deferred focus call here could
+  // land after the reader has moved on (for example to the next screenshot) and steal their keypress.
   function closeViewer() {
-    const trigger = viewing?.trigger;
     setViewing(undefined);
-    if (trigger?.isConnected) window.requestAnimationFrame(() => trigger.focus({ preventScroll: true }));
   }
 
   if (!oversized) return (
