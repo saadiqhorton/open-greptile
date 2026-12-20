@@ -22,11 +22,14 @@ export interface Job {
   failureReason?: string;
 }
 
+export type PublicationMode = "preview" | "automatic";
+
 export interface Worker {
-  mode: string;
+  mode: PublicationMode;
   provider: string;
   active: boolean;
   configured: boolean;
+  coordinatorUnavailable?: boolean;
   demo?: boolean;
   /** The signed-in username, present only when the worker requires sign-in. */
   signedIn?: string;
@@ -123,7 +126,7 @@ export interface RepositorySettings {
   owner: string;
   repo: string;
   provider?: string;
-  mode?: "preview" | "automatic";
+  mode?: PublicationMode;
 }
 
 export interface Settings {

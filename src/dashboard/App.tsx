@@ -43,6 +43,8 @@ export function App() {
     };
   }, [refresh]);
 
+  const worker = history?.worker;
+  const coordinatorUnavailable = worker?.coordinatorUnavailable === true;
   const jobs = history?.jobs ?? [];
   const moreOnServer = Boolean(history?.hasMore);
   const loadingMore = moreOnServer && jobs.length < limit;
@@ -118,8 +120,13 @@ export function App() {
         {help && <div className="shortcuts" id="shortcut-list" role="region" aria-label="Keyboard shortcuts"><h2>Keyboard shortcuts</h2><dl>{shortcuts.map((item) => <div key={item.keys} className="shortcut-row"><dt>{item.keys}</dt><dd>{item.label}</dd></div>)}</dl></div>}
         <div className="workspace-body">
           {error && <p className="message error-message" role="alert">{error}</p>}
+          {coordinatorUnavailable && page !== "setup" && (
+            <p className="message error-message" role="alert">
+              Review history is unavailable because the worker can’t reach its Convex review queue. <a href="/?page=setup#setup-convex">Check Convex setup</a>.
+            </p>
+          )}
           {page === "reviews" ? (
-            history ? <ReviewTable
+            coordinatorUnavailable ? null : history ? <ReviewTable
               jobs={jobs}
               refresh={refresh}
               selectedId={location.review}

@@ -47,6 +47,7 @@ export interface SetupMock {
   pem: string;
   /** Environment variables the worker set on the "deployment". */
   convexEnv: Map<string, string>;
+  setConvexWorkerRoutesAvailable(available: boolean): void;
   /** Changes what the installation can reach, as if the owner edited it on GitHub. */
   setRepositories(names: string[], selection?: 'all' | 'selected'): void;
   /** Installation tokens handed out, and the token each repository-list request used. */
@@ -88,6 +89,7 @@ export async function startSetupMock(): Promise<SetupMock> {
     installationId: 42,
     webhookSecret: 'whsec'.repeat(8),
     convexEnv: new Map<string, string>(),
+    convexWorkerRoutesAvailable: true,
     repositories: ['owner/api', 'owner/web'] as string[],
     selection: 'selected' as 'all' | 'selected',
     issuedTokens: [] as string[],
@@ -188,6 +190,7 @@ export async function startSetupMock(): Promise<SetupMock> {
     }
     // Convex worker routes
     if (req.method === 'POST' && path.startsWith('/worker/')) {
+      if (!state.convexWorkerRoutesAvailable) return json(res, 404, { message: 'Not Found' });
       if (req.headers.authorization !== `Bearer ${state.convexEnv.get('WORKER_TOKEN')}`) return json(res, 401, { error: 'unauthorized' });
       return json(res, 200, path === '/worker/history' ? [] : null);
     }
@@ -263,6 +266,7 @@ export async function startSetupMock(): Promise<SetupMock> {
     origin, managementUrl: `${origin}/mgmt`,
     teamToken: state.teamToken, deployKey: state.deployKey, appId: state.appId, slug: state.slug, installationId: state.installationId,
     webhookSecret: state.webhookSecret, pem, convexEnv: state.convexEnv, compatRequests: state.compatRequests, calls: state.calls,
+    setConvexWorkerRoutesAvailable: (available) => { state.convexWorkerRoutesAvailable = available; },
     issuedTokens: state.issuedTokens, repositoryListTokens: state.repositoryListTokens,
     setRepositories: (names, selection) => { state.repositories = names; if (selection) state.selection = selection; },
     close: () => new Promise<void>((done) => server.close(() => done())),

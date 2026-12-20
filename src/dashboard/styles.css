@@ -125,6 +125,9 @@ input[type="search"]::-webkit-search-cancel-button { appearance: none; width: 14
 .shortcuts dd { margin: 0; color: var(--text-2); }
 .workspace-body { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .workspace[data-page="settings"] .workspace-body, .workspace[data-page="setup"] .workspace-body { padding: 16px 24px 24px; overflow: visible; }
+/* The setup body takes its content's height. As a shrinking flex item it was shorter than its content, so its bottom padding stayed out of the scroll area and the last card sat on the edge. */
+.workspace[data-page="setup"] .workspace-body { flex: none; }
+.workspace[data-page="settings"] .workspace-body { flex: none; align-self: center; width: min(100%, 1328px); }
 
 h1, h2, h3, h4 { margin: 0; color: var(--text); font-weight: 600; }
 h2 { font-size: 14px; line-height: 1.3; }
@@ -439,22 +442,43 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
 .setup-check-state[data-tone="success"] { color: var(--ok); }
 .setup-check-state[data-tone="error"] { color: var(--err); }
 
-.settings-grid { display: grid; grid-template-columns: minmax(240px, .75fr) minmax(0, 1.6fr); align-items: start; gap: 16px; }
-.settings-section { padding: 16px; }
+.settings-layout { display: grid; gap: 28px; }
+.settings-layout h2 { font-size: 18px; }
+.settings-section { min-width: 0; padding: 20px; }
 .settings-pairs { margin-bottom: 0; }
 .settings-pairs div { display: flex; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
 .settings-pairs div:last-child { border-bottom: 0; }
 .settings-pairs dt, .repo-settings label, .knowledge-form label { color: var(--text-2); }
 .settings-pairs dd { margin: 0; color: var(--text); font-weight: 500; overflow-wrap: anywhere; }
-.settings-section .subtle { margin-top: 6px; font-size: 13px; }
-.repo-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 12px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
-.repo-settings h3, .repo-settings .message { grid-column: 1 / -1; }
+.worker-overview-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.worker-overview-values { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 16px 0 0; padding-top: 16px; border-top: 1px solid var(--line); }
+.worker-overview-values div { display: grid; justify-content: stretch; align-content: start; gap: 4px; padding: 0 16px; border-bottom: 0; }
+.worker-overview-values div:first-child { padding-left: 0; }
+.worker-overview-values div + div { border-left: 1px solid var(--line); }
+.worker-overview-values dd { font-size: 18px; line-height: 1.3; }
+.worker-overview-connection { display: flex; align-items: center; gap: 8px; }
+.settings-layout h2 + p { margin-top: 6px; }
+.repository-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); align-items: start; gap: 14px; margin-top: 14px; }
+.repository-settings > .card { margin-top: 14px; }
+.repository-section { container-type: inline-size; min-width: 0; }
+.repository-section h3 { padding: 12px 16px; border-bottom: 1px solid var(--line); border-radius: var(--r) var(--r) 0 0; background: var(--raised); overflow-wrap: anywhere; }
+.repository-section h3 span { color: var(--text-2); }
+.repo-settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 12px; padding: 16px; }
+.repository-actions, .repo-settings .message { grid-column: 1 / -1; }
+.repository-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .repo-settings label, .knowledge-form label { display: grid; gap: 6px; font-size: 12px; }
 .repo-settings label select, .knowledge-form textarea { width: 100%; }
-.repo-settings button, .knowledge-form button, .repository-section > .button { width: max-content; }
-.repository-section > .button { margin-top: 10px; }
-.knowledge-form { display: grid; gap: 8px; padding-top: 8px; }
+.publication-field { min-width: 0; }
+.publication-hint { margin: 6px 0 0; color: var(--text-2); font-size: 12px; }
+.publication-hint:empty { margin: 0; }
+.knowledge-form { display: grid; gap: 8px; padding: 16px; border-top: 1px solid var(--line); }
+.knowledge-form button { justify-self: start; }
 .knowledge-form textarea { resize: vertical; font-family: var(--mono); font-size: 12px; line-height: 1.5; }
+#settings-rule-tester .policy-tester select { max-width: 440px; }
+
+@container (max-width: 390px) {
+  .repo-settings { grid-template-columns: minmax(0, 1fr); }
+}
 
 /* Empty, selection and first-run states */
 .review-select-state, .board-empty { min-height: 320px; height: 100%; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 6px; padding: 32px; }
@@ -522,7 +546,7 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
   .confidence-panel strong { font-size: 24px; }
   .confidence-panel span:first-child { order: 0; }
   .finding-head .finding-location { margin-left: 0; }
-  .settings-grid, .setup-form { grid-template-columns: minmax(0, 1fr); }
+  .setup-form { grid-template-columns: minmax(0, 1fr); }
   .skeleton-pane { padding: 16px 12px; }
 }
 
@@ -530,8 +554,12 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
   .feature-view-heading { display: grid; }
   .chat-composer { align-items: stretch; flex-direction: column; }
   .chat-composer button { align-self: flex-end; }
-  .repo-settings { grid-template-columns: minmax(0, 1fr); }
-  .repo-settings h3, .repo-settings .message { grid-column: auto; }
+  .settings-layout { gap: 22px; }
+  .settings-section { padding: 16px; }
+  .worker-overview-values { grid-template-columns: minmax(0, 1fr); padding-top: 0; }
+  .worker-overview-values div { grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 8px; padding: 10px 0; }
+  .worker-overview-values div + div { border-top: 1px solid var(--line); border-left: 0; }
+  .worker-overview-values dd { max-width: 40vw; font-size: 14px; text-align: right; }
   .findings-heading { flex-wrap: wrap; }
 }
 

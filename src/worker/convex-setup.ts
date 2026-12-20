@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { convexManagementUrl } from './config-schema.ts';
 import { redact } from './redact.ts';
 
@@ -156,10 +156,12 @@ export async function pushFunctions(env: Env, deployKey: string, root = process.
   if (!existsSync(resolve(root, 'convex', 'http.ts'))) return { status: 'skipped', reason: 'this install has no convex/ folder to push.' };
   let cli: string;
   try {
-    cli = createRequire(resolve(root, 'package.json')).resolve('convex/bin/main.js');
+    const convexPackage = createRequire(resolve(root, 'package.json')).resolve('convex/package.json');
+    cli = resolve(dirname(convexPackage), 'bin/main.js');
   } catch {
     return { status: 'skipped', reason: 'the Convex CLI is not installed here.' };
   }
+  if (!existsSync(cli)) return { status: 'skipped', reason: 'the Convex CLI is not installed here.' };
   const childEnv: Env = { ...process.env, CONVEX_DEPLOY_KEY: deployKey };
   delete childEnv.CONVEX_DEPLOYMENT;
   const output = await new Promise<{ code: number | null; text: string }>((done) => {

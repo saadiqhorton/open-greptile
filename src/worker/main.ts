@@ -139,7 +139,12 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   if (await setup.api(req, res, url)) return;
   if (method === 'GET' && path === '/api/history') {
     const limit = historyLimit(url.searchParams.get('limit'));
-    const jobs = await history();
+    let coordinatorUnavailable = false;
+    const jobs = await history().catch((error: unknown) => {
+      if (!(error instanceof WorkerError) || error.code !== 'convex_request_failed') throw error;
+      coordinatorUnavailable = true;
+      return [];
+    });
     const page = jobs.slice(0, limit);
     // Older pages change rarely, so their PR summaries are cached longer to bound GitHub API use while polling.
     const enriched = demo ? page : await Promise.all(page.map(async (job, index) => {
@@ -147,7 +152,11 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     }));
     return respond(res, 200, {
       jobs: enriched, hasMore: jobs.length > limit,
-      worker: { mode: defaultMode, provider: defaultProvider, active: demo || isConfigured(), configured: isConfigured(), demo, ...(auth.kind === 'password' ? { signedIn: auth.username } : {}) },
+      worker: {
+        mode: defaultMode, provider: defaultProvider, active: (demo || isConfigured()) && !coordinatorUnavailable,
+        configured: isConfigured(), demo, ...(coordinatorUnavailable ? { coordinatorUnavailable } : {}),
+        ...(auth.kind === 'password' ? { signedIn: auth.username } : {}),
+      },
     });
   }
   if (method === 'GET' && path === '/api/stats') {

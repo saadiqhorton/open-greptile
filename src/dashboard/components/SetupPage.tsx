@@ -50,6 +50,10 @@ export function SetupPage({ onChanged }: { onChanged: () => void }) {
     }
   }, []);
   useEffect(() => { void load(); }, [load]);
+  const loaded = Boolean(status);
+  useEffect(() => {
+    if (loaded && window.location.hash === "#setup-convex") document.getElementById("setup-convex")?.scrollIntoView();
+  }, [loaded]);
   const changed = useCallback((next?: SetupStatus) => {
     if (next) setStatus(next);
     else void load();
@@ -429,6 +433,7 @@ function ConvexStep({ status, onChanged }: StepProps) {
   const [credential, setCredential] = useState("");
   const [deploymentUrl, setDeploymentUrl] = useState("");
   const [busy, setBusy] = useState(false);
+  const [verified, setVerified] = useState<boolean>();
   const [note, setNote] = useState<Note>();
   const [steps, setSteps] = useState<string[]>([]);
   const connected = Boolean(convex.deployKey.set && convex.siteUrl.value);
@@ -445,11 +450,13 @@ function ConvexStep({ status, onChanged }: StepProps) {
       });
       setCredential("");
       setSteps(result.steps);
+      setVerified(result.ok);
       onChanged(result.status);
       setNote(result.ok
         ? { tone: "success", text: result.missingInstallation ? "Convex is connected. It gets the GitHub installation automatically once you install the App." : "Convex is connected." }
         : { tone: "error", text: "Convex is not answering the worker yet; see the steps below." });
     } catch (reason) {
+      setVerified(false);
       setNote({ tone: "error", text: errorMessage(reason) });
     } finally {
       setBusy(false);
@@ -457,10 +464,10 @@ function ConvexStep({ status, onChanged }: StepProps) {
   };
 
   return (
-    <Step id="convex" number={4} title="Convex" tone={connected ? "success" : "attention"} state={connected ? "Connected" : "Not connected"}>
+    <Step id="convex" number={4} title="Convex" tone={verified ? "success" : "attention"} state={verified === true ? "Connected" : verified === false ? "Needs attention" : connected ? "Configured" : "Not connected"}>
       <p className="subtle">
         Convex queues the review jobs. Paste a <strong>team access token</strong> once (Convex dashboard → Team settings → Access tokens) and this worker creates or reuses
-        an <span className="mono">open-greptile</span> project, deploys its functions and sets WORKER_TOKEN{github.installationId.value ? " and GITHUB_INSTALLATION_ID" : ""} there.
+        an <span className="mono">open-greptile</span> project, deploys its functions with the included CLI and sets WORKER_TOKEN{github.installationId.value ? " and GITHUB_INSTALLATION_ID" : ""} there.
         A production deploy key with the environment-variable permission works too. <a href="https://dashboard.convex.dev" target="_blank" rel="noopener noreferrer">Open the Convex dashboard</a>.
       </p>
       <EnvWarning keys={status.envOverrides.convex} />
@@ -473,8 +480,9 @@ function ConvexStep({ status, onChanged }: StepProps) {
       )}
       <form className="setup-form" onSubmit={(event) => void run(event)}>
         <label>{connected ? "New Convex key (optional)" : "Convex team access token or deploy key"}
-          <input type="password" autoComplete="off" value={credential} onChange={(event) => setCredential(event.target.value)} disabled={busy || locked} placeholder={connected ? "Leave blank to resend the token" : ""} />
+          <input type="password" autoComplete="off" value={credential} onChange={(event) => setCredential(event.target.value)} disabled={busy || locked} placeholder={connected ? "Leave blank to use the saved key" : ""} />
         </label>
+        {convex.deployKey.source === "setup" && <p className="setup-hint">Update Convex uses the saved key to deploy the worker functions if they’re missing.</p>}
         <details className="setup-details">
           <summary>Self-hosted or custom address</summary>
           <label>Deployment address<input value={deploymentUrl} onChange={(event) => setDeploymentUrl(event.target.value)} placeholder="https://happy-animal-123.convex.cloud" spellCheck={false} disabled={busy} /></label>

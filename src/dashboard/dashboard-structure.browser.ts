@@ -317,3 +317,26 @@ test("settings show worker defaults and toggle the knowledge editor", async ({ p
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Review inbox");
   await expect(page.getByRole("button", { name: "Refresh reviews" })).toBeVisible();
 });
+
+test("settings use two repository columns on desktop and stack on a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?page=settings");
+  const cards = page.locator(".repository-section");
+  await expect(cards.nth(1)).toBeVisible();
+
+  const positions = () => cards.evaluateAll((elements) => elements.slice(0, 2).map((element) => {
+    const { x, y } = element.getBoundingClientRect();
+    return { x, y };
+  }));
+  let [first, second] = await positions();
+  expect(second.y).toBe(first.y);
+  expect(second.x).toBeGreaterThan(first.x);
+  await page.getByRole("link", { name: "Go to rule tester" }).click();
+  await expect(page.getByRole("heading", { name: "Rule tester" })).toBeInViewport();
+
+  await page.setViewportSize({ width: 375, height: 800 });
+  [first, second] = await positions();
+  expect(second.x).toBe(first.x);
+  expect(second.y).toBeGreaterThan(first.y);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
+});

@@ -33,10 +33,10 @@ test.describe("repositories the GitHub App reaches", () => {
     rmSync(keyDir, { recursive: true, force: true });
   });
 
-  async function open(page: Page) {
+  async function open(page: Page, destination = "setup") {
     const [name, value] = worker.cookie.split("=");
     await page.context().addCookies([{ name, value, domain: "127.0.0.1", path: "/", httpOnly: true, sameSite: "Strict" }]);
-    await page.goto(`${worker.origin}/?page=setup`);
+    await page.goto(`${worker.origin}/?page=${destination}`);
     return page.locator("#setup-github .setup-repos");
   }
 
@@ -68,5 +68,26 @@ test.describe("repositories the GitHub App reaches", () => {
     const section = await open(page);
     await expect(section.getByRole("status")).toContainText("repositories");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+
+  test("Settings stays usable when Convex returns 404 and recovers when the queue is available", async ({ page }) => {
+    mock.setConvexWorkerRoutesAvailable(false);
+    try {
+      await open(page, "settings");
+      await expect(page.getByRole("alert")).toContainText("Convex review queue");
+      await expect(page.locator(".worker-card")).toContainText("Convex unavailable");
+      await expect(page.getByRole("heading", { name: "owner/service-01" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Setup", exact: true }).first()).toBeVisible();
+      await page.getByRole("link", { name: "Check Convex setup" }).click();
+      await expect(page.locator("#setup-convex")).toBeInViewport();
+      await page.goBack();
+      await expect(page.getByRole("alert")).toContainText("Convex review queue");
+
+      mock.setConvexWorkerRoutesAvailable(true);
+      await expect(page.getByRole("alert")).toHaveCount(0, { timeout: 8000 });
+      await expect(page.locator(".worker-card")).toContainText("Connected");
+    } finally {
+      mock.setConvexWorkerRoutesAvailable(true);
+    }
   });
 });
