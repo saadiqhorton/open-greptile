@@ -149,11 +149,11 @@ test("review tabs support arrow-key navigation with a roving tabindex", async ({
   await openPullRequest(page, /northstar\/web-console #88/, "Preserve query state across navigation");
   const tablist = page.getByRole("tablist", { name: "Pull request review views" });
   const tabs = tablist.getByRole("tab");
-  await expect(tabs).toHaveText(["Findings 1", /^Code/, "Tour", "Chat"]);
-  await expect(tabs.nth(0)).toHaveAttribute("id", "review-tab-demo-1");
+  await expect(tabs).toHaveText(["PR overview", "Findings 1", /^Code/, "Tour", "Chat"]);
+  await expect(tabs.nth(1)).toHaveAttribute("id", "review-tab-demo-1");
 
   async function expectActive(index: number) {
-    for (let tab = 0; tab < 4; tab++) {
+    for (let tab = 0; tab < 5; tab++) {
       const selected = tab === index;
       await expect(tabs.nth(tab)).toHaveAttribute("aria-selected", String(selected));
       await expect(tabs.nth(tab)).toHaveAttribute("tabindex", selected ? "0" : "-1");
@@ -167,16 +167,22 @@ test("review tabs support arrow-key navigation with a roving tabindex", async ({
     await expect(tabs.nth(index)).toBeFocused();
   }
 
-  await tabs.nth(0).focus();
-  await expect(tabs.nth(0)).toBeFocused();
-  await page.keyboard.press("ArrowRight");
-  await expectActive(1);
+  await tabs.nth(1).focus();
+  await expect(tabs.nth(1)).toBeFocused();
   await page.keyboard.press("ArrowRight");
   await expectActive(2);
   await page.keyboard.press("ArrowRight");
   await expectActive(3);
   await page.keyboard.press("ArrowRight");
+  await expectActive(4);
+  await page.keyboard.press("ArrowRight");
   await expectActive(0);
+  await page.keyboard.press("ArrowRight");
+  await expectActive(1);
+  await page.keyboard.press("ArrowLeft");
+  await expectActive(0);
+  await page.keyboard.press("ArrowLeft");
+  await expectActive(4);
   await page.keyboard.press("ArrowLeft");
   await expectActive(3);
   await page.keyboard.press("ArrowLeft");
@@ -186,6 +192,127 @@ test("review tabs support arrow-key navigation with a roving tabindex", async ({
   // Other keys do nothing.
   await page.keyboard.press("ArrowDown");
   await expect(tabs.nth(1)).toHaveAttribute("aria-selected", "true");
+});
+
+test("PR overview shows GitHub details and real review stages before findings are ready", async ({ page }) => {
+  let running = true;
+  let stage = "index";
+  await page.route("**/api/history?*", async (route) => {
+    const response = await route.fetch();
+    const history = await response.json();
+    if (running) Object.assign(history.jobs.find((job: { id: string }) => job.id === "demo-1"), {
+      status: "running",
+      progress: { stage, completed: stage === "index" ? ["fetch", "preflight"] : ["fetch", "preflight", "index"], automatic: false },
+    });
+    await route.fulfill({ response, json: history });
+  });
+  await page.route("**/api/merge-status/demo-1", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: {
+      ...await response.json(),
+      description: "Preserves the **selected tab** across navigation.",
+      files: [{ filename: "src/routes.ts", status: "modified", additions: 4, deletions: 1 }],
+    } });
+  });
+  await page.goto("/?review=demo-1");
+  const overview = page.getByRole("tab", { name: "PR overview" });
+  await expect(overview).toHaveAttribute("aria-selected", "true");
+  await overview.click();
+  await expect(page.getByText("selected tab", { exact: true })).toBeVisible();
+  await expect(page.getByRole("list", { name: "Changed files" })).toContainText("src/routes.ts");
+  await expect(page.getByRole("link", { name: /View files on GitHub/ })).toHaveAttribute("href", /\/pull\/88\/files$/);
+  await expect(page.locator(".merge-check-list")).toContainText("Unit tests");
+  const progress = page.getByRole("region", { name: "Open Greptile review progress" });
+  await expect(progress.locator('[aria-current="step"]')).toContainText("Prepare review context");
+  await expect(progress.getByText("Publish to GitHub")).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: /Findings/ })).toHaveCount(0);
+
+  stage = "model";
+  await page.getByRole("button", { name: "Refresh reviews" }).click();
+  await expect(progress.locator('[aria-current="step"]')).toContainText("Run the AI review");
+  running = false;
+  await page.getByRole("button", { name: "Refresh reviews" }).click();
+  await expect(page.getByRole("tab", { name: /Findings/ })).toBeVisible();
+  await expect(overview).toHaveAttribute("aria-selected", "true");
+  await expect(progress).toHaveCount(0);
+});
+
+test("PR overview shows GitHub screenshots and pull request comments", async ({ page }) => {
+  const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+  const blockedRequests: string[] = [];
+  page.on("request", (request) => { if (request.url().includes("tracker.example")) blockedRequests.push(request.url()); });
+  await page.route("https://github.com/user-attachments/assets/**", (route) => route.fulfill({ status: 200, contentType: "image/png", body: pixel }));
+  await page.route("https://avatars.githubusercontent.com/**", (route) => route.fulfill({ status: 200, contentType: "image/png", body: pixel }));
+  await page.route("https://tracker.example/**", (route) => route.fulfill({ status: 200, contentType: "image/png", body: pixel }));
+  await page.route("**/api/merge-status/demo-1", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: {
+      ...await response.json(),
+      author: "octocat",
+      authorAvatarUrl: "https://avatars.githubusercontent.com/u/1",
+      description: [
+        "Fixes checkout navigation.",
+        "![Checkout screenshot](https://github.com/user-attachments/assets/shot.png)",
+        "![Tracker pixel](https://tracker.example/pixel.png)",
+        `<img alt="HTML screenshot" src="https://github.com/user-attachments/assets/html.png" onerror="window.__pwned='html'">`,
+        `<img alt="Credential screenshot" src="https://tracker.example@github.com/user-attachments/assets/cred.png">`,
+        `<img alt="Port screenshot" src="https://github.com:8443/user-attachments/assets/port.png">`,
+        `<table background="https://tracker.example/bg.png"><tr><td>background</td></tr></table>`,
+        `<track src="https://tracker.example/track.vtt">`,
+      ].join("\n\n"),
+      comments: [
+        {
+          id: "c1", kind: "comment", author: "reviewer", avatarUrl: "https://avatars.githubusercontent.com/u/2",
+          body: "Here is what I saw:\n\n![Comment screenshot](https://github.com/user-attachments/assets/comment.png)",
+          url: "https://github.com/northstar/web-console/pull/88#issuecomment-1", createdAt: 1_700_000_000_000,
+        },
+        {
+          id: "c2", kind: "review_comment", author: "maintainer", body: "Inline note on this line",
+          url: "https://github.com/northstar/web-console/pull/88#discussion_r5", createdAt: 1_700_000_060_000,
+          path: "src/orders/reconcile.ts", line: 74,
+        },
+      ],
+    } });
+  });
+  await page.goto("/?review=demo-1&tab=overview");
+  const overview = page.locator("#overview-panel-demo-1");
+  await expect(overview.getByRole("img", { name: "Checkout screenshot" })).toHaveAttribute("src", "https://github.com/user-attachments/assets/shot.png");
+  await expect(overview.getByRole("img", { name: "HTML screenshot" })).toHaveAttribute("src", "https://github.com/user-attachments/assets/html.png");
+  await expect(overview.getByRole("img", { name: "HTML screenshot" })).not.toHaveAttribute("onerror", /.*/);
+  await expect(overview.getByRole("img", { name: "Comment screenshot" })).toHaveAttribute("src", "https://github.com/user-attachments/assets/comment.png");
+  await expect(overview.locator('img[alt="Tracker pixel"]')).toHaveCount(0);
+  await expect(overview.locator('img[alt="Credential screenshot"], img[alt="Port screenshot"]')).toHaveCount(0);
+  await expect(overview.locator("track, [background]")).toHaveCount(0);
+  await page.waitForTimeout(250);
+  expect(blockedRequests).toEqual([]);
+  expect(await page.evaluate(() => (window as unknown as { __pwned?: string }).__pwned)).toBeUndefined();
+  const comments = overview.getByRole("list", { name: "Pull request comments" });
+  await expect(comments).toContainText("reviewer");
+  await expect(comments).toContainText("Here is what I saw");
+  await expect(comments).toContainText("maintainer");
+  await expect(comments).toContainText("src/orders/reconcile.ts:74");
+  await expect(comments).toContainText("Inline note on this line");
+  await expect(comments.getByRole("link", { name: "View on GitHub ↗" })).toHaveCount(2);
+  await expect(comments.getByRole("link", { name: "View on GitHub ↗" }).first())
+    .toHaveAttribute("href", "https://github.com/northstar/web-console/pull/88#issuecomment-1");
+});
+
+test("PR overview does not claim there are no comments when they could not be loaded", async ({ page }) => {
+  await page.route("**/api/merge-status/demo-1", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: {
+      ...await response.json(),
+      description: "   ",
+      comments: [],
+      commentsUnavailable: true,
+    } });
+  });
+  await page.goto("/?review=demo-1&tab=overview");
+  const overview = page.locator("#overview-panel-demo-1");
+  await expect(overview.getByText("No description was provided.")).toBeVisible();
+  await expect(overview.getByText("Some GitHub comments could not be loaded. Open the PR on GitHub to see all of them.")).toBeVisible();
+  await expect(overview.getByText("No comments on this pull request yet.")).toHaveCount(0);
+  await expect(overview.getByRole("heading", { name: "Conversation" })).toBeVisible();
 });
 
 test("asking about a finding opens chat with the finding context", async ({ page }) => {

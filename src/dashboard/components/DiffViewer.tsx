@@ -1,9 +1,10 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
+import type { CSSProperties, KeyboardEvent } from "react";
 import type { Finding, ReviewDiff, ReviewDiffFile } from "../api";
 import { anchorFindings, fileAnchor, languageForPath } from "../diff";
 import { DiffLine } from "./DiffLine";
 import { FindingCard } from "./FindingCard";
+import { PanelResize, usePanelWidth } from "./PanelResize";
 
 const STATUS_LABEL: Record<string, string> = { A: "Added", M: "Modified", D: "Deleted", R: "Renamed", C: "Copied" };
 const MAX_HIGHLIGHT_CHARS = 120_000;
@@ -89,6 +90,7 @@ export function DiffViewer({ diff, findings, inlineCount, visible, target, onOpe
   onCopy: (finding: Finding) => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
+  const filePanel = usePanelWidth("changed-files");
   const items = useRef(new Map<string, HTMLButtonElement>());
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const [selected, setSelected] = useState<string | undefined>(() => target?.file ?? diff.files[0]?.path);
@@ -180,8 +182,8 @@ export function DiffViewer({ diff, findings, inlineCount, visible, target, onOpe
         {diff.skipped > 0 ? `, ${diff.skipped} changed ${diff.skipped === 1 ? "file" : "files"} outside the review limits` : ""}.
         {" "}Use the arrow keys to move between files, Enter to jump, and the file header to collapse it.
       </p>
-      <div className="diff-layout">
-        <nav className="diff-tree" aria-label="Changed files">
+      <div className="diff-layout" style={filePanel.width ? { "--files-width": `${filePanel.width}px` } as CSSProperties : undefined}>
+        <nav className="diff-tree" id="diff-file-tree" aria-label="Changed files">
           <span className="diff-tree-label">Changed files</span>
           <ul role="tree" aria-label="Changed files" onKeyDown={navigate}>
             {diff.files.map((file) => (
@@ -209,6 +211,7 @@ export function DiffViewer({ diff, findings, inlineCount, visible, target, onOpe
             </a>
           )}
         </nav>
+        <PanelResize panelId="diff-file-tree" label="Resize changed files" min={128} max={420} fraction={0.42} onResize={filePanel.resize} />
         <div className="diff-files">
           {diff.files.map((file) => (
             <FileSection

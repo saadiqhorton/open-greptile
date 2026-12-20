@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
+import type { CSSProperties } from "react";
 import { useHotkeys } from "../hotkeys";
 import { githubUrl } from "../api";
 import type { Job } from "../api";
 import { jobOutcome, shortTime } from "../format";
 import type { ReviewTab } from "../location";
 import { ReviewDetail } from "./ReviewDetail";
+import { PanelResize, usePanelWidth } from "./PanelResize";
 
 interface ReviewTableProps {
   jobs: Job[];
@@ -50,6 +52,7 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSele
   const [filter, setFilter] = useState<"all" | "attention" | "active" | "clean">("all");
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
   const [listOpen, setListOpen] = useState(false);
+  const inboxPanel = usePanelWidth("inbox");
   const listRef = useRef<HTMLDivElement>(null);
   const paneRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -141,7 +144,7 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSele
   }
 
   return (
-    <section className="review-board" aria-label="Pull request inbox" data-list-open={listOpen}>
+    <section className="review-board" aria-label="Pull request inbox" data-list-open={listOpen} style={inboxPanel.width ? { "--inbox-width": `${inboxPanel.width}px` } as CSSProperties : undefined}>
       <div className="mobile-switch">
         <button className="list-toggle" type="button" aria-expanded={listOpen} aria-controls="inbox-column" onClick={() => setListOpen((open) => !open)}>
           {selected ? `#${selected.number} · ${selectedIndex + 1} of ${matching.length}` : `${matching.length} pull requests`} {listOpen ? "▴" : "▾"}
@@ -199,6 +202,7 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSele
         {hasMore && !(filtered && !matching.length) && <div className="inbox-load-more"><button className="button" type="button" aria-disabled={loadingMore} onClick={() => { if (loadingMore) return; focusRowAt.current = matching.length; onLoadMore(); }}>{loadingMore ? "Loading reviews…" : "Load more reviews"}</button></div>}
         {atWindow && <p className="inbox-window-note">Only the newest {windowLimit} reviews are shown. This inbox is limited to the {windowLimit} newest jobs Convex keeps, so older reviews are not listed here.</p>}
       </aside>
+      <PanelResize panelId="inbox-column" label="Resize review inbox" min={220} max={560} fraction={0.48} onResize={inboxPanel.resize} />
       <div className="review-pane" ref={paneRef} role="region" aria-label="Selected pull request">
         {selected ? <ReviewDetail key={selected.id} job={selected} refresh={refresh} tab={tab} onTabChange={onTabChange} file={file} line={line} onOpenFinding={onOpenFinding} /> : <div className="review-select-state"><h3>Select a pull request</h3><p>Choose a review from the list to see its readiness, findings, code tour and chat.</p></div>}
       </div>

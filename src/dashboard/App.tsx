@@ -8,6 +8,8 @@ import { SetupPage } from "./components/SetupPage";
 import { WorkerStatus } from "./components/WorkerStatus";
 import { useDashboardLocation } from "./location";
 import type { ReviewTab } from "./location";
+import { PanelResize, usePanelWidth } from "./components/PanelResize";
+import type { CSSProperties } from "react";
 
 // The worker returns at most 100 jobs (the Convex history window).
 const pageSize = 20;
@@ -76,6 +78,7 @@ export function App() {
   const [navOpen, setNavOpen] = useState(() => {
     try { return window.localStorage.getItem("ogr-nav") !== "closed"; } catch { return true; }
   });
+  const navPanel = usePanelWidth("navigation");
   const [help, setHelp] = useState(false);
   const toggleNav = useCallback(() => setNavOpen((open) => {
     try { window.localStorage.setItem("ogr-nav", open ? "closed" : "open"); } catch { /* the preference is optional */ }
@@ -97,13 +100,14 @@ export function App() {
   );
 
   return (
-    <div className="app-shell" data-nav={navOpen ? "open" : "closed"}>
+    <div className="app-shell" data-nav={navOpen ? "open" : "closed"} style={navPanel.width ? { "--navigation-width": `${navPanel.width}px` } as CSSProperties : undefined}>
       <a className="skip-link" href="#main">Skip to content</a>
-      <aside className="side-nav">
+      <aside className="side-nav" id="dashboard-sidebar">
         <div className="brand"><span aria-hidden="true" className="brand-mark" />Open Greptile</div>
         <nav className="side-nav-links" aria-label="Dashboard">{nav}</nav>
         <div className="side-nav-footer"><WorkerStatus worker={history?.worker} connectionProblem={Boolean(error)} />{history?.worker.signedIn && <form className="signed-in" method="post" action="/logout"><span>Signed in as <strong>{history.worker.signedIn}</strong></span><span className="signed-in-actions"><a className="button" href="/account/password">Change password</a><button className="button" type="submit">Sign out</button></span></form>}<span className="nav-hint"><span>Hide sidebar</span><kbd>⌘B</kbd></span><span className="privacy-note">Review data stays with this instance.</span></div>
       </aside>
+      {navOpen && <PanelResize panelId="dashboard-sidebar" label="Resize navigation" min={132} max={296} fraction={0.25} onResize={navPanel.resize} />}
       <main className="workspace" id="main" data-page={page}>
         <header className="top-bar">
           <h1 className="top-title">{page === "reviews" ? "Review inbox" : page === "setup" ? "Setup" : "Settings"}</h1>

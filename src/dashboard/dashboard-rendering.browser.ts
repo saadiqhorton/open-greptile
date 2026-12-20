@@ -101,6 +101,19 @@ test("the diagram renders as an image, with the source available", async ({ page
   const svg = decodeURIComponent((await image.getAttribute("src"))!.replace(/^data:image\/svg\+xml;charset=utf-8,/, ""));
   expect(svg).toContain("reconcileOrder");
   expect(svg).not.toContain("<foreignObject");
+  const enlarge = diagram.getByRole("button", { name: "Enlarge diagram" });
+  await enlarge.click();
+  const viewer = page.getByRole("dialog", { name: "Change diagram" });
+  await expect(viewer.getByRole("img")).toHaveAttribute("src", (await image.getAttribute("src"))!);
+  await viewer.getByLabel("Diagram zoom").selectOption("200");
+  expect(await viewer.getByRole("region").evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(viewer).toBeHidden();
+  await expect(enlarge).toBeFocused();
+  await enlarge.click();
+  await expect(viewer.getByLabel("Diagram zoom")).toHaveValue("100");
+  await viewer.getByRole("button", { name: "Close" }).click();
+  await expect(enlarge).toBeFocused();
   await diagram.getByText("Diagram source").click();
   await expect(diagram.locator("details pre")).toContainText("Retry queue");
   // The demo PR changes several files, so its summary diagram is a sequence diagram (P1-08).

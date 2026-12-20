@@ -59,7 +59,7 @@ vi.mock('../review/index.ts', () => ({
   ReviewEngineError: class extends Error {},
 }));
 
-import { processJob } from './jobs.ts';
+import { processJob, reviewProgress } from './jobs.ts';
 
 const job: Job = {
   id: 'job', lease: 'lease', generation: 1, owner: 'acme', repo: 'app', number: 42,
@@ -135,11 +135,22 @@ describe('worker and coordinator boundary', () => {
     mocks.settings.mockReturnValue({ provider: 'ollama', mode: 'automatic' });
     // The review engine reports its own stages through `record`; the worker wraps fetch and publish.
     mocks.review.mockImplementation(async (options: { record?: (stage: string, ms: number) => void }) => {
+      expect(reviewProgress(job)).toMatchObject({ stage: 'index', completed: ['fetch', 'preflight'], automatic: true });
       options.record?.('index', 4_200);
+      expect(reviewProgress(job)?.stage).toBe('model');
       options.record?.('model', 51_000);
+      expect(reviewProgress(job)?.stage).toBe('save');
       return { summary: 'Private summary', verdict: 'findings', findings: [finding], outsideDiff: [] };
     });
-    await processJob(job);
+    mocks.publish.mockImplementationOnce(async () => {
+      expect(reviewProgress(job)?.stage).toBe('publish');
+      return 12;
+    });
+    const attempt = processJob(job);
+    expect(reviewProgress(job)?.stage).toBe('fetch');
+    expect(reviewProgress({ ...job, attempts: 2 })).toBeUndefined();
+    await attempt;
+    expect(reviewProgress(job)).toBeUndefined();
     expect(mocks.timings).toHaveBeenCalledOnce();
     const [id, recordedJob, timings] = mocks.timings.mock.calls[0] as [string, Job, Record<string, number>];
     expect(id).toBe('job:1');

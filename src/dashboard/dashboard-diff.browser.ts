@@ -41,6 +41,41 @@ test("the full diff shows a file tree and a syntax-highlighted unified diff", as
   expect(new URL(page.url()).searchParams.get("tab")).toBe("diff");
 });
 
+test("the code workspace resizes all three side panels and remembers their widths", async ({ page }) => {
+  await diffTab(page);
+  const navigation = page.getByRole("separator", { name: "Resize navigation" });
+  const inbox = page.getByRole("separator", { name: "Resize review inbox" });
+  const files = page.getByRole("separator", { name: "Resize changed files" });
+  await navigation.press("ArrowRight");
+  await expect(navigation).toHaveAttribute("aria-valuenow", "192");
+  await inbox.press("ArrowLeft");
+  await expect(inbox).toHaveAttribute("aria-valuenow", "376");
+
+  const box = (await files.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + 24;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 60, y, { steps: 4 });
+  await page.mouse.up();
+  await expect(files).toHaveAttribute("aria-valuenow", "276");
+
+  await page.reload();
+  await expect(navigation).toHaveAttribute("aria-valuenow", "192");
+  await expect(inbox).toHaveAttribute("aria-valuenow", "376");
+  await expect(files).toHaveAttribute("aria-valuenow", "276");
+  await files.press("Home");
+  await expect(files).toHaveAttribute("aria-valuenow", "128");
+  await files.press("Enter");
+  await expect(files).toHaveAttribute("aria-valuenow", "216");
+
+  await page.setViewportSize({ width: 375, height: 800 });
+  await expect(navigation).toBeHidden();
+  await expect(inbox).toBeHidden();
+  await expect(files).toBeHidden();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
+});
+
 test("each file collapses, and the file tree navigates with the keyboard", async ({ page }) => {
   const panel = await diffTab(page);
   const reconcile = panel.locator(".diff-file[data-path='src/orders/reconcile.ts']");

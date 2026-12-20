@@ -48,6 +48,10 @@ export interface SummaryReview {
   outsideDiff: Finding[];
   filesReviewed: number;
   diagram?: string;
+  /** The reviewed file list, when the worker has one (path and stats only; never the patch). */
+  diff?: {
+    files: Array<{ path: string; status?: string; additions?: number; deletions?: number; basePath?: string }>;
+  };
   unresolved?: Array<{ path: string; title: string; url: string }>;
   checks?: Array<{ name: string; status: string; conclusion: string | null; url: string }>;
 }
@@ -55,19 +59,28 @@ export interface SummaryReview {
 export const descriptionStart = "<!-- open-greptile:summary:start -->";
 export const descriptionEnd = "<!-- open-greptile:summary:end -->";
 
-const verdictLabels: Record<SummaryReview["verdict"], string> = {
-  clean: "No actionable findings",
-  findings: "Review findings",
-  incomplete: "Review incomplete",
-};
+function verdictSentence(verdict: SummaryReview["verdict"]) {
+  if (verdict === "clean") return "No actionable findings. The reviewed changes appear ready to merge.";
+  if (verdict === "incomplete") return "Coverage incomplete; review the remaining changes before merge.";
+  return "Review findings before merge.";
+}
 
 /** Keeps untrusted text from mentioning a user or breaking out of a table cell. */
 export function githubText(text: string) {
   return text.replace(/[\\`*_{}\[\]<>~|]/g, "\\$&").replaceAll("@", "@\u200b");
 }
 
+function githubCell(text: string) {
+  return githubText(text).replace(/\r?\n/g, " ");
+}
+
 function details(title: string, body: string, collapsed: boolean) {
   return `<details${collapsed ? "" : " open"}>\n<summary>${title}</summary>\n\n${body}\n\n</details>`;
+}
+
+function fencedMarkdown(language: string, body: string) {
+  const fence = fenceFor(body);
+  return `${fence}${language}\n${body}\n${fence}`;
 }
 
 function fenceFor(text: string) {
@@ -102,6 +115,31 @@ export function isAddedLine(patch: string | undefined, line: number) {
   return false;
 }
 
+function promptPath(path: string) {
+  return githubText(path.replace(/[\r\n\t]+/g, " ")).replaceAll("\\_", "_");
+}
+
+function promptToFixBlock(finding: InlineFinding) {
+  const comment = [
+    `**${githubText(finding.title)}**`,
+    githubText(finding.body),
+    ...(finding.suggestion ? [`**Suggested fix:** ${githubText(finding.suggestion)}`] : []),
+  ].join("\n\n");
+  const prompt = [
+    "This is a comment left during a code review.",
+    `Path: ${promptPath(finding.path)}`,
+    `Line: ${finding.line}`,
+    "",
+    "Comment:",
+    comment,
+    "",
+    "---",
+    "",
+    "For each issue above, determine whether it is valid and should be fixed. If so, fix it directly.",
+  ].join("\n");
+  return `<details><summary>Prompt To Fix With AI</summary>\n\n${fencedMarkdown("markdown", prompt)}\n\n</details>`;
+}
+
 /**
  * A single-line suggestion on a changed RIGHT line becomes one-click fixable;
  * a multi-line suggestion, a deletion, or a line outside the diff stays text.
@@ -117,6 +155,7 @@ export function renderFindingComment(finding: InlineFinding, patch?: string) {
       : undefined;
     parts.push(block ?? `**Suggested fix**\n\n${githubText(finding.suggestion)}`);
   }
+  parts.push(promptToFixBlock(finding));
   return parts.join("\n\n");
 }
 
@@ -150,6 +189,73 @@ function badgeMarkdown(url: string | undefined, review: Pick<SummaryReview, "ver
   return `[![Open Greptile: ${label}](${url})](${url})`;
 }
 
+const fileStatusLabels: Record<string, string> = {
+  A: "Added",
+  M: "Modified",
+  D: "Deleted",
+  R: "Renamed",
+  C: "Copied",
+};
+
+const importantFileLimit = 12;
+
+interface ImportantFiles {
+  rows: Array<{ path: string; overview: string }>;
+  total: number;
+}
+
+function importantFiles(review: SummaryReview): ImportantFiles {
+  const findingsByPath = new Map<string, Array<{ finding: Finding; outside: boolean }>>();
+  const addFinding = (finding: Finding, outside: boolean) => {
+    const list = findingsByPath.get(finding.path) ?? [];
+    list.push({ finding, outside });
+    findingsByPath.set(finding.path, list);
+  };
+  for (const finding of review.findings) addFinding(finding, false);
+  for (const finding of review.outsideDiff) addFinding(finding, true);
+
+  const files = new Map<string, { path: string; status?: string; additions?: number; deletions?: number; order: number }>();
+  let order = 0;
+  for (const file of review.diff?.files ?? []) {
+    if (!file?.path || files.has(file.path)) continue;
+    files.set(file.path, { ...file, order: order++ });
+  }
+  for (const path of findingsByPath.keys()) {
+    if (!files.has(path)) files.set(path, { path, order: order++ });
+  }
+
+  const ranked = [...files.values()].map((file) => ({
+    file,
+    findings: findingsByPath.get(file.path) ?? [],
+  })).sort((a, b) => {
+    const aHasFindings = a.findings.length ? 1 : 0;
+    const bHasFindings = b.findings.length ? 1 : 0;
+    if (aHasFindings !== bHasFindings) return bHasFindings - aHasFindings;
+    const rank = (findings: Array<{ finding: Finding }>) => Math.min(
+      99,
+      ...findings.map(({ finding }) => severityRank[finding.severity] ?? 99),
+    );
+    return rank(a.findings) - rank(b.findings) || a.file.order - b.file.order;
+  });
+
+  const rows = ranked.slice(0, importantFileLimit).map(({ file, findings }) => {
+    let overview: string;
+    if (findings.length) {
+      overview = findings.map(({ finding, outside }) =>
+        `${finding.severity} ${githubCell(finding.title)}${outside ? " (outside diff)" : ""}`).join("; ");
+    } else {
+      const key = (file.status ?? "").toUpperCase();
+      const label = fileStatusLabels[key] ?? file.status ?? "Changed";
+      const additions = typeof file.additions === "number" && Number.isFinite(file.additions) ? file.additions : undefined;
+      const deletions = typeof file.deletions === "number" && Number.isFinite(file.deletions) ? file.deletions : undefined;
+      const stats = additions !== undefined || deletions !== undefined ? ` (+${additions ?? 0}/-${deletions ?? 0})` : "";
+      overview = `${githubCell(label)}${stats}; no findings reported.`;
+    }
+    return { path: file.path, overview };
+  });
+  return { rows, total: ranked.length };
+}
+
 /**
  * Renders the review body. `marker` is the per-head idempotency marker used to
  * find the bot's earlier review; the description block uses its own markers.
@@ -162,45 +268,47 @@ export function renderSummary(
   const all = [...review.findings, ...review.outsideDiff];
   const lines: string[] = [];
   if (options.marker) lines.push(options.marker);
-  lines.push(`### ${verdictLabels[review.verdict] ?? "Review"}`);
   const badge = settings.badge ? badgeMarkdown(options.badgeUrl, review) : undefined;
   if (badge) lines.push(badge);
 
   if (settings.sections.text.enabled) {
-    lines.push(details("<strong>Summary</strong>", githubText(review.summary), settings.sections.text.collapsed));
-  }
-
-  if (settings.sections.findings.enabled) {
-    const title = `<strong>Findings</strong>${all.length ? ` · ${all.length}` : ""}`;
-    const table = all.length
-      ? [
-        "| Severity | Location | Finding |",
-        "| --- | --- | --- |",
-        ...review.findings.map((finding) =>
-          `| ${finding.severity} | \`${githubText(finding.path)}:${finding.line}\` | ${githubText(finding.title)} |`),
-        ...review.outsideDiff.map((finding) =>
-          `| ${finding.severity} | \`${githubText(finding.path)}:${finding.line}\` (outside diff) | ${githubText(finding.title)} |`),
-      ].join("\n")
-      : "No actionable findings.";
-    // An outside-diff finding gets no inline comment, so its explanation has to
-    // live here or it is lost to GitHub readers.
-    const outside = review.outsideDiff.length
-      ? "\n\n**Outside the diff**\n\n" + review.outsideDiff.map((finding) => [
-        `- **${finding.severity} · \`${githubText(finding.path)}:${finding.line}\` · ${githubText(finding.title)}**`,
-        `  ${githubText(finding.body)}`,
-        ...(finding.suggestion ? [`  **Suggested fix:** ${githubText(finding.suggestion)}`] : []),
-      ].join("\n")).join("\n")
-      : "";
-    lines.push(details(title, table + outside, settings.sections.findings.collapsed));
+    lines.push(details("<h3>Open Greptile Summary</h3>", githubText(review.summary), settings.sections.text.collapsed));
   }
 
   if (settings.sections.confidence.enabled) {
-    const note = review.verdict === "clean" ? "No actionable findings" : review.verdict === "findings" ? "Review findings before merge" : "Coverage incomplete";
-    lines.push(details(
-      `<strong>Confidence</strong> · ${review.confidence}/5`,
-      `${review.confidence}/5 · ${note}`,
-      settings.sections.confidence.collapsed,
-    ));
+    const heading = `<h3>Confidence Score: ${review.confidence}/5</h3>`;
+    const note = verdictSentence(review.verdict);
+    lines.push(settings.sections.confidence.collapsed ? details(heading, note, true) : `${heading}\n\n${note}`);
+  }
+
+  if (settings.sections.findings.enabled) {
+    const files = importantFiles(review);
+    const blocks: string[] = [];
+    if (files.rows.length) {
+      const table = [
+        "| Filename | Overview |",
+        "| --- | --- |",
+        ...files.rows.map((row) => `| ${githubCell(row.path)} | ${row.overview} |`),
+      ].join("\n");
+      blocks.push(table);
+      if (files.total > files.rows.length) {
+        blocks.push(`Showing the first ${files.rows.length} of ${files.total} files with available details.`);
+      }
+    } else {
+      blocks.push(review.filesReviewed > 0
+        ? "No changed file details were reported for this review."
+        : "No changed files were reported for this review.");
+    }
+    // An outside-diff finding gets no inline comment, so its explanation has to
+    // live here or it is lost to GitHub readers.
+    if (review.outsideDiff.length) {
+      blocks.push("**Outside the diff**\n\n" + review.outsideDiff.map((finding) => [
+        `- **${finding.severity} · \`${githubText(finding.path)}:${finding.line}\` (outside diff) · ${githubText(finding.title)}**`,
+        `  ${githubText(finding.body)}`,
+        ...(finding.suggestion ? [`  **Suggested fix:** ${githubText(finding.suggestion)}`] : []),
+      ].join("\n")).join("\n"));
+    }
+    lines.push(details("<h3>Important Files Changed</h3>", blocks.join("\n\n"), settings.sections.findings.collapsed));
   }
 
   if (settings.sections.diagram.enabled) {
@@ -209,11 +317,9 @@ export function renderSummary(
       const body = diagram.kind === "mermaid"
         ? "```mermaid\n" + diagram.source + "\n```"
         : "The diagram could not be rendered safely. Showing its source:\n\n" + fenceFor(diagram.source) + "text\n" + diagram.source + "\n" + fenceFor(diagram.source);
-      lines.push(details("<strong>Sequence diagram</strong>", body, settings.sections.diagram.collapsed));
+      lines.push(details("<h3>Sequence Diagram</h3>", body, settings.sections.diagram.collapsed));
     }
   }
-
-  lines.push(`Files reviewed: ${review.filesReviewed}`);
 
   if (review.unresolved?.length) {
     lines.push(`### Unresolved from earlier reviews\n\n${review.unresolved.map((item) =>
@@ -223,6 +329,7 @@ export function renderSummary(
     lines.push(`### CI at review time\n\n${review.checks.slice(0, 6).map((item) =>
       `- [${githubText(item.name)}](<${item.url}>) · ${githubText(item.conclusion ?? item.status)}`).join("\n")}`);
   }
+  lines.push(`<sub>Files reviewed: ${review.filesReviewed}${all.length ? ` · Findings: ${all.length}` : ""}</sub>`);
   return lines.filter(Boolean).join("\n\n").slice(0, 60_000);
 }
 

@@ -40,7 +40,7 @@ test("reviews, editor prompts, publishing, and reruns from the demo", async ({ p
     .toHaveAttribute("href", "https://github.com/northstar/billing/pull/142#pullrequestreview-5000");
 
   await page.getByRole("button", { name: "Rerun review" }).click();
-  await expect(page.getByRole("status")).toHaveText("Review queued.");
+  await expect(page.getByRole("status").filter({ hasText: "Review queued." })).toBeVisible();
   await expect(page.locator(".inbox-row").first()).toContainText("Queued");
   await expect(page.getByRole("link", { name: "Open PR" }))
     .toHaveAttribute("href", "https://github.com/northstar/billing/pull/142");

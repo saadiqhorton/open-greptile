@@ -14,6 +14,15 @@ import type { MergeStatus } from "./MergeStatusPanel";
 import { PRChat } from "./PRChat";
 import { Markdown } from "./Markdown";
 import { ReviewExtras } from "./ReviewExtras";
+import { ReviewOverview } from "./ReviewOverview";
+
+const reviewTabs = [
+  ["overview", "PR overview"],
+  ["review", "Findings"],
+  ["diff", "Code"],
+  ["tour", "Tour"],
+  ["chat", "Chat"],
+] as const;
 
 export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setActiveTab, file, line, onOpenFinding }: {
   job: Job;
@@ -28,7 +37,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
   const [review, setReview] = useState<Review>();
   const [diff, setDiff] = useState<ReviewDiff>();
   const [diffError, setDiffError] = useState("");
-  const [mergeStatus, setMergeStatus] = useState<MergeStatus>();
+  const [mergeStatus, setMergeStatus] = useState<MergeStatus | null>();
   const [loading, setLoading] = useState(job.status === "completed");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -101,15 +110,21 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
   const allFindings = review ? [...review.findings, ...(review.outsideDiff ?? [])] : [];
   const inlineCount = review?.findings.length ?? 0;
   const verdicts: Record<string, string> = { clean: "No issues found", findings: "Findings to review", incomplete: "Incomplete review" };
-  const tabs = ["review", "diff", "tour", "chat"] as const;
+  const tabs = review ? reviewTabs : reviewTabs.slice(0, 1);
+  const visibleTab = review ? activeTab : "overview";
+
+  function stepTab(direction: number) {
+    if (tabs.length < 2) return;
+    const current = tabs.findIndex(([tab]) => tab === visibleTab);
+    const [next] = tabs[(current + direction + tabs.length) % tabs.length];
+    setActiveTab(next);
+    window.requestAnimationFrame(() => document.getElementById(`${next}-tab-${job.id}`)?.focus());
+  }
 
   function navigateTabs(event: KeyboardEvent<HTMLButtonElement>) {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
-    const current = tabs.indexOf(activeTab);
-    const next = tabs[(current + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
-    setActiveTab(next);
-    window.requestAnimationFrame(() => document.getElementById(`${next}-tab-${job.id}`)?.focus());
+    stepTab(event.key === "ArrowRight" ? 1 : -1);
   }
 
   function openFinding(file: string, line?: number) {
@@ -148,10 +163,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
   useHotkeys((key) => {
     if (!review) return;
     if (key === "h" || key === "l") {
-      const current = tabs.indexOf(activeTab);
-      const next = tabs[(current + (key === "l" ? 1 : tabs.length - 1)) % tabs.length];
-      setActiveTab(next);
-      window.requestAnimationFrame(() => document.getElementById(`${next}-tab-${job.id}`)?.focus());
+      stepTab(key === "l" ? 1 : -1);
       return true;
     }
     if (key === "shift+c") {
@@ -195,19 +207,21 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
           )}
         </div>
       </div>
-      {loading && <div className="review-loading" role="status"><span className="loading-pulse" /><span>Loading review details…</span></div>}
+      {loading && activeTab !== "overview" && <div className="review-loading" role="status"><span className="loading-pulse" /><span>Loading review details…</span></div>}
       {error && <p className="message error-message" role="alert">{error}</p>}
       {notice && <p className="message success-message" role="status">{notice}</p>}
       {!loading && !review && job.status === "completed" && <div className="feature-empty"><strong>Review details could not be loaded</strong><p>Try loading this review again. The job history and merge status are still available above.</p><button className="button" type="button" onClick={() => setReviewLoadAttempt((attempt) => attempt + 1)}>Retry loading review</button></div>}
-      <MergeStatusPanel job={job} review={review} onStatus={setMergeStatus} />
+      <MergeStatusPanel job={job} review={review} status={mergeStatus} onStatus={setMergeStatus} />
+      <div className="review-tabs" role="tablist" aria-label="Pull request review views">
+        {tabs.map(([tab, label]) => (
+          <button key={tab} id={`${tab}-tab-${job.id}`} type="button" role="tab" tabIndex={visibleTab === tab ? 0 : -1} aria-selected={visibleTab === tab} aria-controls={`${tab}-panel-${job.id}`} onKeyDown={navigateTabs} onClick={() => setActiveTab(tab)}>
+            {label}{tab === "review" && <> <span>{allFindings.length}</span></>}{tab === "diff" && diff && <> <span>{diff.files.length}</span></>}
+          </button>
+        ))}
+      </div>
+      <ReviewOverview job={job} status={mergeStatus} hidden={visibleTab !== "overview"} />
       {review && (
         <>
-          <div className="review-tabs" role="tablist" aria-label="Pull request review views">
-            <button id={`review-tab-${job.id}`} type="button" role="tab" tabIndex={activeTab === "review" ? 0 : -1} aria-selected={activeTab === "review"} aria-controls={`review-panel-${job.id}`} onKeyDown={navigateTabs} onClick={() => setActiveTab("review")}>Findings <span>{allFindings.length}</span></button>
-            <button id={`diff-tab-${job.id}`} type="button" role="tab" tabIndex={activeTab === "diff" ? 0 : -1} aria-selected={activeTab === "diff"} aria-controls={`diff-panel-${job.id}`} onKeyDown={navigateTabs} onClick={() => setActiveTab("diff")}>Code <span>{diff?.files.length ?? ""}</span></button>
-            <button id={`tour-tab-${job.id}`} type="button" role="tab" tabIndex={activeTab === "tour" ? 0 : -1} aria-selected={activeTab === "tour"} aria-controls={`tour-panel-${job.id}`} onKeyDown={navigateTabs} onClick={() => setActiveTab("tour")}>Tour</button>
-            <button id={`chat-tab-${job.id}`} type="button" role="tab" tabIndex={activeTab === "chat" ? 0 : -1} aria-selected={activeTab === "chat"} aria-controls={`chat-panel-${job.id}`} onKeyDown={navigateTabs} onClick={() => setActiveTab("chat")}>Chat</button>
-          </div>
           <section className="review-tab-panel" id={`review-panel-${job.id}`} role="tabpanel" aria-labelledby={`review-tab-${job.id}`} tabIndex={0} hidden={activeTab !== "review"}>
             <div className="review-evidence">
               {review.verdict && <span className="badge" data-tone={review.verdict === "clean" ? "success" : "attention"}>{verdicts[review.verdict] ?? review.verdict}</span>}

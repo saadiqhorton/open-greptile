@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import { errorMessage, githubUrl, request } from "../api";
-import type { CheckEvidence, Job, Review } from "../api";
+import type { CheckEvidence, Job, PullRequestComment, Review } from "../api";
 import { GithubEvidenceLink } from "./GithubEvidenceLink";
 
 export interface MergeStatus {
   title?: string;
+  description?: string;
   author?: string | { login: string; avatarUrl?: string };
+  authorAvatarUrl?: string;
   state: string;
   draft: boolean;
   mergeable: boolean | null;
@@ -16,30 +18,36 @@ export interface MergeStatus {
   additions: number;
   deletions: number;
   changedFiles: number;
+  files?: Array<{ filename: string; status: string; additions: number; deletions: number }>;
   approvals?: number;
   requiredApprovals?: number;
   reviewState?: "approved" | "changes_requested" | "review_required";
   checks: CheckEvidence[];
+  comments?: PullRequestComment[];
+  commentsUnavailable?: boolean;
   checkedAt: number;
   demo?: boolean;
 }
 
-export function MergeStatusPanel({ job, review, onStatus }: { job: Job; review?: Review; onStatus: (status?: MergeStatus) => void }) {
-  const [status, setStatus] = useState<MergeStatus>();
-  const [loading, setLoading] = useState(false);
+export function MergeStatusPanel({ job, review, status, onStatus }: { job: Job; review?: Review; status?: MergeStatus | null; onStatus: (status: MergeStatus | null) => void }) {
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
-    if (job.status !== "completed") return;
     const controller = new AbortController();
     setLoading(true);
     request<MergeStatus>(`/api/merge-status/${encodeURIComponent(job.id)}`, { signal: controller.signal })
-      .then((result) => { if (!controller.signal.aborted) { setStatus(result); onStatus(result); setError(""); } })
-      .catch((reason: unknown) => { if (!controller.signal.aborted) setError(errorMessage(reason)); })
+      .then((result) => { if (!controller.signal.aborted) { onStatus(result); setError(""); } })
+      .catch((reason: unknown) => {
+        if (!controller.signal.aborted) {
+          setError(errorMessage(reason));
+          onStatus(null);
+        }
+      })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [job.id, job.status, refreshKey]);
+  }, [job.id, job.status, refreshKey, onStatus]);
 
   const checks = status?.checks ?? review?.checks ?? [];
   const failed = checks.filter((check) => check.conclusion === "failure" || check.conclusion === "cancelled" || check.conclusion === "timed_out");

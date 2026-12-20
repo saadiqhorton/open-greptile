@@ -16,7 +16,7 @@ export function ReviewExtras({ review }: { review: Review }) {
           </ul>
         </section>
       )}
-      {review.diagram && <section className="review-addon review-diagram"><h4>Change diagram</h4><MermaidDiagram source={review.diagram} /></section>}
+      {review.diagram && <section className="review-addon review-diagram"><MermaidDiagram source={review.diagram} /></section>}
       {review.draftTests && <details className="review-addon review-draft-tests"><summary>Draft tests</summary><HighlightedCode source={review.draftTests} /></details>}
     </>
   );

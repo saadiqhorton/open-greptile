@@ -1,3 +1,6 @@
+import type { PullRequestComment, ReviewProgress } from "../worker/types";
+export type { PullRequestComment };
+
 export interface Job {
   id: string;
   owner: string;
@@ -7,6 +10,7 @@ export interface Job {
   status: string;
   createdAt: number;
   updatedAt?: number;
+  progress?: ReviewProgress;
   findingCount?: number;
   reviewId?: number;
   errorCode?: string;
@@ -83,6 +87,7 @@ export interface CheckEvidence {
   conclusion: string | null;
   url: string;
 }
+
 
 export interface Review {
   summary: string;
@@ -172,8 +177,9 @@ export function update<T>(path: string, body: object, method = "POST"): Promise<
   });
 }
 
-export function githubUrl(job: Job): string {
+export function githubUrl(job: Job, view?: "files"): string {
   const base = `https://github.com/${encodeURIComponent(job.owner)}/${encodeURIComponent(job.repo)}/pull/${job.number}`;
+  if (view === "files") return `${base}/files`;
   return job.reviewId ? `${base}#pullrequestreview-${job.reviewId}` : base;
 }
 

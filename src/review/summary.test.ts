@@ -32,31 +32,51 @@ function settings() {
 const patch = "@@ -1,2 +1,3 @@\n export function reconcile() {\n+  return charge();\n }\n";
 
 describe("published review body (P1-07, P1-08, P1-10)", () => {
-  it("renders the default body with a P-level findings table, confidence and a collapsed sequence diagram", () => {
+  it("renders the Greptile-style summary, confidence, important files and collapsed sequence diagram", () => {
     const body = renderSummary(review(), { marker: "<!-- open-greptile:abc -->", settings: settings() });
     expect(body.startsWith("<!-- open-greptile:abc -->")).toBe(true);
-    expect(body).toContain("### Review findings");
-    expect(body).toContain("<summary><strong>Summary</strong></summary>");
+    expect(body).toContain("<details open>\n<summary><h3>Open Greptile Summary</h3></summary>");
     expect(body).toContain("The changed flow can \\*\\*retry\\*\\* a charge.");
-    expect(body).toContain("| Severity | Location | Finding |");
-    expect(body).toContain("| P1 | `src/orders/reconcile.ts:2` | A retried order can be charged twice |");
-    expect(body).toContain("| P2 | `src/ledger.ts:9` (outside diff) | A caller ignores the new result |");
+    expect(body).toContain("<h3>Confidence Score: 2/5</h3>");
+    expect(body).toContain("Review findings before merge.");
+    expect(body).toContain("<summary><h3>Important Files Changed</h3></summary>");
+    expect(body).toContain("| Filename | Overview |");
+    expect(body).toContain("| src/orders/reconcile.ts | P1 A retried order can be charged twice |");
+    expect(body).toContain("| src/ledger.ts | P2 A caller ignores the new result (outside diff) |");
     // Outside-diff findings get no inline comment, so their explanation is in the body.
     expect(body).toContain("**Outside the diff**");
+    expect(body).toContain("`src/ledger.ts:9` (outside diff)");
     expect(body).toContain("It adds five.");
     expect(body).toContain("**Suggested fix:**");
-    expect(body).toContain("<summary><strong>Confidence</strong> · 2/5</summary>");
     // The diagram is enabled but collapsed by default.
-    expect(body).toContain("<details>\n<summary><strong>Sequence diagram</strong></summary>");
+    expect(body).toContain("<details>\n<summary><h3>Sequence Diagram</h3></summary>");
     expect(body).toContain("```mermaid\nsequenceDiagram");
-    expect(body).toContain("Files reviewed: 3");
+    expect(body).toContain("<sub>Files reviewed: 3 · Findings: 2</sub>");
+    // No old findings table, fake tracker links or invented commit counts.
+    expect(body).not.toContain("| Severity | Location | Finding |");
+    expect(body).not.toContain("Re-trigger");
+    expect(body).not.toContain("app.greptile.com");
+    expect(body).not.toContain("Last reviewed commit");
+  });
+
+  it("uses real diff file data for the Important Files Changed table without inventing changes", () => {
+    const body = renderSummary(review({
+      diff: { files: [
+        { path: "src/clean-file.ts", status: "M", additions: 4, deletions: 1 },
+        { path: "src/orders/reconcile.ts", status: "M", additions: 9, deletions: 2 },
+      ] },
+    }), { settings: settings() });
+    expect(body).toContain("| src/orders/reconcile.ts | P1 A retried order can be charged twice |");
+    expect(body).toContain("| src/clean-file.ts | Modified (+4/-1); no findings reported. |");
+    // Files with findings are listed before clean changed files.
+    expect(body.indexOf("src/orders/reconcile.ts")).toBeLessThan(body.indexOf("src/clean-file.ts"));
   });
 
   it.each([
-    ["text", "<strong>Summary</strong>", "The changed flow"],
-    ["findings", "| Severity | Location | Finding |", "A retried order"],
-    ["confidence", "<strong>Confidence</strong>", "2/5 · Review findings"],
-    ["diagram", "<strong>Sequence diagram</strong>", "```mermaid"],
+    ["text", "<h3>Open Greptile Summary</h3>", "The changed flow"],
+    ["findings", "| Filename | Overview |", "A retried order"],
+    ["confidence", "<h3>Confidence Score:", "Review findings before merge."],
+    ["diagram", "<h3>Sequence Diagram</h3>", "```mermaid"],
   ] as const)("omits the %s section when it is disabled", (section, marker, content) => {
     const config = settings();
     config.sections[section].enabled = false;
@@ -68,16 +88,23 @@ describe("published review body (P1-07, P1-08, P1-10)", () => {
   it("opens a section that is configured open and collapses one that is configured collapsed", () => {
     const open = settings();
     open.sections.text.collapsed = false;
-    expect(renderSummary(review(), { settings: open })).toContain("<details open>\n<summary><strong>Summary</strong></summary>");
+    expect(renderSummary(review(), { settings: open })).toContain("<details open>\n<summary><h3>Open Greptile Summary</h3></summary>");
     const collapsed = settings();
     collapsed.sections.text.collapsed = true;
-    expect(renderSummary(review(), { settings: collapsed })).toContain("<details>\n<summary><strong>Summary</strong></summary>");
+    expect(renderSummary(review(), { settings: collapsed })).toContain("<details>\n<summary><h3>Open Greptile Summary</h3></summary>");
+    const quiet = settings();
+    quiet.sections.confidence.collapsed = true;
+    expect(renderSummary(review(), { settings: quiet }))
+      .toContain("<details>\n<summary><h3>Confidence Score: 2/5</h3></summary>");
   });
 
   it("renders a clean review without a findings table row and with the clean verdict", () => {
     const body = renderSummary(review({ verdict: "clean", findings: [], outsideDiff: [], confidence: 5, diagram: undefined }), { settings: settings() });
-    expect(body).toContain("### No actionable findings");
+    expect(body).toContain("<h3>Confidence Score: 5/5</h3>");
     expect(body).toContain("No actionable findings.");
+    expect(body).toContain("No changed file details were reported for this review.");
+    expect(body).not.toContain("| Filename | Overview |");
+    expect(body).not.toContain("<sub>Files reviewed: 3 · Findings");
     expect(body).not.toContain("```mermaid");
   });
 
@@ -102,9 +129,62 @@ describe("suggested fixes (P1-06)", () => {
     suggestionIsReplacement: true,
   };
 
-  it("posts a suggestion block for a single-line suggestion on a changed line", () => {
+  it("posts a suggestion block, then a collapsible Prompt To Fix With AI block", () => {
     const body = renderFindingComment(finding, patch);
-    expect(body).toBe("**P1 · Return type**\n\nThe caller expects a number.\n\n```suggestion\n  return 120;\n```");
+    expect(body.startsWith("**P1 · Return type**\n\nThe caller expects a number.\n\n```suggestion\n  return 120;\n```")).toBe(true);
+    expect(body).toContain("<details><summary>Prompt To Fix With AI</summary>");
+    expect(body).toContain([
+      "```markdown",
+      "This is a comment left during a code review.",
+      "Path: src/app.ts",
+      "Line: 2",
+      "",
+      "Comment:",
+      "**Return type**",
+      "",
+      "The caller expects a number.",
+      "",
+      "**Suggested fix:**   return 120;",
+      "",
+      "---",
+      "",
+      "For each issue above, determine whether it is valid and should be fixed. If so, fix it directly.",
+      "```",
+    ].join("\n"));
+    // No invented external action/tracker links are added.
+    expect(body).not.toContain("http");
+    expect(body).not.toContain("greptile.com");
+    expect(body).not.toContain("Re-trigger");
+  });
+
+  it("escapes hostile finding text in the prompt block and every markdown surface", () => {
+    const hostile: InlineFinding = {
+      ...finding,
+      path: "src/a_b.ts",
+      title: "Bad </details> @team [x](javascript:alert(1)) `tick`",
+      body: "Body </details> @team\n| break |\n```\nclose",
+      suggestion: "Suggestion </details> @team",
+      suggestionIsReplacement: false,
+    };
+    const comment = renderFindingComment(hostile, patch);
+    expect(comment).toContain("Bad \\</details\\> @\u200bteam");
+    expect(comment).toContain("Path: src/a_b.ts");
+    expect(comment).toContain("\\</details\\> @\u200bteam");
+    expect(comment).not.toContain("@team");
+    // Only the section's own closing tag is unescaped.
+    expect(comment.match(/<\/details>/g)).toHaveLength(1);
+
+    const body = renderSummary(review({
+      summary: "Summary </details> @team",
+      findings: [{ ...hostile, path: "src/a|b.ts", title: "Row | break @team", body: "Body", suggestion: undefined }],
+      outsideDiff: [],
+      diagram: undefined,
+    }), { settings: settings() });
+    expect(body).toContain("Summary \\</details\\> @\u200bteam");
+    const row = body.split("\n").find((line) => line.includes("src/a\\|b.ts"));
+    expect(row).toContain("Row \\| break @\u200bteam");
+    expect(body).not.toContain("@team");
+    expect(body.match(/<\/details>/g)).toHaveLength(2);
   });
 
   it("keeps a multi-line suggestion as text", () => {

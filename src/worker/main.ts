@@ -8,7 +8,7 @@ import { demoJobs, demoPolicy, demoReview, demoTimings } from './demo.ts';
 import { badgeFacts, BadgeCache, renderBadge, reviewJobFor } from './badge.ts';
 import { defaultBranchHead, forgetInstalledRepositories, installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, WorkerError } from './github.ts';
 import { repositoryPolicy as policyForRepository } from './policy-source.ts';
-import { runKey, runWorker } from './jobs.ts';
+import { reviewProgress, runKey, runWorker } from './jobs.ts';
 import { listJobs, request } from './remote.ts';
 import { errorDetail, redact } from './redact.ts';
 import { answerForReview } from './chat.ts';
@@ -148,7 +148,9 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     const page = jobs.slice(0, limit);
     // Older pages change rarely, so their PR summaries are cached longer to bound GitHub API use while polling.
     const enriched = demo ? page : await Promise.all(page.map(async (job, index) => {
-      try { return { ...job, ...await pullRequestSummary(job, index < historyPageSize ? 60_000 : 600_000) }; } catch { return job; }
+      const summary = await pullRequestSummary(job, index < historyPageSize ? 60_000 : 600_000).catch(() => undefined);
+      const progress = reviewProgress(job);
+      return { ...job, ...summary, ...(progress ? { progress } : {}) };
     }));
     return respond(res, 200, {
       jobs: enriched, hasMore: jobs.length > limit,

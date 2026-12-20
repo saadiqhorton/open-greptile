@@ -1,8 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  isRetryableGitHubError, priorFindingTitle, publishReviewWith, reviewCheckFacts, reviewCheckName, supersedeReviewCheck, syncSummaryDescriptionWith, upsertReviewCheck, WorkerError,
-  type PublishClient,
+  isRetryableGitHubError, priorFindingTitle, publishReviewWith, pullMergeStatusWith, reviewCheckFacts, reviewCheckName, supersedeReviewCheck, syncSummaryDescriptionWith, upsertReviewCheck, WorkerError,
+  type MergeStatusClient, type PublishClient,
 } from "./github.ts";
 import { defaultSummarySettings } from "../review/summary.ts";
 import type { Job, StoredReview } from "./types.ts";
@@ -157,7 +157,7 @@ describe("previous-finding titles (P1-05)", () => {
 });
 
 describe("publishing the review body (P1-06, P1-09)", () => {
-  it("posts a P-level table and a suggestion block for a changed line", async () => {
+  it("posts a Greptile-style summary table, suggestion block and prompt for a changed line", async () => {
     const head = randomBytes(20).toString("hex");
     const s = stub({ head });
     const id = await publishReviewWith(s.client, job(head), review(), async () => {});
@@ -167,12 +167,16 @@ describe("publishing the review body (P1-06, P1-09)", () => {
     expect(payload.event).toBe("COMMENT");
     expect(payload.commit_id).toBe(head);
     expect(String(payload.body)).toContain(`<!-- open-greptile:${head} -->`);
-    expect(String(payload.body)).toContain("| P1 | `src/app.ts:2` | Return type |");
-    expect(String(payload.body)).toContain("<summary><strong>Confidence</strong> · 2/5</summary>");
-    expect(payload.comments).toEqual([{
-      path: "src/app.ts", line: 2, side: "RIGHT",
-      body: "**P1 · Return type**\n\nThe caller expects a number.\n\n```suggestion\n  return 120;\n```",
-    }]);
+    expect(String(payload.body)).toContain("<summary><h3>Open Greptile Summary</h3></summary>");
+    expect(String(payload.body)).toContain("<h3>Confidence Score: 2/5</h3>");
+    expect(String(payload.body)).toContain("| Filename | Overview |");
+    expect(String(payload.body)).toContain("| src/app.ts | P1 Return type |");
+    expect(payload.comments).toHaveLength(1);
+    expect(payload.comments![0]).toMatchObject({ path: "src/app.ts", line: 2, side: "RIGHT" });
+    expect(payload.comments![0].body)
+      .toContain("**P1 · Return type**\n\nThe caller expects a number.\n\n```suggestion\n  return 120;\n```");
+    expect(payload.comments![0].body).toContain("<details><summary>Prompt To Fix With AI</summary>");
+    expect(payload.comments![0].body).toContain("Path: src/app.ts\nLine: 2");
     expect(s.updated).toHaveLength(0);
   });
 
@@ -331,7 +335,7 @@ describe("clean automatic reviews keep the description current (P1-09)", () => {
     expect(before).toBe(1);
     expect(s.created).toEqual([]);
     expect(s.updated).toHaveLength(1);
-    expect(s.updated[0].body).toContain("### No actionable findings");
+    expect(s.updated[0].body).toContain("No actionable findings.");
     expect(s.updated[0].body).toContain("Human intro.");
   });
 
@@ -442,5 +446,156 @@ describe("summary target (P1-09)", () => {
     await publishReviewWith(s.client, job(head), review({ summarySettings: settings }), async () => {});
     expect(String(s.created[0].body))
       .toContain("![Open Greptile: P1 · 1 finding](https://reviews.example.com/badge/acme/app/7.svg)");
+  });
+});
+
+describe("PR overview details from GitHub", () => {
+  it("returns checks, files, avatars and ordered conversation comments", async () => {
+    const head = randomBytes(20).toString("hex");
+    const client: MergeStatusClient = {
+      getPull: async () => ({
+        data: {
+          head: { sha: head, ref: "feature" }, base: { sha: "b".repeat(40), ref: "main" },
+          state: "open", draft: false, title: "Show screenshots", url: "https://github.com/acme/app/pull/7",
+          body: "## Demo\n![shot](https://github.com/user-attachments/assets/abc)",
+          user: { login: "octocat", avatar_url: "https://avatars.githubusercontent.com/u/1" },
+          additions: 5, deletions: 2, changed_files: 2, mergeable: true, mergeable_state: "clean",
+        },
+      }),
+      listCheckRuns: async () => ({
+        data: {
+          check_runs: [
+            { name: "CI", status: "completed", conclusion: "success", html_url: "https://github.com/acme/app/actions/runs/1" },
+            { name: "External", status: "completed", conclusion: "failure", html_url: "https://example.invalid/check" },
+          ],
+        },
+      }),
+      listFiles: async () => ({ data: [{ filename: "src/app.ts", status: "modified", additions: 5, deletions: 2 }] }),
+      listComments: async () => ({
+        data: [{
+          id: 2, body: "Looks good", html_url: "https://github.com/acme/app/pull/7#issuecomment-2",
+          created_at: "2025-01-02T00:00:00Z",
+          user: { login: "alice", avatar_url: "https://avatars.githubusercontent.com/u/2" },
+        }],
+      }),
+      listReviews: async () => ({
+        data: [
+          { id: 3, body: "  ", state: "APPROVED", submitted_at: "2025-01-03T00:00:00Z", user: { login: "bob" } },
+          { id: 4, body: "Please adjust", state: "CHANGES_REQUESTED", submitted_at: "2025-01-03T00:00:00Z", user: { login: "bob" } },
+        ],
+      }),
+      listReviewComments: async () => ({
+        data: [{
+          id: 5, body: "Inline note", path: "src/app.ts", line: 4,
+          html_url: "https://github.com/acme/app/pull/7#discussion_r5",
+          created_at: "2025-01-01T00:00:00Z", user: { login: "carol" },
+        }],
+      }),
+    };
+
+    const status = await pullMergeStatusWith(client, job(head));
+    expect(status.authorAvatarUrl).toBe("https://avatars.githubusercontent.com/u/1");
+    expect(status.checks).toEqual([{ name: "CI", status: "completed", conclusion: "success", url: "https://github.com/acme/app/actions/runs/1" }]);
+    expect(status.files).toEqual([{ filename: "src/app.ts", status: "modified", additions: 5, deletions: 2 }]);
+    expect(status.commentsUnavailable).toBeUndefined();
+    expect(status.comments).toEqual([
+      {
+        id: "5", kind: "review_comment", author: "carol", body: "Inline note",
+        url: "https://github.com/acme/app/pull/7#discussion_r5", createdAt: Date.parse("2025-01-01T00:00:00Z"),
+        path: "src/app.ts", line: 4,
+      },
+      {
+        id: "2", kind: "comment", author: "alice", avatarUrl: "https://avatars.githubusercontent.com/u/2",
+        body: "Looks good", url: "https://github.com/acme/app/pull/7#issuecomment-2", createdAt: Date.parse("2025-01-02T00:00:00Z"),
+      },
+      {
+        id: "4", kind: "review", author: "bob", body: "Please adjust",
+        url: "https://github.com/acme/app/pull/7", createdAt: Date.parse("2025-01-03T00:00:00Z"), state: "CHANGES_REQUESTED",
+      },
+    ]);
+  });
+
+  it("keeps the other details when comments cannot be read", async () => {
+    const head = randomBytes(20).toString("hex");
+    const client: MergeStatusClient = {
+      getPull: async () => ({
+        data: {
+          head: { sha: head, ref: "feature" }, base: { sha: "b".repeat(40), ref: "main" },
+          state: "open", draft: false, title: "Show screenshots", url: "https://github.com/acme/app/pull/7",
+          body: "Body", additions: 0, deletions: 0, changed_files: 0,
+        },
+      }),
+      listCheckRuns: async () => ({ data: { check_runs: [] } }),
+      listFiles: async () => ({ data: [] }),
+      listComments: async () => { throw new Error("Issues permission missing"); },
+      listReviews: async () => ({ data: [] }),
+      listReviewComments: async () => ({ data: [] }),
+    };
+    const status = await pullMergeStatusWith(client, job(head));
+    expect(status.comments).toEqual([]);
+    expect(status.commentsUnavailable).toBe(true);
+    expect(status.title).toBe("Show screenshots");
+  });
+
+  it("handles outdated lines, missing authors and unsafe links or avatars", async () => {
+    const head = randomBytes(20).toString("hex");
+    const client: MergeStatusClient = {
+      getPull: async () => ({
+        data: {
+          head: { sha: head, ref: "feature" }, base: { sha: "b".repeat(40), ref: "main" },
+          state: "open", draft: false, title: "Show screenshots", url: "https://github.com/acme/app/pull/7",
+          body: "Body", user: { login: "octocat", avatar_url: "https://evil.example/u/1" },
+          additions: 0, deletions: 0, changed_files: 0,
+        },
+      }),
+      listCheckRuns: async () => ({ data: { check_runs: [] } }),
+      listFiles: async () => ({ data: [] }),
+      listComments: async () => ({
+        data: [{
+          id: 1, body: "Missing author", html_url: "https://evil.example/comment",
+          created_at: "2025-01-02T00:00:00Z",
+          user: { login: "", avatar_url: "https://tracker.example@avatars.githubusercontent.com/u/2" },
+        }],
+      }),
+      listReviews: async () => ({ data: [] }),
+      listReviewComments: async () => ({
+        data: [{
+          id: 2, body: "Outdated inline note", path: "src/app.ts", line: null, original_line: 12,
+          html_url: "https://github.com/acme/app/pull/7#discussion_r2",
+          created_at: "2025-01-01T00:00:00Z", user: null,
+        }],
+      }),
+    };
+    const status = await pullMergeStatusWith(client, job(head));
+    expect(status.authorAvatarUrl).toBeUndefined();
+    expect(status.comments).toEqual([
+      {
+        id: "2", kind: "review_comment", author: "ghost", body: "Outdated inline note",
+        url: "https://github.com/acme/app/pull/7#discussion_r2", createdAt: Date.parse("2025-01-01T00:00:00Z"),
+        path: "src/app.ts", line: 12,
+      },
+      {
+        id: "1", kind: "comment", author: "ghost", body: "Missing author",
+        url: "https://github.com/acme/app/pull/7", createdAt: Date.parse("2025-01-02T00:00:00Z"),
+      },
+    ]);
+  });
+
+  it("refuses a merge status read for a superseded revision", async () => {
+    const client: MergeStatusClient = {
+      getPull: async () => ({
+        data: {
+          head: { sha: "f".repeat(40), ref: "feature" }, base: { sha: "b".repeat(40), ref: "main" },
+          state: "open", draft: false, url: "https://github.com/acme/app/pull/7",
+        },
+      }),
+      listCheckRuns: async () => ({ data: { check_runs: [] } }),
+      listFiles: async () => ({ data: [] }),
+      listComments: async () => ({ data: [] }),
+      listReviews: async () => ({ data: [] }),
+      listReviewComments: async () => ({ data: [] }),
+    };
+    await expect(pullMergeStatusWith(client, job(randomBytes(20).toString("hex"))))
+      .rejects.toMatchObject<Partial<WorkerError>>({ code: "stale_revision" });
   });
 });
