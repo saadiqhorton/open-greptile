@@ -1,5 +1,14 @@
-import type { PullRequestComment, ReviewProgress } from "../worker/types";
+import type { PullRequestComment, ReviewProgress, ReviewStageName } from "../worker/types";
 export type { PullRequestComment };
+
+export interface LiveModelSnapshot {
+  stage: ReviewStageName;
+  text: string;
+  updatedAt: number;
+  attempt?: number;
+  active: boolean;
+  truncated: boolean;
+}
 
 export interface Job {
   id: string;

@@ -15,6 +15,7 @@ import { PRChat } from "./PRChat";
 import { Markdown } from "./Markdown";
 import { ReviewExtras } from "./ReviewExtras";
 import { ReviewOverview } from "./ReviewOverview";
+import { LiveReviewPanel } from "./LiveReviewPanel";
 
 const reviewTabs = [
   ["overview", "PR overview"],
@@ -110,8 +111,11 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
   const allFindings = review ? [...review.findings, ...(review.outsideDiff ?? [])] : [];
   const inlineCount = review?.findings.length ?? 0;
   const verdicts: Record<string, string> = { clean: "No issues found", findings: "Findings to review", incomplete: "Incomplete review" };
-  const tabs = review ? reviewTabs : reviewTabs.slice(0, 1);
-  const visibleTab = review ? activeTab : "overview";
+  const baseTabs = review ? reviewTabs : reviewTabs.slice(0, 1);
+  const tabs: ReadonlyArray<readonly [ReviewTab, string]> = job.status === "running"
+    ? [...baseTabs, ["live", "Live"] as const]
+    : baseTabs;
+  const visibleTab: ReviewTab = tabs.some(([tab]) => tab === activeTab) ? activeTab : tabs[0][0];
 
   function stepTab(direction: number) {
     if (tabs.length < 2) return;
@@ -161,11 +165,12 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
     setChatPrompt("");
   };
   useHotkeys((key) => {
-    if (!review) return;
     if (key === "h" || key === "l") {
+      if (tabs.length < 2) return false;
       stepTab(key === "l" ? 1 : -1);
       return true;
     }
+    if (!review) return;
     if (key === "shift+c") {
       if (activeCard.current !== undefined && allFindings[activeCard.current]) cardContext(activeCard.current);
       setActiveTab("chat");
@@ -207,7 +212,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
           )}
         </div>
       </div>
-      {loading && activeTab !== "overview" && <div className="review-loading" role="status"><span className="loading-pulse" /><span>Loading review details…</span></div>}
+      {loading && visibleTab !== "overview" && visibleTab !== "live" && <div className="review-loading" role="status"><span className="loading-pulse" /><span>Loading review details…</span></div>}
       {error && <p className="message error-message" role="alert">{error}</p>}
       {notice && <p className="message success-message" role="status">{notice}</p>}
       {!loading && !review && job.status === "completed" && <div className="feature-empty"><strong>Review details could not be loaded</strong><p>Try loading this review again. The job history and merge status are still available above.</p><button className="button" type="button" onClick={() => setReviewLoadAttempt((attempt) => attempt + 1)}>Retry loading review</button></div>}
@@ -220,6 +225,11 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
         ))}
       </div>
       <ReviewOverview job={job} status={mergeStatus} hidden={visibleTab !== "overview"} />
+      {job.status === "running" && (
+        <section className="review-tab-panel live-panel" id={`live-panel-${job.id}`} role="tabpanel" aria-labelledby={`live-tab-${job.id}`} tabIndex={0} hidden={visibleTab !== "live"}>
+          <LiveReviewPanel job={job} />
+        </section>
+      )}
       {review && (
         <>
           <section className="review-tab-panel" id={`review-panel-${job.id}`} role="tabpanel" aria-labelledby={`review-tab-${job.id}`} tabIndex={0} hidden={activeTab !== "review"}>

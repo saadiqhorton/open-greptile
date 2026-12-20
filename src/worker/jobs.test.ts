@@ -60,6 +60,7 @@ vi.mock('../review/index.ts', () => ({
 }));
 
 import { processJob, reviewProgress } from './jobs.ts';
+import { liveModelKey, liveModelSnapshot } from './live-model.ts';
 
 const job: Job = {
   id: 'job', lease: 'lease', generation: 1, owner: 'acme', repo: 'app', number: 42,
@@ -163,6 +164,27 @@ describe('worker and coordinator boundary', () => {
     expect(timings.publish ?? 0).toBeLessThan(1_000);
     // Percentiles are computed from these numbers; Convex still sees counts and codes only.
     expect(JSON.stringify(mocks.request.mock.calls)).not.toMatch(/index|model|publish/);
+  });
+
+  it('streams live model text through the in-memory state and clears it when the job ends', async () => {
+    mocks.review.mockImplementation(async (options: {
+      onModelText?: (text: string, reset?: boolean) => void;
+    }) => {
+      const key = liveModelKey(job);
+      options.onModelText?.('{"summary":"streamed', false);
+      expect(liveModelSnapshot(key)).toMatchObject({ active: true, text: '{"summary":"streamed' });
+      options.onModelText?.('"}', false);
+      expect(liveModelSnapshot(key)?.text).toBe('{"summary":"streamed"}');
+      options.onModelText?.('', true);
+      options.onModelText?.('{"summary":"repaired"}', false);
+      expect(liveModelSnapshot(key)?.text).toBe('{"summary":"repaired"}');
+      return { summary: 'Private summary', verdict: 'findings', findings: [finding], outsideDiff: [] };
+    });
+    await processJob(job);
+    expect(liveModelSnapshot(liveModelKey(job))).toBeUndefined();
+    // Live text never crosses to the coordinator.
+    expect(JSON.stringify(mocks.request.mock.calls)).not.toContain('streamed');
+    expect(JSON.stringify(mocks.request.mock.calls)).not.toContain('repaired');
   });
 
   it('reports a check run for a clean automatic review and closes it when the head is superseded', async () => {

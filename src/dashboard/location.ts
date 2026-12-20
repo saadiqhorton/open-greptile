@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 export type Page = "reviews" | "settings" | "setup";
-export type ReviewTab = "overview" | "review" | "diff" | "tour" | "chat";
+export type ReviewTab = "overview" | "review" | "diff" | "tour" | "chat" | "live";
 
 /**
  * Dashboard state kept in the URL search params:
@@ -20,7 +20,7 @@ export interface DashboardLocation {
   line?: number;
 }
 
-const tabs: ReviewTab[] = ["overview", "review", "diff", "tour", "chat"];
+const tabs: ReviewTab[] = ["overview", "review", "diff", "tour", "chat", "live"];
 const jobId = /^[\w-]{1,100}$/;
 
 /**

@@ -1,7 +1,8 @@
 import { githubUrl, safeGithubUrl } from "../api";
 import type { Job, PullRequestComment } from "../api";
 import { dateFormat } from "../format";
-import type { ReviewStageName } from "../../worker/types";
+import { reviewSteps } from "../review-steps";
+import { LiveModelOutput } from "./LiveModelOutput";
 import { Markdown } from "./Markdown";
 import type { MergeStatus } from "./MergeStatusPanel";
 
@@ -22,15 +23,6 @@ function commentKindLabel(comment: PullRequestComment) {
   if (comment.kind === "review") return comment.state ? `Review · ${comment.state.replaceAll("_", " ").toLowerCase()}` : "Review";
   return "Comment";
 }
-
-const reviewSteps = [
-  ["fetch", "Fetch the pull request"],
-  ["preflight", "Check repository rules"],
-  ["index", "Prepare review context"],
-  ["model", "Run the AI review"],
-  ["save", "Validate and save findings"],
-  ["publish", "Publish to GitHub"],
-] as const satisfies ReadonlyArray<readonly [ReviewStageName, string]>;
 
 export function ReviewOverview({ job, status, hidden }: { job: Job; status?: MergeStatus | null; hidden: boolean }) {
   const { progress } = job;
@@ -57,6 +49,7 @@ export function ReviewOverview({ job, status, hidden }: { job: Job; status?: Mer
               })}
             </ol>
           )}
+          {running && !hidden && <LiveModelOutput job={job} compact />}
         </section>
       )}
       <section className="pr-overview-section">

@@ -131,6 +131,7 @@ describe('dashboard sign-in gate', () => {
       method: 'PATCH', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ owner: 'acme', repo: 'api', mode: 'automatic' }),
     });
     expect(write.status).toBe(401);
+    expect((await call(worker!.port, '/api/reviews/demo-0/live')).status).toBe(401);
   });
 
   it('serves the sign-in page without a session', async () => {
@@ -185,6 +186,13 @@ describe('dashboard sign-in gate', () => {
     const history = await call(worker!.port, '/api/history', { headers: { cookie } });
     expect(history.status).toBe(200);
     expect(JSON.parse(history.body).worker.signedIn).toBe('owner');
+
+    const live = await call(worker!.port, '/api/reviews/demo-0/live', { headers: { cookie } });
+    expect(live.status).toBe(200);
+    expect(JSON.parse(live.body)).toMatchObject({ stage: 'fetch', text: '', active: false, truncated: false });
+    const missingLive = await call(worker!.port, '/api/reviews/no-such-live/live', { headers: { cookie } });
+    expect(missingLive.status).toBe(404);
+    expect(JSON.parse(missingLive.body)).toEqual({ error: 'job_not_found' });
 
     const tampered = await call(worker!.port, '/api/history', { headers: { cookie: cookie.slice(0, -3) + 'abc' } });
     expect(tampered.status).toBe(401);
@@ -280,6 +288,13 @@ describe('first-run signup in the browser', () => {
     const history = await call(worker!.port, '/api/history', { headers: { cookie } });
     expect(history.status).toBe(200);
     expect(JSON.parse(history.body).worker.signedIn).toBe('owner');
+
+    const live = await call(worker!.port, '/api/reviews/demo-0/live', { headers: { cookie } });
+    expect(live.status).toBe(200);
+    expect(JSON.parse(live.body)).toMatchObject({ stage: 'fetch', text: '', active: false, truncated: false });
+    const missingLive = await call(worker!.port, '/api/reviews/no-such-live/live', { headers: { cookie } });
+    expect(missingLive.status).toBe(404);
+    expect(JSON.parse(missingLive.body)).toEqual({ error: 'job_not_found' });
     const dashboard = await call(worker!.port, '/?page=settings', { headers: { cookie } });
     expect([200, 503]).toContain(dashboard.status); // 503 only when dist/ was never built
     expect(dashboard.status).not.toBe(303);

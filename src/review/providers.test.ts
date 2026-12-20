@@ -200,3 +200,137 @@ describe('the repair prompt', () => {
     expect(prompt).toContain('…');
   });
 });
+
+describe('streaming model text', () => {
+  async function httpProvider(
+    base: Omit<Extract<Provider, { kind: 'ollama' | 'openai' | 'anthropic' | 'openai-compatible' }>, 'baseUrl'>,
+    handler: (request: Record<string, unknown>, index: number, outgoing: import('node:http').ServerResponse) => void,
+  ) {
+    const seenRequests: Array<Record<string, unknown>> = [];
+    const server = createServer(async (incoming, outgoing) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of incoming) chunks.push(chunk as Buffer);
+      const body = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
+      seenRequests.push(body);
+      handler(body, seenRequests.length - 1, outgoing);
+    });
+    servers.push(server);
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('bad address');
+    return {
+      provider: { ...base, baseUrl: 'http://127.0.0.1:' + address.port } as Provider,
+      requests: seenRequests,
+    };
+  }
+
+  it('streams openai-compatible Chat Completions SSE deltas', async () => {
+    const raw = JSON.stringify(validReview);
+    const { provider, requests } = await httpProvider({ kind: 'openai-compatible', model: 'fixture' }, (_body, _index, outgoing) => {
+      outgoing.writeHead(200, { 'content-type': 'text/event-stream' });
+      for (const part of [raw.slice(0, 7), raw.slice(7, 23), raw.slice(23)]) {
+        outgoing.write(`data: ${JSON.stringify({ choices: [{ delta: { content: part } }] })}\n\n`);
+      }
+      outgoing.end(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
+    });
+    const chunks: string[] = [];
+    const result = await modelReview(provider, '{"patches":[]}', undefined, { onModelText: (text) => chunks.push(text) });
+    expect(result).toEqual(validReview);
+    expect(requests[0].stream).toBe(true);
+    expect(chunks.join('')).toBe(raw);
+  });
+
+  it('streams ollama NDJSON deltas and preserves the done:false truncation error', async () => {
+    const raw = JSON.stringify(validReview);
+    const { provider, requests } = await httpProvider({ kind: 'ollama', model: 'fixture' }, (_body, _index, outgoing) => {
+      outgoing.writeHead(200, { 'content-type': 'application/x-ndjson' });
+      outgoing.write(JSON.stringify({ message: { content: raw.slice(0, 12) }, done: false }) + '\n');
+      outgoing.write(JSON.stringify({ message: { content: raw.slice(12) }, done: false }) + '\n');
+      outgoing.end(JSON.stringify({ message: { content: '' }, done: true }) + '\n');
+    });
+    const chunks: string[] = [];
+    const result = await modelReview(provider, '{"patches":[]}', undefined, { onModelText: (text) => chunks.push(text) });
+    expect(result).toEqual(validReview);
+    expect(requests[0].stream).toBe(true);
+    expect(chunks.join('')).toBe(raw);
+
+    const truncated = await httpProvider({ kind: 'ollama', model: 'fixture' }, (_body, _index, outgoing) => {
+      outgoing.writeHead(200, { 'content-type': 'application/x-ndjson' });
+      outgoing.end(JSON.stringify({ message: { content: raw }, done: false }) + '\n');
+    });
+    await expect(modelReview(truncated.provider, '{"patches":[]}', undefined, { onModelText: () => {} }))
+      .rejects.toMatchObject({ code: 'provider_response', detail: expect.stringContaining('done: false') });
+  });
+
+  it('streams OpenAI Responses SSE text deltas', async () => {
+    const raw = JSON.stringify(validReview);
+    const { provider, requests } = await httpProvider({ kind: 'openai', model: 'fixture', apiKey: 'fixture' }, (_body, _index, outgoing) => {
+      outgoing.writeHead(200, { 'content-type': 'text/event-stream' });
+      for (const part of [raw.slice(0, 9), raw.slice(9)]) {
+        outgoing.write(`event: response.output_text.delta\ndata: ${JSON.stringify({ type: 'response.output_text.delta', delta: part })}\n\n`);
+      }
+      outgoing.end(`event: response.completed\ndata: ${JSON.stringify({ type: 'response.completed', response: { status: 'completed' } })}\n\n`);
+    });
+    const chunks: string[] = [];
+    const result = await modelReview(provider, '{"patches":[]}', undefined, { onModelText: (text) => chunks.push(text) });
+    expect(result).toEqual(validReview);
+    expect(requests[0].stream).toBe(true);
+    expect(chunks.join('')).toBe(raw);
+  });
+
+  it('streams Anthropic Messages SSE deltas and keeps stop_reason handling', async () => {
+    const raw = JSON.stringify(validReview);
+    const { provider, requests } = await httpProvider({ kind: 'anthropic', model: 'fixture', apiKey: 'fixture' }, (_body, _index, outgoing) => {
+      outgoing.writeHead(200, { 'content-type': 'text/event-stream' });
+      outgoing.write(`event: message_start\ndata: ${JSON.stringify({ type: 'message_start', message: { stop_reason: null } })}\n\n`);
+      for (const part of [raw.slice(0, 10), raw.slice(10)]) {
+        outgoing.write(`event: content_block_delta\ndata: ${JSON.stringify({ type: 'content_block_delta', delta: { type: 'text_delta', text: part } })}\n\n`);
+      }
+      outgoing.write(`event: message_delta\ndata: ${JSON.stringify({ type: 'message_delta', delta: { stop_reason: 'end_turn' } })}\n\n`);
+      outgoing.end(`event: message_stop\ndata: ${JSON.stringify({ type: 'message_stop' })}\n\n`);
+    });
+    const chunks: string[] = [];
+    const result = await modelReview(provider, '{"patches":[]}', undefined, { onModelText: (text) => chunks.push(text) });
+    expect(result).toEqual(validReview);
+    expect(requests[0].stream).toBe(true);
+    expect(chunks.join('')).toBe(raw);
+
+    const stopped = await httpProvider({ kind: 'anthropic', model: 'fixture', apiKey: 'fixture' }, (_body, _index, outgoing) => {
+      outgoing.writeHead(200, { 'content-type': 'text/event-stream' });
+      outgoing.write(`data: ${JSON.stringify({ type: 'content_block_delta', delta: { type: 'text_delta', text: raw } })}\n\n`);
+      outgoing.end(`data: ${JSON.stringify({ type: 'message_delta', delta: { stop_reason: 'max_tokens' } })}\n\n`);
+    });
+    await expect(modelReview(stopped.provider, '{"patches":[]}', undefined, { onModelText: () => {} }))
+      .rejects.toMatchObject({ code: 'provider_response', detail: expect.stringContaining('stop_reason max_tokens') });
+  });
+
+  it('resets live text before a repair attempt and validates the repaired stream', async () => {
+    const invalid = JSON.stringify(missingSeverity);
+    const valid = JSON.stringify(validReview);
+    const { provider } = await httpProvider({ kind: 'ollama', model: 'fixture' }, (_body, index, outgoing) => {
+      const payload = index === 0 ? invalid : valid;
+      outgoing.writeHead(200, { 'content-type': 'application/x-ndjson' });
+      outgoing.write(JSON.stringify({ message: { content: payload.slice(0, 8) }, done: false }) + '\n');
+      outgoing.end(JSON.stringify({ message: { content: payload.slice(8) }, done: true }) + '\n');
+    });
+    const events: Array<{ text: string; reset: boolean }> = [];
+    const result = await modelReview(provider, '{"patches":[]}', undefined, {
+      onModelText: (text, reset) => events.push({ text, reset: reset === true }),
+    });
+    expect(result).toEqual(validReview);
+    const resetAt = events.findIndex((event) => event.reset);
+    expect(resetAt).toBeGreaterThan(0);
+    expect(events.slice(0, resetAt).map((event) => event.text).join('')).toBe(invalid);
+    expect(events[resetAt].text).toBe('');
+    expect(events.slice(resetAt + 1).map((event) => event.text).join('')).toBe(valid);
+  });
+
+  it('keeps non-stream requests non-streaming when no callback is supplied', async () => {
+    const { provider, requests } = await httpProvider({ kind: 'ollama', model: 'fixture' }, (_body, _index, outgoing) => {
+      outgoing.writeHead(200, { 'content-type': 'application/json' });
+      outgoing.end(JSON.stringify({ message: { content: JSON.stringify(validReview) }, done: true }));
+    });
+    await expect(modelReview(provider, '{"patches":[]}')).resolves.toEqual(validReview);
+    expect(requests[0].stream).toBe(false);
+  });
+});

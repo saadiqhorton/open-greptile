@@ -9,6 +9,7 @@ import { badgeFacts, BadgeCache, renderBadge, reviewJobFor } from './badge.ts';
 import { defaultBranchHead, forgetInstalledRepositories, installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, WorkerError } from './github.ts';
 import { repositoryPolicy as policyForRepository } from './policy-source.ts';
 import { reviewProgress, runKey, runWorker } from './jobs.ts';
+import { liveModelSnapshotForJob } from './live-model.ts';
 import { listJobs, request } from './remote.ts';
 import { errorDetail, redact } from './redact.ts';
 import { answerForReview } from './chat.ts';
@@ -214,6 +215,12 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     const result = demo && job.status === 'completed' ? demoReview(job) : loadReview(runKey(job));
     if (!result) return respond(res, 404, { error: 'review_not_found' });
     return respond(res, 200, reviewFiles(result));
+  }
+  if (method === 'GET' && /^\/api\/reviews\/[\w-]{1,100}\/live$/.test(path)) {
+    const id = path.slice('/api/reviews/'.length, -'/live'.length);
+    const job = (await history()).find((item) => item.id === id);
+    if (!job) return respond(res, 404, { error: 'job_not_found' });
+    return respond(res, 200, liveModelSnapshotForJob(job));
   }
   if (method === 'GET' && path.startsWith('/api/reviews/')) {
     const job = (await history()).find(({ id }) => path === '/api/reviews/' + id);

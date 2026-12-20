@@ -120,6 +120,7 @@ describe("locationSearch", () => {
     for (const location of [
       { page: "reviews", review: "demo-25", tab: "tour" },
       { page: "reviews", review: "demo-25", tab: "overview" },
+      { page: "reviews", review: "demo-25", tab: "live" },
       { page: "reviews", review: "x_Y-1", tab: "review" },
       { page: "settings", tab: "review" },
     ] as const) {

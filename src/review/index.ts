@@ -165,7 +165,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
     ciEvidence: options.ciEvidence?.slice(0, 6000),
     diagramRequested: summarySettings.sections.diagram.enabled && patches.length > 1,
     extrasRequested: options.extras === true,
-  }), options.signal);
+  }), options.signal, options.onModelText ? { onModelText: options.onModelText } : {});
   options.record?.("model", performance.now() - modelStarted);
 
   return {

@@ -13,6 +13,7 @@ import { keywordIndexPath, semanticRetriever, snapshotKey, updateSemanticIndex }
 import { ReviewEngineError, reviewPreflight, runReview } from '../review/index.ts';
 import { severityCounts as countSeverities } from '../review/severity.ts';
 import { repoKey, type Job, type ReviewProgress, type ReviewStageName, type StoredReview } from './types.ts';
+import { appendLiveModelText, clearLiveModel, setLiveModelStage, startLiveModel } from './live-model.ts';
 
 const relatedSchema = z.record(z.string(), z.array(z.object({ label: z.string(), repositoryPath: z.string(), ref: z.string().optional() })).max(4));
 const relatedRepositories = relatedSchema.parse(JSON.parse(process.env.REVIEW_RELATED_REPOS_JSON ?? '{}'));
@@ -58,11 +59,15 @@ export async function processJob(job: Job) {
   const key = runKey(job);
   const progress: ReviewProgress = { stage: 'fetch', completed: [], automatic: false };
   const active = { attempt: job.attempts, progress };
-  if (!job.commentId) activeReviews.set(key, active);
+  if (!job.commentId) {
+    activeReviews.set(key, active);
+    startLiveModel(key, job.attempts);
+  }
   function beginStage(stage: ReviewStageName) {
     if (stage === progress.stage) return;
     progress.completed.push(progress.stage);
     progress.stage = stage;
+    setLiveModelStage(key, stage);
   }
   const renew = async () => {
     if (controller.signal.aborted) throw new WorkerError('job_changed');
@@ -127,6 +132,7 @@ export async function processJob(job: Job) {
       knowledge,
       relatedRepositories: relatedRepositories[repoKey(job.owner, job.repo)] ?? [],
       extras: process.env.REVIEW_EXTRAS === 'true',
+      onModelText: (text, reset) => appendLiveModelText(key, text, reset === true, job.attempts),
       record: (name, ms) => {
         timer.record(name, ms);
         // The engine reports index before the model request and model before the
@@ -202,6 +208,7 @@ export async function processJob(job: Job) {
   } finally {
     clearInterval(heartbeat);
     if (activeReviews.get(key) === active) activeReviews.delete(key);
+    clearLiveModel(key);
   }
 }
 

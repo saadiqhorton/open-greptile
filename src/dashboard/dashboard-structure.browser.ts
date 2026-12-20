@@ -358,6 +358,84 @@ test("PR overview shows GitHub details and real review stages before findings ar
   await expect(progress).toHaveCount(0);
 });
 
+test("a running review Live tab streams worker-local model output and stops when done", async ({ page }) => {
+  let running = true;
+  let liveHits = 0;
+  let livePayload = {
+    stage: "model", text: "", updatedAt: Date.now(), attempt: 1, active: true, truncated: false,
+  };
+  await page.route("**/api/history?*", async (route) => {
+    const response = await route.fetch();
+    const history = await response.json();
+    if (running) Object.assign(history.jobs.find((job: { id: string }) => job.id === "demo-1"), {
+      status: "running",
+      progress: { stage: "model", completed: ["fetch", "preflight", "index"], automatic: false },
+    });
+    await route.fulfill({ response, json: history });
+  });
+  await page.route("**/api/reviews/demo-1/live", async (route) => {
+    liveHits++;
+    await route.fulfill({ json: { ...livePayload, updatedAt: Date.now() } });
+  });
+  await page.route("**/api/merge-status/demo-1", (route) => route.fulfill({ json: {
+    state: "open", draft: false, mergeable: true, mergeState: "clean", baseBranch: "main", headBranch: "feature",
+    headSha: "f".repeat(40), additions: 1, deletions: 1, changedFiles: 1, checks: [], checkedAt: Date.now(),
+  } }));
+
+  await page.goto("/?review=demo-1&tab=live");
+  const liveTab = page.getByRole("tab", { name: "Live" });
+  await expect(liveTab).toHaveAttribute("aria-selected", "true");
+  const panel = page.locator("#live-panel-demo-1");
+  await expect(panel).toBeVisible();
+  await expect(panel.getByRole("heading", { name: "Live model output" })).toBeVisible();
+  await expect(panel.getByText(/worker-local/i).first()).toBeVisible();
+  await expect(panel.getByText(/Waiting for model output/)).toBeVisible();
+
+  livePayload = { ...livePayload, text: '{"summary":"Hel' };
+  await expect(panel.locator(".live-model-text")).toHaveText('{"summary":"Hel', { timeout: 3_000 });
+  livePayload = { ...livePayload, text: '{"summary":"Hello world","findings":[]}' };
+  await expect(panel.locator(".live-model-text")).toHaveText('{"summary":"Hello world","findings":[]}', { timeout: 3_000 });
+
+  // Raw model text is rendered as text, stays bounded, and auto-scrolls to new output.
+  const longRaw = Array.from({ length: 120 }, (_, index) => `line ${index}: <img src=x onerror="window.__pwned='live'">`).join("\n");
+  livePayload = { ...livePayload, text: longRaw, truncated: true };
+  const raw = panel.locator(".live-model-text");
+  await expect(raw).toContainText("line 119:", { timeout: 3_000 });
+  await expect(raw.locator("img")).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { __pwned?: string }).__pwned)).toBeUndefined();
+  const metrics = await raw.evaluate((node) => ({
+    clientHeight: node.clientHeight, scrollHeight: node.scrollHeight, scrollTop: node.scrollTop,
+  }));
+  expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
+  expect(metrics.scrollTop).toBeGreaterThan(0);
+  await expect(panel.getByText(/trimmed to keep this preview bounded/)).toBeVisible();
+
+  // Keyboard tab navigation includes the Live tab while running.
+  const overviewTab = page.getByRole("tab", { name: "PR overview" });
+  await overviewTab.click();
+  await expect(overviewTab).toHaveAttribute("aria-selected", "true");
+  await overviewTab.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(liveTab).toBeFocused();
+  await expect(liveTab).toHaveAttribute("aria-selected", "true");
+
+  // The live layout stays within a phone viewport.
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect(panel).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+
+  // Completing the review removes the Live tab and stops polling.
+  running = false;
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByRole("button", { name: "Refresh reviews" }).click();
+  await expect(page.getByRole("tab", { name: "Live" })).toHaveCount(0);
+  await expect(page.locator("#live-panel-demo-1")).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "PR overview" })).toHaveAttribute("aria-selected", "true");
+  const hitsAfterCompletion = liveHits;
+  await page.waitForTimeout(1_500);
+  expect(liveHits).toBe(hitsAfterCompletion);
+});
+
 test("PR overview shows GitHub screenshots and pull request comments", async ({ page }) => {
   const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
   const blockedRequests: string[] = [];
