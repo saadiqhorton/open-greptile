@@ -1,9 +1,13 @@
 /**
- * Turns cumulative live model streams into stable, readable paragraphs.
- * Only complete sentences, lines or paragraphs are exposed; a trailing partial
- * stream chunk stays buffered until it reaches a safe boundary. Cumulative
- * snapshots mean the same input always produces the same output (no duplicate
- * or chunk artifacts).
+ * Turns the bounded, worker-local live streams into a safe, structured review draft.
+ *
+ * The final model channel is usually a streamed JSON review object. It is parsed
+ * incrementally so complete summary paragraphs and finding fields appear as soon
+ * as they are stable, while raw JSON tokens and unfinished sentence fragments are
+ * never shown. Cumulative snapshots always produce the same draft.
+ *
+ * Reasoning is intentionally not surfaced here as prose: the UI only reports that
+ * the model is analyzing, and keeps the raw stream behind a disclosure.
  */
 
 export interface StableProse {
@@ -11,47 +15,37 @@ export interface StableProse {
   pending: boolean;
 }
 
-export interface ContentParagraph {
-  label: string;
-  text: string;
+export interface LiveDraftFinding {
+  index: number;
+  severity?: string;
+  path?: string;
+  line?: number;
+  title?: string;
+  detail?: string;
+  suggestion?: string;
 }
 
-export interface NormalizedContent {
-  paragraphs: ContentParagraph[];
-  pending: boolean;
+export interface LiveDraft {
   structured: boolean;
-}
-
-export interface LiveTraceParagraph {
-  kind: "reasoning" | "content";
-  label: string;
-  text: string;
-}
-
-export interface LiveTrace {
-  reasoning: StableProse;
-  content: NormalizedContent;
-  paragraphs: LiveTraceParagraph[];
+  summary: string;
+  findings: LiveDraftFinding[];
   pending: boolean;
+  complete: boolean;
+  hasContent: boolean;
 }
+
+type PartialValue =
+  | { kind: "object"; entries: Array<{ key: string; value: PartialValue }>; closed: boolean }
+  | { kind: "array"; items: PartialValue[]; closed: boolean }
+  | { kind: "string"; value: string; closed: boolean }
+  | { kind: "number"; value?: number; closed: boolean }
+  | { kind: "boolean"; value: boolean; closed: boolean }
+  | { kind: "null"; closed: boolean };
 
 const SENTENCE_END = /[.!?…](?:["'”’)\]]*)(?=\s|$)/g;
-const FIELD_LABELS: Record<string, string> = {
-  summary: "Summary",
-  title: "Finding",
-  body: "Finding detail",
-  suggestion: "Suggestion",
-};
 
 function normalizeNewlines(value: string) {
   return value.replace(/\r\n?/g, "\n");
-}
-
-function splitParagraphs(value: string) {
-  return normalizeNewlines(value)
-    .split(/\n[ \t]*\n+/)
-    .map((paragraph) => paragraph.trim())
-    .filter(Boolean);
 }
 
 function lastSentenceCut(text: string) {
@@ -96,12 +90,6 @@ export function normalizeProse(raw: string): StableProse {
   return { paragraphs, pending: tail.slice(cut).trim().length > 0 };
 }
 
-interface ScannedString {
-  key: string;
-  value: string;
-  closed: boolean;
-}
-
 /** Decodes a JSON string starting right after its opening quote, tolerating a truncated tail. */
 function decodeJsonString(raw: string, start: number) {
   let value = "";
@@ -137,82 +125,232 @@ function decodeJsonString(raw: string, start: number) {
   return { value, closed: false, end: raw.length };
 }
 
-/** Scans string values in partial or complete JSON, associating them with their object key. */
-function scanJsonStringFields(raw: string): ScannedString[] {
-  const fields: ScannedString[] = [];
-  let index = 0;
-  let lastKey: string | undefined;
-  while (index < raw.length) {
-    if (raw[index] !== "\"") {
-      index++;
-      continue;
-    }
-    const scanned = decodeJsonString(raw, index + 1);
-    if (scanned.closed) {
-      let after = scanned.end;
-      while (after < raw.length && /\s/.test(raw[after]!)) after++;
-      if (raw[after] === ":") {
-        lastKey = scanned.value;
-        index = after + 1;
-        continue;
-      }
-      if (lastKey && lastKey in FIELD_LABELS) {
-        fields.push({ key: lastKey, value: scanned.value, closed: true });
-      }
-      lastKey = undefined;
-      index = scanned.end;
-      continue;
-    }
-    if (lastKey && lastKey in FIELD_LABELS) {
-      fields.push({ key: lastKey, value: scanned.value, closed: false });
-    }
-    break;
-  }
-  return fields;
+interface ParserState {
+  raw: string;
+  index: number;
 }
 
-/** Stable readable paragraphs from the final model content (usually streaming JSON). */
-export function normalizeContent(raw: string): NormalizedContent {
-  if (!raw.trim()) return { paragraphs: [], pending: false, structured: false };
-  const fields = scanJsonStringFields(raw);
-  if (fields.length > 0) {
-    const paragraphs: ContentParagraph[] = [];
-    let pending = false;
-    for (const field of fields) {
-      const label = FIELD_LABELS[field.key]!;
-      if (field.closed) {
-        for (const text of splitParagraphs(field.value)) paragraphs.push({ label, text });
-      } else {
-        const stable = normalizeProse(field.value);
-        for (const text of stable.paragraphs) paragraphs.push({ label, text });
-        pending = pending || stable.pending || !field.closed;
-      }
-    }
-    if (fields.some((field) => !field.closed)) pending = true;
-    return { paragraphs, pending, structured: true };
+function skipWhitespace(state: ParserState) {
+  while (state.index < state.raw.length && /\s/.test(state.raw[state.index]!)) state.index++;
+}
+
+function parseNumber(state: ParserState): PartialValue {
+  const start = state.index;
+  if (state.raw[state.index] === "-") state.index++;
+  while (state.index < state.raw.length && /[0-9]/.test(state.raw[state.index]!)) state.index++;
+  if (state.raw[state.index] === ".") {
+    state.index++;
+    while (state.index < state.raw.length && /[0-9]/.test(state.raw[state.index]!)) state.index++;
   }
-  const trimmed = raw.trimStart();
-  const looksStructured = trimmed.startsWith("{") || trimmed.startsWith("[") || trimmed.startsWith("```");
-  if (looksStructured) {
-    // Never surface raw braces, keys or partial JSON tokens as prose.
-    return { paragraphs: [], pending: trimmed.length > 0, structured: true };
+  if (state.raw[state.index] === "e" || state.raw[state.index] === "E") {
+    state.index++;
+    if (state.raw[state.index] === "+" || state.raw[state.index] === "-") state.index++;
+    while (state.index < state.raw.length && /[0-9]/.test(state.raw[state.index]!)) state.index++;
   }
-  const prose = normalizeProse(raw);
+  const rawNumber = state.raw.slice(start, state.index);
+  const closed = state.index < state.raw.length;
+  const parsed = rawNumber && rawNumber !== "-" ? Number(rawNumber) : Number.NaN;
   return {
-    paragraphs: prose.paragraphs.map((text) => ({ label: "Model", text })),
-    pending: prose.pending,
-    structured: false,
+    kind: "number",
+    ...(Number.isFinite(parsed) ? { value: parsed } : {}),
+    closed,
   };
 }
 
-export function buildLiveTrace(reasoningRaw: string, contentRaw: string): LiveTrace {
-  const reasoning = normalizeProse(reasoningRaw);
-  const content = normalizeContent(contentRaw);
-  const paragraphs: LiveTraceParagraph[] = [
-    ...reasoning.paragraphs.map((text) => ({ kind: "reasoning" as const, label: "Thinking", text })),
-    ...content.paragraphs.map(({ label, text }) => ({ kind: "content" as const, label, text })),
-  ];
-  return { reasoning, content, paragraphs, pending: reasoning.pending || content.pending };
+function parseArray(state: ParserState): PartialValue {
+  state.index++; // [
+  const items: PartialValue[] = [];
+  let closed = false;
+  while (state.index < state.raw.length) {
+    skipWhitespace(state);
+    const char = state.raw[state.index];
+    if (char === "]") {
+      state.index++;
+      closed = true;
+      break;
+    }
+    if (char === ",") {
+      state.index++;
+      continue;
+    }
+    const item = parseValue(state);
+    if (!item) {
+      state.index = state.raw.length;
+      break;
+    }
+    items.push(item);
+    if (state.index >= state.raw.length) break;
+  }
+  return { kind: "array", items, closed };
+}
+
+function parseObject(state: ParserState): PartialValue {
+  state.index++; // {
+  const entries: Array<{ key: string; value: PartialValue }> = [];
+  let closed = false;
+  while (state.index < state.raw.length) {
+    skipWhitespace(state);
+    const char = state.raw[state.index];
+    if (char === "}") {
+      state.index++;
+      closed = true;
+      break;
+    }
+    if (char === ",") {
+      state.index++;
+      continue;
+    }
+    if (char !== "\"") {
+      state.index = state.raw.length;
+      break;
+    }
+    const key = decodeJsonString(state.raw, state.index + 1);
+    // A partial key is not useful yet; wait for its closing quote.
+    if (!key.closed) {
+      state.index = state.raw.length;
+      break;
+    }
+    state.index = key.end;
+    skipWhitespace(state);
+    if (state.raw[state.index] !== ":") {
+      state.index = state.raw.length;
+      break;
+    }
+    state.index++;
+    const value = parseValue(state);
+    if (!value) {
+      state.index = state.raw.length;
+      break;
+    }
+    entries.push({ key: key.value, value });
+    if (state.index >= state.raw.length) break;
+  }
+  return { kind: "object", entries, closed };
+}
+
+function parseValue(state: ParserState): PartialValue | undefined {
+  skipWhitespace(state);
+  const char = state.raw[state.index];
+  if (char === undefined) return undefined;
+  if (char === "{") return parseObject(state);
+  if (char === "[") return parseArray(state);
+  if (char === "\"") {
+    const scanned = decodeJsonString(state.raw, state.index + 1);
+    state.index = scanned.end;
+    return { kind: "string", value: scanned.value, closed: scanned.closed };
+  }
+  if (char === "-" || (char >= "0" && char <= "9")) return parseNumber(state);
+  for (const [word, value] of [["true", true], ["false", false]] as const) {
+    if (state.raw.startsWith(word, state.index)) {
+      state.index += word.length;
+      return { kind: "boolean", value, closed: true };
+    }
+  }
+  if (state.raw.startsWith("null", state.index)) {
+    state.index += 4;
+    return { kind: "null", closed: true };
+  }
+  return undefined;
+}
+
+function parsePartialJson(raw: string): PartialValue | undefined {
+  const state: ParserState = { raw, index: 0 };
+  const value = parseValue(state);
+  return value;
+}
+
+function objectField(entries: Array<{ key: string; value: PartialValue }>, key: string) {
+  let found: PartialValue | undefined;
+  for (const entry of entries) {
+    if (entry.key === key) found = entry.value;
+  }
+  return found;
+}
+
+function closedText(value: PartialValue | undefined) {
+  if (!value || value.kind !== "string" || !value.closed) return undefined;
+  const text = normalizeNewlines(value.value).trim();
+  return text || undefined;
+}
+
+function closedNumber(value: PartialValue | undefined) {
+  if (!value || value.kind !== "number" || !value.closed || value.value === undefined) return undefined;
+  return value.value;
+}
+
+/** Visible text for a long streaming string: complete sentences while open, full text once closed. */
+function streamingText(value: PartialValue | undefined) {
+  if (!value || value.kind !== "string") return undefined;
+  if (value.closed) {
+    const text = normalizeNewlines(value.value).trim();
+    return text || undefined;
+  }
+  const stable = normalizeProse(value.value).paragraphs.join("\n\n").trim();
+  return stable || undefined;
+}
+
+function extractFindings(value: PartialValue | undefined): LiveDraftFinding[] {
+  if (!value || value.kind !== "array") return [];
+  const findings: LiveDraftFinding[] = [];
+  value.items.forEach((item, index) => {
+    if (item.kind !== "object") return;
+    const severity = closedText(objectField(item.entries, "severity"));
+    const path = closedText(objectField(item.entries, "path"));
+    const line = closedNumber(objectField(item.entries, "line"));
+    const title = closedText(objectField(item.entries, "title"));
+    const detail = streamingText(objectField(item.entries, "body") ?? objectField(item.entries, "detail"));
+    const suggestion = streamingText(objectField(item.entries, "suggestion"));
+    if (!severity && !path && line === undefined && !title && !detail && !suggestion) return;
+    findings.push({
+      index,
+      ...(severity ? { severity } : {}),
+      ...(path ? { path } : {}),
+      ...(line !== undefined ? { line } : {}),
+      ...(title ? { title } : {}),
+      ...(detail ? { detail } : {}),
+      ...(suggestion ? { suggestion } : {}),
+    });
+  });
+  return findings;
+}
+
+/** Parses the cumulative review content stream into a stable, structured Live draft. */
+export function buildLiveDraft(contentRaw: string): LiveDraft {
+  if (!contentRaw.trim()) {
+    return { structured: false, summary: "", findings: [], pending: false, complete: false, hasContent: false };
+  }
+  const root = parsePartialJson(contentRaw);
+  if (root?.kind === "object") {
+    const summary = streamingText(objectField(root.entries, "summary")) ?? "";
+    const findings = extractFindings(objectField(root.entries, "findings"));
+    return {
+      structured: true,
+      summary,
+      findings,
+      pending: !root.closed,
+      complete: root.closed,
+      hasContent: Boolean(summary || findings.length),
+    };
+  }
+  if (root) {
+    // A valid but non-object JSON value: never expose raw tokens as draft prose.
+    return { structured: true, summary: "", findings: [], pending: !root.closed, complete: root.closed, hasContent: false };
+  }
+  const trimmed = contentRaw.trimStart();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[") || trimmed.startsWith("```")) {
+    // Incomplete structured output: wait for parseable fields, never show braces or keys.
+    return { structured: true, summary: "", findings: [], pending: true, complete: false, hasContent: false };
+  }
+  const prose = normalizeProse(contentRaw);
+  const summary = prose.paragraphs.join("\n\n").trim();
+  return {
+    structured: false,
+    summary,
+    findings: [],
+    pending: prose.pending,
+    complete: false,
+    hasContent: Boolean(summary),
+  };
 }
 
 export function formatElapsed(milliseconds: number) {

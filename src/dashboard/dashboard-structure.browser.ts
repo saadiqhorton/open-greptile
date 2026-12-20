@@ -396,17 +396,17 @@ test("a running review Live tab streams worker-local model output and stops when
   await expect(panel.getByText(/Waiting for model output/)).toBeVisible();
   await expect(panel.locator(".live-model-state")).toHaveAttribute("role", "status");
 
-  // The default view waits for a complete sentence instead of showing raw JSON fragments.
+  // The default view waits for stable structured draft fields instead of showing raw JSON fragments.
   livePayload = { ...livePayload, phase: "content", content: '{"summary":"Hel' };
-  await expect(panel.getByText("Model is writing the review…")).toBeVisible({ timeout: 3_000 });
-  await expect(panel.locator(".live-now")).not.toContainText('{"summary"');
-  await expect(panel.locator(".live-now-text")).toHaveCount(0);
-  await expect(panel.locator(".live-now-empty")).toContainText("Waiting for the first complete sentence or paragraph");
+  await expect(panel.locator(".live-model-state")).toHaveText("Writing the review draft…", { timeout: 3_000 });
+  await expect(panel.locator(".live-model-status")).toHaveText("Drafting");
+  await expect(panel.locator(".live-draft")).toHaveCount(0);
+  await expect(panel.locator(".live-status-card")).not.toContainText('{"summary"');
 
   livePayload = { ...livePayload, content: '{"summary":"Retried orders can be charged twice."}' };
-  await expect(panel.locator(".live-now-text")).toHaveText("Retried orders can be charged twice.", { timeout: 3_000 });
-  await expect(panel.locator(".live-model-status")).toHaveText("Live");
-  await expect(panel.locator(".live-model-state")).toContainText("Model is writing the review");
+  await expect(panel.locator(".live-draft-summary-text")).toHaveText("Retried orders can be charged twice.", { timeout: 3_000 });
+  await expect(panel.locator(".live-model-status")).toHaveText("Drafting");
+  await expect(panel.locator(".live-model-state")).toContainText("Writing the review draft");
 
   // Full raw output stays behind a disclosure and is escaped.
   await expect(panel.locator(".live-raw-body")).toBeHidden();
