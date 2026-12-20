@@ -19,7 +19,8 @@ export interface LiveWorker {
   dataDir: string;
   cookie: string;
   output: () => string;
-  call: (path: string, options?: { method?: string; json?: unknown; headers?: Record<string, string>; cookie?: string | null }) => Promise<Reply>;
+  /** `json` sends JSON with this origin; `body` sends raw bytes with the caller's own headers (a signed webhook). */
+  call: (path: string, options?: { method?: string; json?: unknown; body?: string; headers?: Record<string, string>; cookie?: string | null }) => Promise<Reply>;
   stop: () => Promise<void>;
 }
 
@@ -74,14 +75,14 @@ export async function startLiveWorker(options: { env?: Record<string, string>; e
   const origin = `http://127.0.0.1:${port}`;
   let cookie = '';
   const call: LiveWorker['call'] = (path, request = {}) => {
-    const payload = request.json === undefined ? undefined : JSON.stringify(request.json);
+    const payload = request.json === undefined ? request.body : JSON.stringify(request.json);
     const sessionCookie = request.cookie === null ? '' : request.cookie ?? cookie;
     return new Promise<Reply>((done, fail) => {
       const req = httpRequest({
         host: '127.0.0.1', port, path, method: request.method ?? (payload === undefined ? 'GET' : 'POST'),
         headers: {
           host: `127.0.0.1:${port}`,
-          ...(payload === undefined ? {} : { 'content-type': 'application/json', origin, 'content-length': String(Buffer.byteLength(payload)) }),
+          ...(request.json === undefined ? {} : { 'content-type': 'application/json', origin, 'content-length': String(Buffer.byteLength(payload!)) }),
           ...(sessionCookie ? { cookie: sessionCookie } : {}),
           ...request.headers,
         },

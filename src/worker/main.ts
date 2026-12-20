@@ -6,7 +6,7 @@ import { coordinator, dataDir, defaultProvider, github, mode as defaultMode, pro
 import { createSetup } from './setup-api.ts';
 import { demoJobs, demoPolicy, demoReview, demoTimings } from './demo.ts';
 import { badgeFacts, BadgeCache, renderBadge, reviewJobFor } from './badge.ts';
-import { defaultBranchHead, installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, WorkerError } from './github.ts';
+import { defaultBranchHead, forgetInstalledRepositories, installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, WorkerError } from './github.ts';
 import { repositoryPolicy as policyForRepository } from './policy-source.ts';
 import { runKey, runWorker } from './jobs.ts';
 import { listJobs, request } from './remote.ts';
@@ -346,6 +346,7 @@ async function webhook(req: IncomingMessage, res: ServerResponse) {
     secret,
     allowedInstallationId: github.data.installationId,
   });
+  if ('accessChanged' in outcome) forgetInstalledRepositories();
   if (outcome.status === 204) {
     res.writeHead(204, { 'cache-control': 'no-store' });
     res.end();

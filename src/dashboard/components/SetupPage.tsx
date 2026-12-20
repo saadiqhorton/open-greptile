@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { errorMessage, setupRequest } from "../api";
-import type { ModelOption, SetupCheck, SetupField, SetupStatus } from "../api";
+import type { ModelOption, RepositoryAccess, SetupCheck, SetupField, SetupStatus } from "../api";
 import { ModelPicker } from "./ModelPicker";
 
 type Tone = "success" | "attention" | "error" | "neutral";
@@ -329,7 +329,61 @@ function GithubStep({ status, onChanged }: StepProps) {
         </div>
       )}
       <Message note={note} />
+      {appId && installed && <Repositories installationId={github.installationId.value ?? ""} />}
     </Step>
+  );
+}
+
+/**
+ * The repositories the installation reaches. The worker asks GitHub with a fresh installation
+ * token that never reaches the browser. Changing access happens on GitHub's own page for the
+ * installation, so the one control here is the link to it.
+ */
+function Repositories({ installationId }: { installationId: string }) {
+  const [access, setAccess] = useState<RepositoryAccess>();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      setAccess(await setupRequest<RepositoryAccess>("/api/setup/github/repositories"));
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+  useEffect(() => { void load(); }, [load, installationId]);
+  return (
+    <section className="setup-repos" aria-labelledby="setup-repos-title">
+      <div className="setup-repos-head">
+        <h3 id="setup-repos-title">Repositories</h3>
+        <span className="setup-repos-summary" role="status">
+          {loading && !access ? "Asking GitHub…" : access ? `${access.total} ${access.total === 1 ? "repository" : "repositories"} · ${access.selection === "all" ? "All repositories" : "Only selected repositories"}` : ""}
+        </span>
+      </div>
+      <p className="setup-hint">
+        Open Greptile reviews pull requests only in these repositories. To add or remove one, use <strong>Manage on GitHub</strong>:
+        it opens this installation on GitHub, the one place repository access is changed. Then press Refresh; reviews use the new access straight away.
+      </p>
+      <div className="setup-actions">
+        {access && <a className="button" href={access.manageUrl} target="_blank" rel="noopener noreferrer">Manage on GitHub</a>}
+        <button className="button" type="button" disabled={loading} onClick={() => void load()}>{loading ? "Refreshing…" : "Refresh"}</button>
+      </div>
+      {error && <p className="message error-message" role="alert">{error}</p>}
+      {access && access.repositories.length > 0 && (
+        <ul className="setup-repo-list" aria-label={`Repositories on ${access.account}`}>
+          {access.repositories.map((repo) => (
+            <li key={repo.id}>
+              <a className="mono" href={repo.url} target="_blank" rel="noopener noreferrer">{repo.fullName}</a>
+              {repo.private && <small>private</small>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {access && access.total === 0 && <p className="subtle">The installation reaches no repositories yet. Add some with Manage on GitHub.</p>}
+    </section>
   );
 }
 

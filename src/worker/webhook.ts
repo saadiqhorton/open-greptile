@@ -90,6 +90,9 @@ export async function receiveWebhook(input: {
 }) {
   if (input.bytes.length > maxWebhookBytes) return { status: 413 as const };
   if (!signatureValid(input.bytes, input.signature, input.secret)) return { status: 401 as const };
+  // GitHub sends these when the App is installed, removed, or given different repositories;
+  // the caller drops its cached repository list so the dashboard sees the change.
+  if (input.event === 'installation' || input.event === 'installation_repositories') return { status: 204 as const, accessChanged: true as const };
   if (input.event !== 'pull_request' && input.event !== 'pull_request_review_comment') {
     return { status: 204 as const };
   }
