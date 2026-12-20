@@ -29,7 +29,11 @@ export interface MergeStatus {
   demo?: boolean;
 }
 
-export function MergeStatusPanel({ job, review, status, onStatus }: { job: Job; review?: Review; status?: MergeStatus | null; onStatus: (status: MergeStatus | null) => void }) {
+/**
+ * The panel is controlled: the caller owns the fetched status and must pass it back in `status`.
+ * `status` is required so a caller cannot omit it and silently drop the fetched result.
+ */
+export function MergeStatusPanel({ job, review, status, onStatus }: { job: Job; review?: Review; status: MergeStatus | null | undefined; onStatus: (status: MergeStatus | null) => void }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);

@@ -26,7 +26,9 @@ export function LiveReviewPanel({ job }: { job: Job }) {
           <ol>
             {reviewSteps.map(([step, label], index) => {
               if (step === "publish" && !progress.automatic) return null;
-              const state = index === activeStep ? "In progress" : progress.completed.includes(step) ? "Done" : index < activeStep ? "Skipped" : "Waiting";
+              // A review that is no longer running cannot have steps still waiting: anything not completed was not run.
+              const running = job.status === "running";
+              const state = index === activeStep ? "In progress" : progress.completed.includes(step) ? "Done" : !running ? "Not run" : index < activeStep ? "Skipped" : "Waiting";
               return <li key={step} aria-current={index === activeStep ? "step" : undefined} data-state={state}><span>{label}</span><small>{state}</small></li>;
             })}
           </ol>
