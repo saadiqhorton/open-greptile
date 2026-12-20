@@ -9,13 +9,14 @@ import { z } from 'zod';
  * same names and rules without those side effects, so they live here.
  */
 
-export const providerNames = ['ollama', 'openai', 'anthropic', 'codex-agent', 'claude-code'] as const;
+export const providerNames = ['ollama', 'openai', 'anthropic', 'openai-compatible', 'codex-agent', 'claude-code'] as const;
 export type ProviderId = (typeof providerNames)[number];
 
 export const providerLabels: Record<ProviderId, string> = {
   ollama: 'Ollama',
   openai: 'OpenAI API',
   anthropic: 'Anthropic API',
+  'openai-compatible': 'OpenAI-compatible server',
   'codex-agent': 'Codex (ChatGPT subscription)',
   'claude-code': 'Claude Code',
 };
@@ -98,6 +99,8 @@ export function requiredProviderEnv(provider: ProviderId): string[] {
       return ['OPENAI_API_KEY'];
     case 'anthropic':
       return ['ANTHROPIC_API_KEY', 'ANTHROPIC_MODEL'];
+    case 'openai-compatible':
+      return ['OPENAI_COMPATIBLE_BASE_URL', 'OPENAI_COMPATIBLE_MODEL'];
   }
 }
 
@@ -141,11 +144,39 @@ export function providerFromEnv(
         return { kind: 'anthropic', model: env.ANTHROPIC_MODEL, apiKey: env.ANTHROPIC_API_KEY, baseUrl: env.ANTHROPIC_BASE_URL };
       }
       return undefined;
+    case 'openai-compatible': {
+      const baseUrl = compatibleBaseUrl(env.OPENAI_COMPATIBLE_BASE_URL);
+      const model = env.OPENAI_COMPATIBLE_MODEL?.trim();
+      if (!baseUrl || !model) return undefined;
+      return { kind: 'openai-compatible', model, baseUrl, ...(env.OPENAI_COMPATIBLE_API_KEY ? { apiKey: env.OPENAI_COMPATIBLE_API_KEY } : {}) };
+    }
     case 'codex-agent':
       return { kind: 'codex-agent', model: env.CODEX_REVIEW_MODEL };
     case 'claude-code':
       return { kind: 'claude-code', model: env.CLAUDE_REVIEW_MODEL };
   }
+}
+
+/**
+ * An OpenAI-compatible base URL, normalised: http or https only, no credentials,
+ * no trailing slash. Returns undefined when it is not usable.
+ */
+export function compatibleBaseUrl(value: string | undefined) {
+  const text = value?.trim();
+  if (!text) return undefined;
+  try {
+    const url = new URL(text);
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password || url.search || url.hash) return undefined;
+    return url.href.replace(/\/+$/, '');
+  } catch {
+    return undefined;
+  }
+}
+
+/** Most servers serve the API under /v1; a URL without it usually answers 404. */
+export function compatibleBaseUrlHint(url: string) {
+  return /\/v1$/.test(new URL(url).pathname) ? undefined
+    : 'This address does not end in /v1. Most OpenAI-compatible servers serve the API there: LM Studio http://<host>:1234/v1, llama.cpp http://<host>:8080/v1.';
 }
 
 /** The model each provider falls back to when its model variable is unset. */
@@ -157,6 +188,8 @@ export function defaultModel(provider: ProviderId, env: Record<string, string | 
       return env.OPENAI_MODEL?.trim() || 'gpt-5-mini';
     case 'anthropic':
       return env.ANTHROPIC_MODEL?.trim() || '(none)';
+    case 'openai-compatible':
+      return env.OPENAI_COMPATIBLE_MODEL?.trim() || '(none)';
     case 'codex-agent':
       return env.CODEX_REVIEW_MODEL?.trim() || "the subscription's default";
     case 'claude-code':

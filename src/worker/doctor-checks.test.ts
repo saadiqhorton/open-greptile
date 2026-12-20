@@ -60,7 +60,7 @@ describe('config check', () => {
     const result = checkConfiguration({ ...completeEnv, MODEL_PROVIDER: 'gpt-4' });
     expect(result.ok).toBe(false);
     expect(result.detail).toContain('MODEL_PROVIDER is "gpt-4"');
-    expect(result.detail).toContain('ollama, openai, anthropic, codex-agent, claude-code');
+    expect(result.detail).toContain('ollama, openai, anthropic, openai-compatible, codex-agent, claude-code');
     expect(result.detail).not.toContain('ZodError');
   });
 

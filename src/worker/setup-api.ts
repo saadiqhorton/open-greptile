@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
 import { checkModel, type CheckResult } from './doctor-checks.ts';
 import { runDoctor, runFixtureReview, workerHistory } from './doctor-run.ts';
-import { defaultModel, githubWebUrl, parseProviderName } from './config-schema.ts';
+import { compatibleBaseUrl, compatibleBaseUrlHint, defaultModel, githubWebUrl, parseProviderName } from './config-schema.ts';
 import {
   appEvents, appNamePattern, appPermissions, buildManifest, convertManifestCode, defaultAppName, GithubSetupError, installUrl,
   listInstallations, manifestAction, PendingStates, validOrganization, validWebhookUrl, verifyInstallation,
@@ -15,6 +15,7 @@ import {
 import { parseBody, respond } from './http-util.ts';
 import { errorDetail, redact } from './redact.ts';
 import { EnvOverrideError, secretKeys, type SettingKey, type SettingsStore } from './settings-store.ts';
+import { listModels, ModelListError } from './model-list.ts';
 import { noticePage, type PageMessage } from './sign-in-page.ts';
 
 /**
@@ -48,8 +49,9 @@ export const setupPrefill = {
 };
 
 const modelSchema = z.strictObject({
-  provider: z.enum(['ollama', 'openai', 'anthropic']),
+  provider: z.enum(['ollama', 'openai', 'anthropic', 'openai-compatible']),
   ollamaUrl: z.string().trim().max(500).optional(),
+  baseUrl: z.string().trim().max(500).optional(),
   model: z.string().trim().max(200).optional(),
   apiKey: z.string().trim().max(500).optional(),
 });
@@ -68,6 +70,19 @@ const stepOf: Record<string, string> = {
   config: 'review', 'github private key': 'github', 'github app': 'github', 'bot login': 'github', 'webhook secret': 'github',
   'convex site': 'convex', 'worker token': 'convex', 'model provider': 'model',
   'data directory': 'worker', 'dashboard port': 'worker', 'dashboard build': 'worker',
+};
+
+const modelsSchema = z.strictObject({
+  provider: z.enum(['ollama', 'openai', 'anthropic', 'openai-compatible']),
+  ollamaUrl: z.string().trim().max(500).optional(),
+  baseUrl: z.string().trim().max(500).optional(),
+});
+
+/** The settings each step owns, for the "overridden by .env" warnings. */
+const stepKeys: Record<'model' | 'github' | 'convex', SettingKey[]> = {
+  model: ['MODEL_PROVIDER', 'OLLAMA_URL', 'OLLAMA_MODEL', 'OPENAI_API_KEY', 'OPENAI_MODEL', 'ANTHROPIC_API_KEY', 'ANTHROPIC_MODEL', 'OPENAI_COMPATIBLE_BASE_URL', 'OPENAI_COMPATIBLE_MODEL', 'OPENAI_COMPATIBLE_API_KEY'],
+  github: ['GITHUB_APP_ID', 'GITHUB_INSTALLATION_ID', 'GITHUB_PRIVATE_KEY_FILE', 'GITHUB_BOT_LOGIN', 'GITHUB_WEBHOOK_SECRET'],
+  convex: ['WORKER_TOKEN', 'CONVEX_SITE_URL', 'CONVEX_DEPLOYMENT_URL', 'CONVEX_DEPLOY_KEY'],
 };
 
 class SetupInputError extends Error {}
@@ -93,12 +108,15 @@ export function createSetup(ctx: SetupContext) {
       demo: ctx.demo,
       settingsError: settings.error ?? null,
       prefill: setupPrefill,
+      // Variable names only, never values: which settings .env sets, so the page can say why a field is locked.
+      envOverrides: Object.fromEntries(Object.entries(stepKeys).map(([step, keys]) => [step, keys.filter((key) => settings.source(key) === 'env')])),
       model: {
         provider: { value: env.MODEL_PROVIDER ? provider : null, source: settings.source('MODEL_PROVIDER') ?? null },
         effectiveModel: provider ? defaultModel(provider as Parameters<typeof defaultModel>[0], env) : null,
         ollamaUrl: field('OLLAMA_URL'), ollamaModel: field('OLLAMA_MODEL'),
         openaiModel: field('OPENAI_MODEL'), openaiKey: field('OPENAI_API_KEY'),
         anthropicModel: field('ANTHROPIC_MODEL'), anthropicKey: field('ANTHROPIC_API_KEY'),
+        compatibleUrl: field('OPENAI_COMPATIBLE_BASE_URL'), compatibleModel: field('OPENAI_COMPATIBLE_MODEL'), compatibleKey: field('OPENAI_COMPATIBLE_API_KEY'),
       },
       github: {
         appId: field('GITHUB_APP_ID'), slug: field('GITHUB_APP_SLUG'), appUrl: field('GITHUB_APP_URL'), owner: field('GITHUB_APP_OWNER'),
@@ -186,11 +204,21 @@ export function createSetup(ctx: SetupContext) {
       if (method === 'PUT' && path === '/api/setup/model') {
         const body = await parseBody(req, modelSchema);
         const changes: Partial<Record<SettingKey, string | null>> = { MODEL_PROVIDER: body.provider };
+        let hint: string | undefined;
         if (body.provider === 'ollama') {
           const base = body.ollamaUrl || setupPrefill.ollamaUrl;
           if (!/^https?:\/\/[^\s/]+/.test(base)) throw new SetupInputError('The Ollama address must start with http:// or https://, like http://192.168.1.100:11434.');
           changes.OLLAMA_URL = base.replace(/\/+$/, '');
           changes.OLLAMA_MODEL = body.model || setupPrefill.ollamaModel;
+        } else if (body.provider === 'openai-compatible') {
+          // Its own settings group: it never touches the OpenAI or Ollama values.
+          const base = compatibleBaseUrl(body.baseUrl || env.OPENAI_COMPATIBLE_BASE_URL);
+          if (!base) throw new SetupInputError('Enter the server\'s base URL, starting with http:// or https://, for example http://192.168.1.50:1234/v1.');
+          if (!body.model && !env.OPENAI_COMPATIBLE_MODEL) throw new SetupInputError('Choose or type the model the server should run.');
+          changes.OPENAI_COMPATIBLE_BASE_URL = base;
+          if (body.model) changes.OPENAI_COMPATIBLE_MODEL = body.model;
+          if (body.apiKey) changes.OPENAI_COMPATIBLE_API_KEY = body.apiKey;
+          hint = compatibleBaseUrlHint(base);
         } else {
           const keyName = body.provider === 'openai' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY';
           const modelName = body.provider === 'openai' ? 'OPENAI_MODEL' : 'ANTHROPIC_MODEL';
@@ -199,8 +227,32 @@ export function createSetup(ctx: SetupContext) {
           if (!body.model && body.provider === 'anthropic' && !env.ANTHROPIC_MODEL) throw new SetupInputError('Name the Anthropic model, for example claude-sonnet-4-5.');
           if (body.model) changes[modelName] = body.model;
         }
+        // A value .env already sets is left to .env when the form sends it unchanged (the field is shown locked);
+        // only an attempt to change it is refused.
+        for (const key of Object.keys(changes) as SettingKey[]) {
+          if (settings.source(key) !== 'env') continue;
+          const wanted = changes[key];
+          const current = env[key];
+          const same = key === 'OLLAMA_URL' || key === 'OPENAI_COMPATIBLE_BASE_URL' ? wanted?.replace(/\/+$/, '') === current?.replace(/\/+$/, '') : wanted === current;
+          if (!same) throw new EnvOverrideError(key);
+          delete changes[key];
+        }
         save(changes);
-        return respond(res, 200, status()), true;
+        return respond(res, 200, { ...status(), ...(hint ? { hint } : {}) }), true;
+      }
+      if (method === 'POST' && path === '/api/setup/models') {
+        // The worker fetches the list: the browser may not reach a LAN Ollama, and never sees an API key.
+        const body = await parseBody(req, modelsSchema);
+        try {
+          const models = await listModels(body.provider, env, {
+            ...(body.provider === 'ollama' ? { ollamaUrl: body.ollamaUrl } : {}),
+            ...(body.provider === 'openai-compatible' ? { baseUrl: body.baseUrl } : {}),
+          });
+          return respond(res, 200, { models }), true;
+        } catch (error) {
+          if (error instanceof ModelListError) return respond(res, 502, { error: 'model_list_failed', message: redact(error.message, env) }), true;
+          throw error;
+        }
       }
       if (method === 'POST' && path === '/api/setup/model/test') {
         await parseBody(req, z.strictObject({}));
