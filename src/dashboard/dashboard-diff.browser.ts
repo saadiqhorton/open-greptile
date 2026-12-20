@@ -41,33 +41,56 @@ test("the full diff shows a file tree and a syntax-highlighted unified diff", as
   expect(new URL(page.url()).searchParams.get("tab")).toBe("diff");
 });
 
-test("the code workspace resizes all three side panels and remembers their widths", async ({ page }) => {
+test("the code workspace resizes all three side panels by pointer drag and remembers their widths", async ({ page }) => {
   await diffTab(page);
   const navigation = page.getByRole("separator", { name: "Resize navigation" });
   const inbox = page.getByRole("separator", { name: "Resize review inbox" });
   const files = page.getByRole("separator", { name: "Resize changed files" });
-  await navigation.press("ArrowRight");
-  await expect(navigation).toHaveAttribute("aria-valuenow", "192");
-  await inbox.press("ArrowLeft");
-  await expect(inbox).toHaveAttribute("aria-valuenow", "376");
 
-  const box = (await files.boundingBox())!;
-  const x = box.x + box.width / 2;
-  const y = box.y + 24;
-  await page.mouse.move(x, y);
-  await page.mouse.down();
-  await page.mouse.move(x + 60, y, { steps: 4 });
-  await page.mouse.up();
+  async function drag(separator: typeof files, deltaX: number) {
+    const box = (await separator.boundingBox())!;
+    const x = box.x + box.width / 2;
+    const y = box.y + 24;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + deltaX, y, { steps: 4 });
+    await page.mouse.up();
+  }
+
+  await drag(navigation, 16);
+  await expect(navigation).toHaveAttribute("aria-valuenow", "192");
+  await drag(inbox, -16);
+  await expect(inbox).toHaveAttribute("aria-valuenow", "376");
+  await drag(files, 60);
   await expect(files).toHaveAttribute("aria-valuenow", "276");
 
   await page.reload();
   await expect(navigation).toHaveAttribute("aria-valuenow", "192");
   await expect(inbox).toHaveAttribute("aria-valuenow", "376");
   await expect(files).toHaveAttribute("aria-valuenow", "276");
-  await files.press("Home");
-  await expect(files).toHaveAttribute("aria-valuenow", "128");
-  await files.press("Enter");
+
+  // The separators are not in the tab order and keyboard keys do not resize them.
+  for (const separator of [navigation, inbox, files]) {
+    await expect(separator).not.toHaveAttribute("tabindex");
+    await expect(separator).toHaveAttribute("title", /Drag to resize.*Double-click to reset/);
+    expect(await separator.getAttribute("title")).not.toContain("arrow");
+    await separator.evaluate((node) => (node as HTMLElement).focus());
+    await expect(separator).not.toBeFocused();
+  }
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("Home");
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await expect(navigation).toHaveAttribute("aria-valuenow", "192");
+  await expect(inbox).toHaveAttribute("aria-valuenow", "376");
+  await expect(files).toHaveAttribute("aria-valuenow", "276");
+
+  // Double-click still resets a dragged panel to its default width.
+  await files.dblclick();
   await expect(files).toHaveAttribute("aria-valuenow", "216");
+  await navigation.dblclick();
+  await expect(navigation).toHaveAttribute("aria-valuenow", "176");
 
   await page.setViewportSize({ width: 375, height: 800 });
   await expect(navigation).toBeHidden();

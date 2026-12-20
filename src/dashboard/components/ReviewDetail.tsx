@@ -231,8 +231,10 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
               <div><span className="eyebrow">PR SUMMARY</span>{review.summary && <Markdown className="review-summary" source={review.summary} />}</div>
               {review.confidence !== undefined && <div className="confidence-panel"><span>Confidence score</span><strong>{review.confidence}<small>/5</small></strong><span>{review.verdict === "clean" ? "No actionable findings" : review.verdict === "findings" ? "Review findings before merge" : "Coverage incomplete"}</span></div>}
             </div>
-            <div className="findings-heading"><div><h3>Findings</h3><p>{allFindings.length ? `${allFindings.length} item${allFindings.length === 1 ? "" : "s"} need attention` : "No actionable issues found"}</p></div>{allFindings.length > 1 && <button className="button" type="button" onClick={() => void copyFixPrompt(allFindings)}>Copy all fix prompts</button>}</div>
-            {allFindings.length === 0 && <div className="clean-review-state"><strong>Nothing to fix from this review</strong><p>The reviewer checked {review.filesReviewed ?? 0} files and found no actionable regressions.</p></div>}
+            <div className="findings-heading"><div><h3>Findings</h3><p>{allFindings.length ? `${allFindings.length} item${allFindings.length === 1 ? "" : "s"} need attention` : review.verdict === "incomplete" ? "No verified findings available" : "No actionable issues found"}</p></div>{allFindings.length > 1 && <button className="button" type="button" onClick={() => void copyFixPrompt(allFindings)}>Copy all fix prompts</button>}</div>
+            {allFindings.length === 0 && (review.verdict === "incomplete"
+              ? <div className="clean-review-state incomplete-review-state"><strong>Review incomplete</strong><p>No verified findings are available for this review, and coverage was incomplete. Review the summary notes above and rerun before merging.</p></div>
+              : <div className="clean-review-state"><strong>Nothing to fix from this review</strong><p>The reviewer checked {review.filesReviewed ?? 0} files and found no actionable regressions.</p></div>)}
             <ul className="findings">
               {allFindings.map((finding, index) => (
                 <FindingCard

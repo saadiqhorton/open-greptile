@@ -181,7 +181,10 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
 .segmented button { height: 26px; padding: 0 12px; border: 0; color: var(--text-2); background: transparent; font-size: 12px; }
 .segmented button[aria-pressed="true"] { color: var(--text); background: var(--raised); font-weight: 500; }
 .segmented button span { margin-left: 4px; font: 400 11px var(--mono); color: var(--text-3); }
-.selected-count { font: 400 12px var(--mono); }
+.selected-count { font: 400 12px var(--mono); white-space: nowrap; }
+.inbox-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 2px; }
+.inbox-bulk .button { min-height: 26px; padding: 0 8px; }
+.inbox-bulk-status { margin: 0; color: var(--text-2); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
 .inbox-head-row, .inbox-row { display: grid; grid-template-columns: 20px minmax(0, 1fr); column-gap: 10px; padding: 0 12px; align-items: center; }
 .inbox-head-row { height: 28px; flex: none; border-block: 1px solid var(--line); color: var(--text-3); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; }
 .inbox-head-row div { display: grid; grid-template-columns: minmax(0, 1fr) 104px; column-gap: 10px; }
@@ -190,6 +193,7 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
 .row-check { appearance: none; width: 14px; height: 14px; min-height: 0; margin: 0; padding: 0; border: 1px solid var(--line-strong); border-radius: 3px; background: transparent; cursor: pointer; }
 .row-check:checked { border-color: var(--text-2); background: var(--text-2) center / 10px no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' fill='none' stroke='%230a0a0b' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 5.2l2 2L8 3'/%3E%3C/svg%3E"); }
 .row-check:indeterminate { border-color: var(--text-2); background: var(--text-2) center / 8px no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' stroke='%230a0a0b' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M2 5h6'/%3E%3C/svg%3E"); }
+.row-check:disabled { cursor: not-allowed; opacity: .55; }
 
 /* Inbox row: a 52 px table row, two lines. Selection is a raised fill plus a 2 px white bar. */
 .inbox-row { position: relative; min-height: 52px; border-bottom: 1px solid var(--line); }
@@ -332,6 +336,7 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
 .clean-review-state { display: grid; gap: 2px; padding: 12px 0; border-top: 1px solid var(--line); }
 .clean-review-state strong { color: var(--ok); font-size: 14px; font-weight: 500; }
 .clean-review-state p { color: var(--text-2); font-size: 13px; }
+.incomplete-review-state strong { color: var(--p1); }
 .review-addon { margin-top: 16px; color: var(--text-2); font-size: 13px; }
 .review-addon h4 { margin: 0 0 8px; }
 .review-addon summary { min-height: 28px; width: max-content; cursor: pointer; color: var(--text-2); font-weight: 500; }

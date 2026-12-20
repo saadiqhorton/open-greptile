@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { useHotkeys } from "../hotkeys";
-import { githubUrl } from "../api";
+import { githubUrl, update } from "../api";
 import type { Job } from "../api";
 import { jobOutcome, shortTime } from "../format";
 import type { ReviewTab } from "../location";
@@ -51,6 +51,8 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSele
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "attention" | "active" | "clean">("all");
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
   const [listOpen, setListOpen] = useState(false);
   const inboxPanel = usePanelWidth("inbox");
   const listRef = useRef<HTMLDivElement>(null);
@@ -115,7 +117,9 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSele
   const selected = matching.find((job) => job.id === selectedId);
   // The inbox holds at most the history window, so past it "Load more" has nothing left to ask for.
   const atWindow = jobs.length >= windowLimit;
-  const shownChecked = matching.filter((job) => checked.has(job.id)).length;
+  const selectedJobs = matching.filter((job) => checked.has(job.id));
+  const shownChecked = selectedJobs.length;
+  const publishableJobs = selectedJobs.filter((job) => job.status === "completed" && (job.findingCount ?? 0) > 0 && !job.reviewId);
   const filters = [
     { id: "all" as const, label: "All", count: jobs.length },
     { id: "attention" as const, label: "Needs attention", count: attention },
@@ -127,6 +131,27 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSele
     if (!next.delete(id)) next.add(id);
     return next;
   });
+
+  async function runBulk(action: "rerun" | "publish") {
+    if (busy) return;
+    const targets = action === "rerun" ? selectedJobs : publishableJobs;
+    if (!targets.length) return;
+    setBusy(true);
+    setNotice("");
+    let succeeded = 0;
+    try {
+      for (const job of targets) {
+        try {
+          await update(action === "rerun" ? "/api/rerun" : "/api/publish", { id: job.id });
+          succeeded++;
+        } catch { /* Count the failure and continue with the rest of the selection. */ }
+      }
+      setNotice(`${action === "rerun" ? "Rerun" : "Publish"} selected: ${succeeded} succeeded, ${targets.length - succeeded} failed.`);
+      await refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
 
   if (!jobs.length) {
     return (
@@ -171,9 +196,23 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSele
             <p className="sr-only" aria-live="polite">{matching.length} of {jobs.length} reviews</p>
             <span className="selected-count">{shownChecked} selected</span>
           </div>
+          {shownChecked > 0 && (
+            <div className="inbox-bulk" role="region" aria-label="Bulk actions" aria-busy={busy}>
+              <button className="button" type="button" disabled={busy} onClick={() => void runBulk("rerun")}>Rerun selected reviews</button>
+              <button
+                className="button"
+                type="button"
+                disabled={busy || !publishableJobs.length}
+                title={publishableJobs.length ? "Publish the selected completed reviews with unpublished findings" : "No selected completed reviews with unpublished findings"}
+                onClick={() => void runBulk("publish")}
+              >Publish selected reviews</button>
+              <button className="button" type="button" disabled={busy} onClick={() => setChecked(new Set())}>Clear selection</button>
+            </div>
+          )}
+          {notice && <p className="inbox-bulk-status" role="status" aria-live="polite" aria-atomic="true">{notice}</p>}
         </div>
         <div className="inbox-head-row">
-          <input className="row-check" type="checkbox" aria-label="Select all shown pull requests" checked={matching.length > 0 && shownChecked === matching.length} ref={(box) => { if (box) box.indeterminate = shownChecked > 0 && shownChecked < matching.length; }} onChange={() => setChecked((current) => {
+          <input className="row-check" type="checkbox" aria-label="Select all shown pull requests" disabled={busy} checked={matching.length > 0 && shownChecked === matching.length} ref={(box) => { if (box) box.indeterminate = shownChecked > 0 && shownChecked < matching.length; }} onChange={() => setChecked((current) => {
             const next = new Set(current);
             if (shownChecked === matching.length) matching.forEach((job) => next.delete(job.id));
             else matching.forEach((job) => next.add(job.id));
@@ -188,7 +227,7 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSele
             // The filter that skipped a pull request belongs on its row (P2-03).
             const byline = [job.author, job.changedFiles === undefined ? "" : `${job.changedFiles} ${job.changedFiles === 1 ? "file" : "files"}`, job.reviewId ? "Published" : "", job.filterReason ? `reason: ${job.filterReason}` : ""].filter(Boolean).join(" · ");
             return <article className="inbox-row" data-selected={isSelected} key={job.id} role="listitem">
-              <input className="row-check" type="checkbox" aria-label={`Select ${job.owner}/${job.repo} #${job.number}`} checked={checked.has(job.id)} onChange={() => toggleChecked(job.id)} />
+              <input className="row-check" type="checkbox" disabled={busy} aria-label={`Select ${job.owner}/${job.repo} #${job.number}`} checked={checked.has(job.id)} onChange={() => toggleChecked(job.id)} />
               <button className="inbox-row-main" type="button" aria-pressed={isSelected} aria-label={`${job.title ?? job.head.slice(0, 7)}, ${job.owner}/${job.repo} #${job.number}${job.author ? `, ${job.author}` : ""}, ${outcome.label}${job.filterReason ? `, ${job.filterReason}` : ""}`} onClick={() => { if (!isSelected) choose(job.id); else setListOpen(false); }}>
                 <span className="inbox-row-title">{job.title ?? job.head.slice(0, 7)}</span>
                 <span className="inbox-row-meta"><span className="inbox-row-top"><strong title={`${job.owner}/${job.repo}`}><span className="sr-only">{job.owner}/</span>{job.repo}</strong><span className="inbox-pr-number">#{job.number}</span></span>{byline && <span className="inbox-row-byline">· {byline}</span>}</span>

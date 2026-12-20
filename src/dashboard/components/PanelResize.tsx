@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { KeyboardEvent, PointerEvent } from "react";
+import type { PointerEvent } from "react";
 
 export function usePanelWidth(name: string) {
   const key = `ogr-panel-width-${name}`;
@@ -66,25 +66,14 @@ export function PanelResize({ panelId, label, min, max, fraction, onResize }: {
     if (current.next !== undefined) onResize(current.next, true);
   }
 
-  function keyboard(event: KeyboardEvent<HTMLDivElement>) {
-    const delta = event.shiftKey ? 48 : 16;
-    const next = event.key === "ArrowLeft" ? values.width - delta : event.key === "ArrowRight" ? values.width + delta
-      : event.key === "Home" ? min : event.key === "End" ? values.max : undefined;
-    if (next === undefined && event.key !== "Enter") return;
-    event.preventDefault();
-    event.stopPropagation();
-    onResize(next === undefined ? undefined : clamp(next), true);
-  }
-
   return (
     <div ref={handle} role="separator" className="panel-resize" aria-label={label} aria-controls={panelId}
       aria-orientation="vertical" aria-valuemin={min} aria-valuemax={values.max} aria-valuenow={values.width} aria-valuetext={`${values.width} pixels`}
-      data-dragging={dragging} tabIndex={0} title={`${label}. Drag or use the arrow keys. Double-click or press Enter to reset.`}
-      onKeyDown={keyboard} onDoubleClick={() => onResize(undefined, true)}
+      data-dragging={dragging} title={`${label}. Drag to resize. Double-click to reset.`}
+      onDoubleClick={() => onResize(undefined, true)}
       onPointerDown={(event) => {
         if (event.button !== 0 || !event.isPrimary) return;
         event.preventDefault();
-        event.currentTarget.focus({ preventScroll: true });
         event.currentTarget.setPointerCapture(event.pointerId);
         drag.current = { id: event.pointerId, x: event.clientX, initial: values.width };
         setDragging(true);

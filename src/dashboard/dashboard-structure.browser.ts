@@ -115,6 +115,127 @@ test("inbox row title and byline use the design tokens", async ({ page }) => {
   expect(truncation.height).toBeLessThan(20);
 });
 
+test("inbox bulk actions rerun and publish visible selected reviews with live status", async ({ page }) => {
+  const rerunCalls: string[] = [];
+  const publishCalls: string[] = [];
+  let holdRerun = false;
+  let markStarted: (() => void) | undefined;
+  let releaseRerun: (() => void) | undefined;
+  const rerunStarted = new Promise<void>((resolve) => { markStarted = resolve; });
+  const rerunReleased = new Promise<void>((resolve) => { releaseRerun = resolve; });
+  await page.route("**/api/rerun", async (route) => {
+    const { id } = route.request().postDataJSON() as { id: string };
+    rerunCalls.push(id);
+    if (holdRerun && id === "demo-0") {
+      holdRerun = false;
+      markStarted?.();
+      await rerunReleased;
+    }
+    if (id === "demo-1") return route.fulfill({ status: 500, json: { error: "boom" } });
+    await route.fulfill({ json: { ok: true } });
+  });
+  await page.route("**/api/publish", async (route) => {
+    const { id } = route.request().postDataJSON() as { id: string };
+    publishCalls.push(id);
+    await route.fulfill({ json: { ok: true } });
+  });
+
+  await page.goto("/");
+  await expect(page.locator(".selected-count")).toHaveText("0 selected");
+  await expect(page.getByRole("region", { name: "Bulk actions" })).toHaveCount(0);
+  const select142 = page.getByRole("checkbox", { name: "Select northstar/billing #142" });
+  const select88 = page.getByRole("checkbox", { name: "Select northstar/web-console #88" });
+  await select142.check();
+  await select88.check();
+  await expect(page.locator(".selected-count")).toHaveText("2 selected");
+
+  const bulk = page.getByRole("region", { name: "Bulk actions" });
+  await expect(bulk).toBeVisible();
+  const rerun = bulk.getByRole("button", { name: "Rerun selected reviews" });
+  const publish = bulk.getByRole("button", { name: "Publish selected reviews" });
+  const clear = bulk.getByRole("button", { name: "Clear selection" });
+  await expect(rerun).toBeEnabled();
+  await expect(publish).toBeEnabled();
+
+  // Only #142 is a completed, unpublished review with findings; #88 is already published.
+  await publish.click();
+  await expect.poll(() => publishCalls).toEqual(["demo-0"]);
+  await expect(page.getByRole("status")).toHaveText("Publish selected: 1 succeeded, 0 failed.");
+  await expect(select142).toBeChecked();
+  await expect(select88).toBeChecked();
+
+  // Rerun every visible selected job, disabling controls while the requests run.
+  holdRerun = true;
+  await rerun.click();
+  await rerunStarted;
+  await expect(rerun).toBeDisabled();
+  await expect(publish).toBeDisabled();
+  await expect(clear).toBeDisabled();
+  await expect(select142).toBeDisabled();
+  releaseRerun?.();
+  await expect.poll(() => rerunCalls).toEqual(["demo-0", "demo-1"]);
+  await expect(page.getByRole("status")).toHaveText("Rerun selected: 1 succeeded, 1 failed.");
+  await expect(rerun).toBeEnabled();
+
+  await clear.click();
+  await expect(page.locator(".selected-count")).toHaveText("0 selected");
+  await expect(page.getByRole("region", { name: "Bulk actions" })).toHaveCount(0);
+  await expect(select142).not.toBeChecked();
+  await expect(select88).not.toBeChecked();
+});
+
+test("inbox bulk actions ignore hidden selections and disable publish when none are eligible", async ({ page }) => {
+  const rerunCalls: string[] = [];
+  const publishCalls: string[] = [];
+  await page.route("**/api/rerun", async (route) => {
+    rerunCalls.push((route.request().postDataJSON() as { id: string }).id);
+    await route.fulfill({ json: { ok: true } });
+  });
+  await page.route("**/api/publish", async (route) => {
+    publishCalls.push((route.request().postDataJSON() as { id: string }).id);
+    await route.fulfill({ json: { ok: true } });
+  });
+
+  await page.goto("/");
+  const select142 = page.getByRole("checkbox", { name: "Select northstar/billing #142" });
+  const select88 = page.getByRole("checkbox", { name: "Select northstar/web-console #88" });
+  await select142.check();
+  await select88.check();
+  await expect(page.locator(".selected-count")).toHaveText("2 selected");
+
+  // Search hides #142; only #88 is visible and selected. Actions must not touch the hidden selection.
+  await page.getByRole("searchbox", { name: "Search reviews" }).fill("#88");
+  await expect(page.locator(".inbox-row")).toHaveCount(1);
+  await expect(page.locator(".selected-count")).toHaveText("1 selected");
+  const bulk = page.getByRole("region", { name: "Bulk actions" });
+  const publish = bulk.getByRole("button", { name: "Publish selected reviews" });
+  const rerun = bulk.getByRole("button", { name: "Rerun selected reviews" });
+  await expect(publish).toBeDisabled();
+  await expect(rerun).toBeEnabled();
+  await rerun.click();
+  await expect.poll(() => rerunCalls).toEqual(["demo-1"]);
+  await expect(page.getByRole("status")).toHaveText("Rerun selected: 1 succeeded, 0 failed.");
+  expect(publishCalls).toEqual([]);
+
+  // Clearing the search restores the saved hidden checkbox instead of silently dropping it.
+  await page.getByRole("searchbox", { name: "Search reviews" }).fill("");
+  await expect(page.locator(".inbox-row")).toHaveCount(20);
+  await expect(page.locator(".selected-count")).toHaveText("2 selected");
+  await expect(select142).toBeChecked();
+  await expect(select88).toBeChecked();
+
+  // The bulk bar wraps within the inbox on a phone and never causes horizontal overflow.
+  await page.setViewportSize({ width: 375, height: 812 });
+  await showInbox(page);
+  await expect(bulk).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  for (const button of await bulk.getByRole("button").all()) {
+    const box = (await button.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(375);
+  }
+});
+
 test("no element under the root has an inline style", async ({ page }) => {
   const inlineStyles = () => page.evaluate(() => [...document.querySelectorAll("#root [style]")]
     .filter((node) => node.getAttribute("style")?.trim())
@@ -380,6 +501,28 @@ test("PR overview does not claim there are no comments when they could not be lo
   await expect(overview.getByText("Some GitHub comments could not be loaded. Open the PR on GitHub to see all of them.")).toBeVisible();
   await expect(overview.getByText("No comments on this pull request yet.")).toHaveCount(0);
   await expect(overview.getByRole("heading", { name: "Conversation" })).toBeVisible();
+});
+
+test("an incomplete review without verified findings shows the incomplete state, not the clean state", async ({ page }) => {
+  await page.route("**/api/reviews/demo-1", async (route) => {
+    const response = await route.fetch();
+    const review = await response.json();
+    await route.fulfill({ response, json: {
+      ...review,
+      summary: "Changed the value. 1 model finding(s) lacked verified source citations. 1 changed file(s) were outside the review limits.",
+      verdict: "incomplete",
+      confidence: 4,
+      findings: [],
+      outsideDiff: [],
+    } });
+  });
+  await page.goto("/?review=demo-1");
+  const panel = page.locator("#review-panel-demo-1");
+  await expect(panel.getByText("Review incomplete", { exact: true })).toBeVisible();
+  await expect(panel.getByText("No verified findings are available for this review, and coverage was incomplete. Review the summary notes above and rerun before merging.")).toBeVisible();
+  await expect(panel.locator(".findings-heading p")).toHaveText("No verified findings available");
+  await expect(panel.getByText("Nothing to fix from this review")).toHaveCount(0);
+  await expect(panel.getByText(/found no actionable regressions/)).toHaveCount(0);
 });
 
 test("asking about a finding opens chat with the finding context", async ({ page }) => {
