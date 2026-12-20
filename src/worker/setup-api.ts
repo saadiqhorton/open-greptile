@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
 import { checkModel, type CheckResult } from './doctor-checks.ts';
 import { runDoctor, runFixtureReview, workerHistory } from './doctor-run.ts';
-import { compatibleBaseUrl, compatibleBaseUrlHint, defaultModel, githubWebUrl, opencodeBaseUrl, parseProviderName } from './config-schema.ts';
+import { compatibleBaseUrl, compatibleBaseUrlHint, defaultModel, githubWebUrl, opencodeBaseUrl, opencodeCredentials, parseProviderName } from './config-schema.ts';
 import {
   appEvents, appNamePattern, appPermissions, buildManifest, convertManifestCode, defaultAppName, GithubSetupError, installUrl,
   listInstallations, manifestAction, PendingStates, validOrganization, validWebhookUrl, verifyInstallation,
@@ -82,7 +82,7 @@ const modelsSchema = z.strictObject({
 
 /** The settings each step owns, for the "overridden by .env" warnings. */
 const stepKeys: Record<'model' | 'github' | 'convex', SettingKey[]> = {
-  model: ['MODEL_PROVIDER', 'OLLAMA_URL', 'OLLAMA_MODEL', 'OPENAI_API_KEY', 'OPENAI_MODEL', 'ANTHROPIC_API_KEY', 'ANTHROPIC_MODEL', 'OPENAI_COMPATIBLE_BASE_URL', 'OPENAI_COMPATIBLE_MODEL', 'OPENAI_COMPATIBLE_API_KEY', 'OPENCODE_API_KEY', 'OPENCODE_MODEL', 'OPENCODE_PLAN'],
+  model: ['MODEL_PROVIDER', 'OLLAMA_URL', 'OLLAMA_MODEL', 'OPENAI_API_KEY', 'OPENAI_MODEL', 'ANTHROPIC_API_KEY', 'ANTHROPIC_MODEL', 'OPENAI_COMPATIBLE_BASE_URL', 'OPENAI_COMPATIBLE_MODEL', 'OPENAI_COMPATIBLE_API_KEY', 'OPENCODE_API_KEY', 'OPENCODE_MODEL', 'OPENCODE_PLAN', 'OPENCODE_GO_API_KEY', 'OPENCODE_GO_MODEL'],
   github: ['GITHUB_APP_ID', 'GITHUB_INSTALLATION_ID', 'GITHUB_PRIVATE_KEY_FILE', 'GITHUB_BOT_LOGIN', 'GITHUB_WEBHOOK_SECRET'],
   convex: ['WORKER_TOKEN', 'CONVEX_SITE_URL', 'CONVEX_DEPLOYMENT_URL', 'CONVEX_DEPLOY_KEY'],
 };
@@ -92,6 +92,18 @@ class SetupInputError extends Error {}
 export function createSetup(ctx: SetupContext) {
   const { env, settings } = ctx;
   const manifestStates = new PendingStates<{ name: string; webhookUrl: string }>();
+  // Before Zen and Go had separate keys, a Go key was saved as OPENCODE_API_KEY with OPENCODE_PLAN=go.
+  // Move such a key and model into the Go slots once, so they keep working and show under Go.
+  if (!settings.error && env.OPENCODE_PLAN === 'go' && settings.source('OPENCODE_API_KEY') === 'setup'
+    && !env.OPENCODE_GO_API_KEY && settings.source('OPENCODE_GO_API_KEY') !== 'env') {
+    const moved: Partial<Record<SettingKey, string | null>> = { OPENCODE_GO_API_KEY: env.OPENCODE_API_KEY!, OPENCODE_API_KEY: null };
+    if (settings.source('OPENCODE_MODEL') === 'setup' && settings.source('OPENCODE_GO_MODEL') !== 'env') {
+      moved.OPENCODE_GO_MODEL = env.OPENCODE_MODEL!;
+      moved.OPENCODE_MODEL = null;
+    }
+    settings.save(moved);
+    console.info('Moved the saved OpenCode Go key into its own Go setting.');
+  }
   const installStates = new PendingStates<true>();
 
   const field = (key: SettingKey) => ({
@@ -120,6 +132,7 @@ export function createSetup(ctx: SetupContext) {
         anthropicModel: field('ANTHROPIC_MODEL'), anthropicKey: field('ANTHROPIC_API_KEY'),
         compatibleUrl: field('OPENAI_COMPATIBLE_BASE_URL'), compatibleModel: field('OPENAI_COMPATIBLE_MODEL'), compatibleKey: field('OPENAI_COMPATIBLE_API_KEY'),
         opencodeKey: field('OPENCODE_API_KEY'), opencodeModel: field('OPENCODE_MODEL'), opencodePlan: field('OPENCODE_PLAN'),
+        opencodeGoKey: field('OPENCODE_GO_API_KEY'), opencodeGoModel: field('OPENCODE_GO_MODEL'),
         // Where OpenCode requests go (not a secret), so the page can warn about a key over plain http.
         opencodeBaseUrls: { paygo: opencodeBaseUrl(env, 'paygo'), go: opencodeBaseUrl(env, 'go') },
       },
@@ -216,12 +229,16 @@ export function createSetup(ctx: SetupContext) {
           changes.OLLAMA_URL = base.replace(/\/+$/, '');
           changes.OLLAMA_MODEL = body.model || setupPrefill.ollamaModel;
         } else if (body.provider === 'opencode') {
-          // Its own settings group, like the OpenAI-compatible one.
-          if (body.apiKey) changes.OPENCODE_API_KEY = body.apiKey;
-          else if (!env.OPENCODE_API_KEY) throw new SetupInputError('Paste your OpenCode API key (OpenCode Console → API keys → Create API key).');
-          if (!body.model && !env.OPENCODE_MODEL) throw new SetupInputError('Choose or type the OpenCode model, for example deepseek-v4.1-flash.');
-          if (body.model) changes.OPENCODE_MODEL = body.model;
-          changes.OPENCODE_PLAN = body.plan ?? env.OPENCODE_PLAN ?? 'paygo';
+          // Zen and Go each keep their own key and model, so switching plans loses neither.
+          const plan = body.plan ?? (env.OPENCODE_PLAN === 'go' ? 'go' : 'paygo');
+          const keyName = plan === 'go' ? 'OPENCODE_GO_API_KEY' : 'OPENCODE_API_KEY';
+          const modelName = plan === 'go' ? 'OPENCODE_GO_MODEL' : 'OPENCODE_MODEL';
+          const current = opencodeCredentials(env, plan);
+          if (body.apiKey) changes[keyName] = body.apiKey;
+          else if (!current.key) throw new SetupInputError(`Paste your OpenCode ${plan === 'go' ? 'Go' : 'Zen'} API key (OpenCode Console → API keys → Create API key).`);
+          if (!body.model && !current.model) throw new SetupInputError('Choose or type the OpenCode model, for example deepseek-v4.1-flash.');
+          if (body.model) changes[modelName] = body.model;
+          changes.OPENCODE_PLAN = plan;
         } else if (body.provider === 'openai-compatible') {
           // Its own settings group: it never touches the OpenAI or Ollama values.
           const base = compatibleBaseUrl(body.baseUrl || env.OPENAI_COMPATIBLE_BASE_URL);

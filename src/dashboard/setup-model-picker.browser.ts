@@ -140,7 +140,7 @@ test.describe("settings from .env", () => {
   });
 });
 
-test.describe("OpenCode Zen", () => {
+test.describe("OpenCode", () => {
   let mock: SetupMock;
   let worker: LiveWorker;
   test.beforeAll(async () => {
@@ -157,6 +157,9 @@ test.describe("OpenCode Zen", () => {
     await signedIn(page, worker);
     const step = page.locator("#setup-model");
     await step.locator("select").first().selectOption("opencode");
+    await expect(step.locator("select").first().locator("option:checked")).toHaveText("OpenCode");
+    await expect(step.locator("select").nth(1).locator("option")).toHaveText(["Zen (pay as you go)", "Go (subscription)"]);
+    await expect(step.getByText("The Go tier (Go, Go Plus or Go Teams) is set in the OpenCode Console.")).toBeVisible();
     await expect(step.getByRole("link", { name: "OpenCode Console" })).toHaveAttribute("href", "https://opencode.ai/console");
     await step.getByLabel(/API key/).fill("oc-test-key-0123456789");
     await expect(step.getByRole("note").filter({ hasText: "unencrypted" })).toBeVisible();
@@ -175,7 +178,10 @@ test.describe("OpenCode Zen", () => {
     expect(JSON.parse(status.body).model).toMatchObject({ opencodeModel: { value: "kimi-k3" }, opencodeKey: { set: true } });
     await step.getByRole("button", { name: "Test" }).click();
     await expect(step.locator(".success-message")).toContainText("The model answered", { timeout: 20_000 });
+    // Go keeps its own key: switching plans shows Go as not saved yet.
     await step.locator("select").nth(1).selectOption("go");
     await expect(step.getByText(/Global region/)).toBeVisible();
+    await expect(step.getByLabel(/API key/)).toHaveAttribute("placeholder", "From the OpenCode Console");
+    await expect(page.getByText(/Zen/).filter({ hasText: "OpenCode Zen" })).toHaveCount(0);
   });
 });

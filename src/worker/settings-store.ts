@@ -15,7 +15,7 @@ import { dirname, join, resolve } from 'node:path';
 export const settingKeys = [
   'MODEL_PROVIDER', 'OLLAMA_URL', 'OLLAMA_MODEL', 'OPENAI_API_KEY', 'OPENAI_MODEL', 'ANTHROPIC_API_KEY', 'ANTHROPIC_MODEL',
   'OPENAI_COMPATIBLE_BASE_URL', 'OPENAI_COMPATIBLE_MODEL', 'OPENAI_COMPATIBLE_API_KEY',
-  'OPENCODE_API_KEY', 'OPENCODE_MODEL', 'OPENCODE_PLAN',
+  'OPENCODE_API_KEY', 'OPENCODE_MODEL', 'OPENCODE_PLAN', 'OPENCODE_GO_API_KEY', 'OPENCODE_GO_MODEL',
   'GITHUB_APP_ID', 'GITHUB_INSTALLATION_ID', 'GITHUB_PRIVATE_KEY_FILE', 'GITHUB_BOT_LOGIN', 'GITHUB_WEBHOOK_SECRET',
   'GITHUB_APP_SLUG', 'GITHUB_APP_URL', 'GITHUB_APP_OWNER',
   'WORKER_TOKEN', 'CONVEX_SITE_URL', 'CONVEX_DEPLOYMENT_URL', 'CONVEX_DEPLOY_KEY',
@@ -23,7 +23,7 @@ export const settingKeys = [
 export type SettingKey = (typeof settingKeys)[number];
 
 /** Never returned to the browser, not even partly. */
-export const secretKeys = new Set<SettingKey>(['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'OPENAI_COMPATIBLE_API_KEY', 'OPENCODE_API_KEY', 'GITHUB_WEBHOOK_SECRET', 'WORKER_TOKEN', 'CONVEX_DEPLOY_KEY']);
+export const secretKeys = new Set<SettingKey>(['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'OPENAI_COMPATIBLE_API_KEY', 'OPENCODE_API_KEY', 'OPENCODE_GO_API_KEY', 'GITHUB_WEBHOOK_SECRET', 'WORKER_TOKEN', 'CONVEX_DEPLOY_KEY']);
 
 export const settingsFileName = 'worker-settings.json';
 export const privateKeyFileName = 'github-app.pem';

@@ -230,7 +230,7 @@ describe('OpenAI-compatible on the Setup page', () => {
   });
 });
 
-describe('OpenCode Zen', () => {
+describe('OpenCode', () => {
   it('keeps only paid chat models from its list', async () => {
     const { parseOpenCodeModels } = await import('./model-list.ts');
     expect(parseOpenCodeModels({ object: 'list', data: [
@@ -241,8 +241,11 @@ describe('OpenCode Zen', () => {
     expect(() => parseOpenCodeModels({ models: [] })).toThrow(/OpenCode answered, but not with a model list/);
   });
 
-  it('uses the documented base URL for each plan, unless overridden', async () => {
-    const { opencodeBaseUrl } = await import('./config-schema.ts');
+  it('uses the documented base and model-list URLs for Zen and Go, unless overridden', async () => {
+    const { opencodeBaseUrl, opencodeModelsUrl } = await import('./config-schema.ts');
+    expect(opencodeModelsUrl({})).toBe('https://opencode.ai/inference/v1/models');
+    expect(opencodeModelsUrl({ OPENCODE_PLAN: 'go' })).toBe('https://opencode.ai/inference/go/v1/models');
+    expect(opencodeModelsUrl({ OPENCODE_BASE_URL: 'http://127.0.0.1:9/oc/openai/v1' }, 'go')).toBe('http://127.0.0.1:9/oc/openai/v1/models');
     expect(opencodeBaseUrl({})).toBe('https://opencode.ai/inference/openai/v1');
     expect(opencodeBaseUrl({ OPENCODE_PLAN: 'go' })).toBe('https://opencode.ai/inference/go/openai/v1');
     expect(opencodeBaseUrl({ OPENCODE_PLAN: 'go' }, 'paygo')).toBe('https://opencode.ai/inference/openai/v1');
@@ -251,11 +254,32 @@ describe('OpenCode Zen', () => {
 
   it('reviews through the OpenAI-compatible path with the OpenCode key', async () => {
     const { providerFromEnv } = await import('./config-schema.ts');
-    const provider = providerFromEnv('opencode', { OPENCODE_API_KEY: 'k', OPENCODE_MODEL: 'kimi-k3', OPENCODE_PLAN: 'go' });
-    expect(provider).toMatchObject({ kind: 'openai-compatible', model: 'kimi-k3', baseUrl: 'https://opencode.ai/inference/go/openai/v1', apiKey: 'k', headers: { 'user-agent': 'open-greptile' } });
+    // Zen and Go each have their own key and model.
+    const both = { OPENCODE_API_KEY: 'zen-key', OPENCODE_MODEL: 'glm-5.3', OPENCODE_GO_API_KEY: 'go-key', OPENCODE_GO_MODEL: 'kimi-k3' };
+    expect(providerFromEnv('opencode', both)).toMatchObject({ model: 'glm-5.3', baseUrl: 'https://opencode.ai/inference/openai/v1', apiKey: 'zen-key' });
+    const provider = providerFromEnv('opencode', { ...both, OPENCODE_PLAN: 'go' });
+    expect(provider).toMatchObject({ kind: 'openai-compatible', model: 'kimi-k3', baseUrl: 'https://opencode.ai/inference/go/openai/v1', apiKey: 'go-key', headers: { 'user-agent': 'open-greptile' } });
+    expect(providerFromEnv('opencode', { OPENCODE_API_KEY: 'zen-key', OPENCODE_MODEL: 'glm-5.3', OPENCODE_PLAN: 'go' })).toBeUndefined();
     expect((provider as { headers: Record<string, string> }).headers['x-opencode-session']).toMatch(/^[0-9a-f-]{36}$/);
     expect(providerFromEnv('opencode', { OPENCODE_MODEL: 'kimi-k3' })).toBeUndefined();
   });
+
+  it('asks the doctor for the key and model of the chosen plan', async () => {
+    const { requiredProviderEnv } = await import('./config-schema.ts');
+    expect(requiredProviderEnv('opencode')).toEqual(['OPENCODE_API_KEY', 'OPENCODE_MODEL']);
+    expect(requiredProviderEnv('opencode', { OPENCODE_PLAN: 'go' })).toEqual(['OPENCODE_GO_API_KEY', 'OPENCODE_GO_MODEL']);
+  });
+
+  it('moves a Go key saved before Zen and Go had separate keys into the Go slot', async () => {
+    const legacy = await startLiveWorker({ settings: { MODEL_PROVIDER: 'opencode', OPENCODE_PLAN: 'go', OPENCODE_API_KEY: 'oc-legacy-go-key-0123', OPENCODE_MODEL: 'kimi-k3' } });
+    try {
+      const model = JSON.parse((await legacy.call('/api/setup')).body).model;
+      expect(model).toMatchObject({ opencodeGoKey: { set: true, source: 'setup' }, opencodeGoModel: { value: 'kimi-k3' }, opencodeKey: { set: false }, opencodeModel: { value: null } });
+      expect(legacy.output()).toContain('Moved the saved OpenCode Go key into its own Go setting.');
+    } finally {
+      await legacy.stop();
+    }
+  }, 30_000);
 
   describe('on the Setup page, against a stand-in OpenCode', () => {
     let mock: SetupMock;
@@ -269,8 +293,18 @@ describe('OpenCode Zen', () => {
       await mock?.close();
     });
 
+    it('keeps a separate key and model for Go', async () => {
+      const go = await worker.call('/api/setup/model', { method: 'PUT', json: { provider: 'opencode', plan: 'go', apiKey: 'oc-go-key-0123456789', model: 'kimi-k3' } });
+      expect(go.status).toBe(200);
+      expect(go.body).not.toContain('oc-go-key-0123456789');
+      expect(JSON.parse(go.body).model).toMatchObject({ opencodePlan: { value: 'go' }, opencodeGoKey: { set: true }, opencodeGoModel: { value: 'kimi-k3' }, opencodeKey: { set: false } });
+      const zenWithoutKey = await worker.call('/api/setup/model', { method: 'PUT', json: { provider: 'opencode', plan: 'paygo', model: 'glm-5.3' } });
+      expect(zenWithoutKey.status).toBe(400);
+      expect(JSON.parse(zenWithoutKey.body).message).toContain('Paste your OpenCode Zen API key');
+    });
+
     it('needs a key, keeps it write-only, lists paid chat models and passes Test', async () => {
-      const missing = await worker.call('/api/setup/model', { method: 'PUT', json: { provider: 'opencode', model: 'kimi-k3' } });
+      const missing = await worker.call('/api/setup/model', { method: 'PUT', json: { provider: 'opencode', plan: 'paygo', model: 'kimi-k3' } });
       expect(missing.status).toBe(400);
       expect(JSON.parse(missing.body).message).toContain('OpenCode Console');
       const saved = await worker.call('/api/setup/model', { method: 'PUT', json: { provider: 'opencode', apiKey: opencodeTestKey, model: 'deepseek-v4.1-flash', plan: 'paygo' } });
@@ -292,7 +326,7 @@ describe('OpenCode Zen', () => {
     });
 
     it('names a rejected key in plain language', async () => {
-      expect((await worker.call('/api/setup/model', { method: 'PUT', json: { provider: 'opencode', apiKey: 'oc-wrong-key-0123456789', model: 'kimi-k3' } })).status).toBe(200);
+      expect((await worker.call('/api/setup/model', { method: 'PUT', json: { provider: 'opencode', plan: 'paygo', apiKey: 'oc-wrong-key-0123456789', model: 'kimi-k3' } })).status).toBe(200);
       const test = JSON.parse((await worker.call('/api/setup/model/test', { json: {} })).body);
       expect(test.result.ok).toBe(false);
       expect(test.result.detail).toContain('HTTP 401');

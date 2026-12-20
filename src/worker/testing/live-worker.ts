@@ -36,10 +36,12 @@ function freePort() {
   });
 }
 
-export async function startLiveWorker(options: { env?: Record<string, string>; envFile?: string; root?: string } = {}): Promise<LiveWorker> {
+export async function startLiveWorker(options: { env?: Record<string, string>; envFile?: string; root?: string; settings?: Record<string, string> } = {}): Promise<LiveWorker> {
   const root = options.root ?? resolve(import.meta.dirname, '../../..');
   const port = await freePort();
   const dataDir = mkdtempSync(join(tmpdir(), 'og-live-'));
+  // An existing Setup page settings file, as an earlier version of the worker left it.
+  if (options.settings) writeFileSync(join(dataDir, 'worker-settings.json'), JSON.stringify({ version: 1, values: options.settings }), { mode: 0o600 });
   const args = ['--experimental-strip-types'];
   if (options.envFile !== undefined) {
     const path = join(dataDir, 'owner.env');

@@ -105,12 +105,13 @@ function ModelStep({ status, onChanged }: StepProps) {
   const [compatibleUrl, setCompatibleUrl] = useState(model.compatibleUrl.value ?? "");
   const [compatibleModel, setCompatibleModel] = useState(model.compatibleModel.value ?? "");
   const [opencodeModel, setOpencodeModel] = useState(model.opencodeModel.value ?? "");
+  const [opencodeGoModel, setOpencodeGoModel] = useState(model.opencodeGoModel.value ?? "");
   const [opencodePlan, setOpencodePlan] = useState<"paygo" | "go">(model.opencodePlan.value === "go" ? "go" : "paygo");
   const [apiKey, setApiKey] = useState("");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<Note>();
-  const keyField = provider === "openai" ? model.openaiKey : provider === "openai-compatible" ? model.compatibleKey : provider === "opencode" ? model.opencodeKey : model.anthropicKey;
-  const modelField = provider === "ollama" ? model.ollamaModel : provider === "openai" ? model.openaiModel : provider === "openai-compatible" ? model.compatibleModel : provider === "opencode" ? model.opencodeModel : model.anthropicModel;
+  const keyField = provider === "openai" ? model.openaiKey : provider === "openai-compatible" ? model.compatibleKey : provider === "opencode" ? (opencodePlan === "go" ? model.opencodeGoKey : model.opencodeKey) : model.anthropicKey;
+  const modelField = provider === "ollama" ? model.ollamaModel : provider === "openai" ? model.openaiModel : provider === "openai-compatible" ? model.compatibleModel : provider === "opencode" ? (opencodePlan === "go" ? model.opencodeGoModel : model.opencodeModel) : model.anthropicModel;
   const providerLocked = model.provider.source === "env";
   // Each field locks on its own: .env may set only some of them.
   const editable = provider === "ollama"
@@ -121,8 +122,8 @@ function ModelStep({ status, onChanged }: StepProps) {
         ? [model.opencodePlan.source, keyField.source, modelField.source]
         : [keyField.source, modelField.source];
   const allLocked = providerLocked && editable.every((source) => source === "env");
-  const currentModel = provider === "ollama" ? ollamaModel : provider === "openai" ? openaiModel : provider === "openai-compatible" ? compatibleModel : provider === "opencode" ? opencodeModel : anthropicModel;
-  const setCurrentModel = provider === "ollama" ? setOllamaModel : provider === "openai" ? setOpenaiModel : provider === "openai-compatible" ? setCompatibleModel : provider === "opencode" ? setOpencodeModel : setAnthropicModel;
+  const currentModel = provider === "ollama" ? ollamaModel : provider === "openai" ? openaiModel : provider === "openai-compatible" ? compatibleModel : provider === "opencode" ? (opencodePlan === "go" ? opencodeGoModel : opencodeModel) : anthropicModel;
+  const setCurrentModel = provider === "ollama" ? setOllamaModel : provider === "openai" ? setOpenaiModel : provider === "openai-compatible" ? setCompatibleModel : provider === "opencode" ? (opencodePlan === "go" ? setOpencodeGoModel : setOpencodeModel) : setAnthropicModel;
   // A key over plain http crosses the network unencrypted; local servers usually run that way, so warn rather than refuse.
   const requestBase = provider === "openai-compatible" ? compatibleUrl.trim() : provider === "opencode" ? model.opencodeBaseUrls[opencodePlan] : "";
   const keyOverHttp = /^http:\/\//i.test(requestBase) && Boolean(apiKey || keyField.set);
@@ -165,7 +166,7 @@ function ModelStep({ status, onChanged }: StepProps) {
 
   return (
     <Step id="model" number={1} title="Model provider" tone={saved ? "success" : "attention"} state={saved ? `${saved} · ${model.effectiveModel ?? ""}` : "Not set"}>
-      <p className="subtle">The model that writes the reviews. Ollama runs on your own machine or network; OpenAI and Anthropic need an API key; an OpenAI-compatible server (LM Studio, llama.cpp, vLLM) needs its base URL; OpenCode Zen needs a Console API key.</p>
+      <p className="subtle">The model that writes the reviews. Ollama runs on your own machine or network; OpenAI and Anthropic need an API key; an OpenAI-compatible server (LM Studio, llama.cpp, vLLM) needs its base URL; OpenCode needs an API key from its Console.</p>
       <EnvWarning keys={status.envOverrides.model} />
       <form className="setup-form" onSubmit={(event) => void save(event)}>
         <label><span className="setup-label">Provider {sourceNote(model.provider)}</span>
@@ -174,7 +175,7 @@ function ModelStep({ status, onChanged }: StepProps) {
             <option value="openai">OpenAI</option>
             <option value="anthropic">Anthropic</option>
             <option value="openai-compatible">OpenAI-compatible server</option>
-            <option value="opencode">OpenCode Zen</option>
+            <option value="opencode">OpenCode</option>
           </select>
         </label>
         {provider === "ollama" ? (
@@ -183,10 +184,12 @@ function ModelStep({ status, onChanged }: StepProps) {
           <>
             <label><span className="setup-label">Plan {sourceNote(model.opencodePlan)}</span>
               <select value={opencodePlan} disabled={busy || model.opencodePlan.source === "env"} onChange={(event) => setOpencodePlan(event.target.value as "paygo" | "go")}>
-                <option value="paygo">Pay as you go</option>
-                <option value="go">Go subscription</option>
+                <option value="paygo">Zen (pay as you go)</option>
+                <option value="go">Go (subscription)</option>
               </select>
             </label>
+            {/* Under the plan row, full width, so the Provider and Plan fields stay level. */}
+            <p className="setup-hint setup-wide">The Go tier (Go, Go Plus or Go Teams) is set in the OpenCode Console.</p>
             <label><span className="setup-label">API key {sourceNote(keyField)}</span><input type="password" autoComplete="off" value={apiKey} onChange={(event) => setApiKey(event.target.value)} disabled={busy || keyField.source === "env"} placeholder={secretPlaceholder(keyField) || "From the OpenCode Console"} /></label>
             <p className="setup-hint setup-wide">Create a key in the <a href="https://opencode.ai/console" target="_blank" rel="noopener noreferrer">OpenCode Console</a> (API keys → Create API key; it is shown once). Free models only work inside the OpenCode app, so the list shows paid models.</p>
             {opencodePlan === "go" && <p className="setup-hint setup-wide">Go has 5-hour, weekly and monthly usage limits. DeepSeek V4.1 Flash, DeepSeek V4 Pro and LongCat 2.5 need the Global region enabled in your OpenCode workspace.</p>}

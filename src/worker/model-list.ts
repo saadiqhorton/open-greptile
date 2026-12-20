@@ -9,13 +9,13 @@
  *
  * - OpenAI-compatible (LM Studio, llama.cpp, vLLM): GET {base URL}/models, Bearer key only when one is set
  *                                              → { object: 'list', data: [{ id }] } (llama.cpp may add models: [{ model }])
- * - OpenCode Zen: GET {plan base}/openai/v1/models → { data: [{ id, name, type: 'chat' | 'image' | … }] }
+ * - OpenCode (Zen or Go): GET https://opencode.ai/inference[/go]/v1/models, with that plan's key → { data: [{ id, name, type: 'chat' | 'image' | … }] }
  *
  * {base} is OPENAI_BASE_URL / ANTHROPIC_BASE_URL, else the public API (both end in /v1).
  * Nothing returned from here contains a key.
  */
 
-import { compatibleBaseUrl, compatibleBaseUrlHint, opencodeBaseUrl } from './config-schema.ts';
+import { compatibleBaseUrl, compatibleBaseUrlHint, opencodeCredentials, opencodeModelsUrl } from './config-schema.ts';
 
 export interface ModelOption {
   id: string;
@@ -97,7 +97,7 @@ export function parseCompatibleModels(body: unknown): ModelOption[] {
 }
 
 /**
- * OpenCode Zen's list carries every model type (chat, image, embedding, speech…); only chat
+ * OpenCode's list carries every model type (chat, image, embedding, speech…); only chat
  * models can review. Free models only work inside the OpenCode app, so they are left out
  * (opencode.ai/docs/zen: "Free-tier chat models require OpenCode"); a typed name still works.
  */
@@ -150,9 +150,9 @@ export function validProviderUrl(value: string) {
 
 export async function listModels(provider: 'ollama' | 'openai' | 'anthropic' | 'openai-compatible' | 'opencode', env: Env, options: { ollamaUrl?: string; baseUrl?: string; plan?: 'paygo' | 'go' } = {}): Promise<ModelOption[]> {
   if (provider === 'opencode') {
-    const address = opencodeBaseUrl(env, options.plan);
-    const key = env.OPENCODE_API_KEY;
-    return parseOpenCodeModels(await getJson(`${address}/models`, key ? { authorization: `Bearer ${key}` } : {}, 'OpenCode'));
+    const plan = options.plan ?? (env.OPENCODE_PLAN === 'go' ? 'go' : 'paygo');
+    const { key } = opencodeCredentials(env, plan);
+    return parseOpenCodeModels(await getJson(opencodeModelsUrl(env, plan), key ? { authorization: `Bearer ${key}` } : {}, 'OpenCode'));
   }
   if (provider === 'openai-compatible') {
     const address = compatibleBaseUrl(options.baseUrl || env.OPENAI_COMPATIBLE_BASE_URL);

@@ -18,7 +18,7 @@ export const providerLabels: Record<ProviderId, string> = {
   openai: 'OpenAI API',
   anthropic: 'Anthropic API',
   'openai-compatible': 'OpenAI-compatible server',
-  opencode: 'OpenCode Zen',
+  opencode: 'OpenCode',
   'codex-agent': 'Codex (ChatGPT subscription)',
   'claude-code': 'Claude Code',
 };
@@ -91,7 +91,7 @@ export const githubConfig = (env: Record<string, string | undefined>) => githubS
  * the model optional. `OLLAMA_MODEL`, `OPENAI_MODEL`, `CODEX_BIN` and
  * `CLAUDE_BIN` all have defaults, so their absence is not a configuration error.
  */
-export function requiredProviderEnv(provider: ProviderId): string[] {
+export function requiredProviderEnv(provider: ProviderId, env: Record<string, string | undefined> = {}): string[] {
   switch (provider) {
     case 'ollama':
     case 'codex-agent':
@@ -104,7 +104,7 @@ export function requiredProviderEnv(provider: ProviderId): string[] {
     case 'openai-compatible':
       return ['OPENAI_COMPATIBLE_BASE_URL', 'OPENAI_COMPATIBLE_MODEL'];
     case 'opencode':
-      return ['OPENCODE_API_KEY', 'OPENCODE_MODEL'];
+      return env.OPENCODE_PLAN === 'go' ? ['OPENCODE_GO_API_KEY', 'OPENCODE_GO_MODEL'] : ['OPENCODE_API_KEY', 'OPENCODE_MODEL'];
   }
 }
 
@@ -155,13 +155,13 @@ export function providerFromEnv(
       return { kind: 'openai-compatible', model, baseUrl, ...(env.OPENAI_COMPATIBLE_API_KEY ? { apiKey: env.OPENAI_COMPATIBLE_API_KEY } : {}) };
     }
     case 'opencode': {
-      // OpenCode Zen speaks OpenAI Chat Completions for every paid text model, so it reuses that path.
-      const model = env.OPENCODE_MODEL?.trim();
-      if (!env.OPENCODE_API_KEY || !model) return undefined;
+      // OpenCode (Zen or Go) speaks OpenAI Chat Completions for every paid text model, so it reuses that path.
+      const { key, model } = opencodeCredentials(env);
+      if (!key || !model) return undefined;
       // OpenCode Go asks clients for their own user agent and a stable x-opencode-session per conversation
       // (opencode.ai/docs/go); one review, including its schema-repair retry, is one conversation.
       return {
-        kind: 'openai-compatible', model, baseUrl: opencodeBaseUrl(env), apiKey: env.OPENCODE_API_KEY,
+        kind: 'openai-compatible', model, baseUrl: opencodeBaseUrl(env), apiKey: key,
         headers: { 'user-agent': 'open-greptile', 'x-opencode-session': randomUUID() },
       };
     }
@@ -189,14 +189,35 @@ export function compatibleBaseUrl(value: string | undefined) {
 }
 
 /**
- * OpenCode Zen's OpenAI Chat Completions base (opencode.ai/docs/console/harnesses, "Base URLs"):
- * pay-as-you-go https://opencode.ai/inference, Go subscriptions https://opencode.ai/inference/go,
+ * OpenCode's OpenAI Chat Completions base (opencode.ai/docs/console/harnesses, "Base URLs"):
+ * Zen (pay as you go) https://opencode.ai/inference, Go (subscription) https://opencode.ai/inference/go,
  * each followed by /openai/v1. OPENCODE_BASE_URL overrides it (tests, or a future address).
  */
 export const opencodeBaseUrls = {
   paygo: 'https://opencode.ai/inference/openai/v1',
   go: 'https://opencode.ai/inference/go/openai/v1',
 } as const;
+
+/**
+ * Zen and Go each keep their own key and model: OPENCODE_API_KEY / OPENCODE_MODEL for Zen,
+ * OPENCODE_GO_API_KEY / OPENCODE_GO_MODEL for Go.
+ */
+export function opencodeCredentials(env: Record<string, string | undefined>, plan = env.OPENCODE_PLAN) {
+  return plan === 'go'
+    ? { key: env.OPENCODE_GO_API_KEY, model: env.OPENCODE_GO_MODEL?.trim() }
+    : { key: env.OPENCODE_API_KEY, model: env.OPENCODE_MODEL?.trim() };
+}
+
+/**
+ * The documented model list for each plan (opencode.ai/docs/zen and /docs/go):
+ * https://opencode.ai/inference/v1/models and https://opencode.ai/inference/go/v1/models.
+ * With OPENCODE_BASE_URL set (tests), the list is <that base>/models.
+ */
+export function opencodeModelsUrl(env: Record<string, string | undefined>, plan = env.OPENCODE_PLAN) {
+  const override = compatibleBaseUrl(env.OPENCODE_BASE_URL);
+  if (override) return `${override}/models`;
+  return plan === 'go' ? 'https://opencode.ai/inference/go/v1/models' : 'https://opencode.ai/inference/v1/models';
+}
 
 export function opencodeBaseUrl(env: Record<string, string | undefined>, plan = env.OPENCODE_PLAN) {
   return compatibleBaseUrl(env.OPENCODE_BASE_URL) ?? (plan === 'go' ? opencodeBaseUrls.go : opencodeBaseUrls.paygo);
@@ -220,7 +241,7 @@ export function defaultModel(provider: ProviderId, env: Record<string, string | 
     case 'openai-compatible':
       return env.OPENAI_COMPATIBLE_MODEL?.trim() || '(none)';
     case 'opencode':
-      return env.OPENCODE_MODEL?.trim() || '(none)';
+      return opencodeCredentials(env).model || '(none)';
     case 'codex-agent':
       return env.CODEX_REVIEW_MODEL?.trim() || "the subscription's default";
     case 'claude-code':

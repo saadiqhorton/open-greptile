@@ -210,6 +210,7 @@ export interface SetupStatus {
     anthropicModel: SetupField; anthropicKey: SetupField;
     compatibleUrl: SetupField; compatibleModel: SetupField; compatibleKey: SetupField;
     opencodeKey: SetupField; opencodeModel: SetupField; opencodePlan: SetupField;
+    opencodeGoKey: SetupField; opencodeGoModel: SetupField;
     opencodeBaseUrls: { paygo: string; go: string };
   };
   github: {
