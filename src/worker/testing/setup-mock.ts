@@ -14,7 +14,7 @@
  * - OpenAI and Anthropic model lists at /v1/models, told apart by their auth header.
  * - An OpenAI-compatible server (LM Studio or llama.cpp style) at /compat/v1: /models and
  *   /chat/completions. /compat-odd/v1/models answers a shape no list parser knows.
- * - OpenCode Zen at /opencode/openai/v1: a public /models list shaped like the real one
+ * - OpenCode at /opencode/openai/v1: a public /models list shaped like the real one
  *   (chat, image and embedding types, free models) and /chat/completions behind the key.
  */
 

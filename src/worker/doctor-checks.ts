@@ -61,7 +61,7 @@ export function checkConfiguration(env: Record<string, string | undefined>): Che
   if (!coordinator.success) problemsFrom(coordinator.error.issues, problems);
   const github = githubConfig(env);
   if (!github.success) problemsFrom(github.error.issues, problems);
-  for (const name of [...requiredWorkerEnv, ...(provider ? requiredProviderEnv(provider) : [])]) {
+  for (const name of [...requiredWorkerEnv, ...(provider ? requiredProviderEnv(provider, env) : [])]) {
     const value = env[name]?.trim();
     if (!value) problems.set(name, `${name} is not set`);
     else if (placeholders.test(value)) problems.set(name, `${name} still holds the example value`);

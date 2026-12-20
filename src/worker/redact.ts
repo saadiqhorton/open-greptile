@@ -12,6 +12,7 @@ const secretVariables = [
   'ANTHROPIC_API_KEY',
   'OPENAI_COMPATIBLE_API_KEY',
   'OPENCODE_API_KEY',
+  'OPENCODE_GO_API_KEY',
   'EMBEDDING_API_KEY',
   'CONVEX_DEPLOY_KEY',
 ] as const;
