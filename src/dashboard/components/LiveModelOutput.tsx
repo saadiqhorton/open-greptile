@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { errorMessage, request } from "../api";
 import type { Job, LiveModelSnapshot } from "../api";
 import { severityLabel } from "../format";
@@ -90,19 +90,47 @@ function NotesTitle({ count }: { count: number }) {
   );
 }
 
+/** Memoized so a poll that adds one note does not re-render every note already on screen. */
+const NoteRow = memo(function NoteRow({ item, startedAt, latest }: { item: TimelineItem; startedAt: number; latest: boolean }) {
+  if (item.kind === "repair") {
+    return (
+      <li className="live-note live-note-repair">
+        <span className="live-note-time">{formatClock(item.at - startedAt)}</span>
+        <span className="live-note-text">Repair attempt {item.attempt} started</span>
+      </li>
+    );
+  }
+  return (
+    <li className="live-note" data-latest={latest ? "true" : undefined}>
+      <span className="live-note-time">{formatClock(item.at - startedAt)}</span>
+      <span className="live-note-text"><NoteText text={item.text} /></span>
+    </li>
+  );
+});
+
+/** Owns the once-a-second clock so only this label re-renders every second, not the whole panel. */
+function LiveElapsed({ startedAt, active }: { startedAt: number; active: boolean }) {
+  const now = useNow(active);
+  const elapsed = formatElapsed(now - startedAt);
+  return <span className="live-elapsed" aria-label={`Elapsed ${elapsed}`}>{elapsed}</span>;
+}
+
 export function LiveModelOutput({ job, active = true, compact = false }: { job: Job; active?: boolean; compact?: boolean }) {
   const [snapshot, setSnapshot] = useState<LiveModelSnapshot>();
   const [error, setError] = useState("");
   const [showAll, setShowAll] = useState(false);
+  // Follow mode: the notes list stays pinned to its newest note until the reader scrolls up.
+  const [following, setFollowing] = useState(true);
+  const listRef = useRef<HTMLOListElement>(null);
   const running = job.status === "running";
   const polling = running && active;
-  const now = useNow(polling);
   const listId = `live-notes-${useId()}`;
 
   useEffect(() => {
     setSnapshot(undefined);
     setError("");
     setShowAll(false);
+    setFollowing(true);
   }, [job.id]);
 
   useEffect(() => {
@@ -158,7 +186,6 @@ export function LiveModelOutput({ job, active = true, compact = false }: { job: 
   const stage = snapshot?.stage ?? job.progress?.stage;
   const attempt = snapshot?.attempt ?? job.attempts;
   const startedAt = snapshot?.startedAt ?? job.updatedAt ?? job.createdAt;
-  const elapsed = running ? formatElapsed(now - startedAt) : undefined;
 
   const findingCount = draft.findings.length;
   const headline = state === "complete"
@@ -199,6 +226,12 @@ export function LiveModelOutput({ job, active = true, compact = false }: { job: 
   const showNotes = items.length > 0 || state === "analyzing";
   const shownFiles = files.slice(0, compact ? 3 : 6);
 
+  // Keep the newest note in view while following; new notes and expanding the list both land at the bottom.
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (following && list) list.scrollTop = list.scrollHeight;
+  }, [following, visibleItems.length, latestKey]);
+
   return (
     <section className={`live-model${compact ? " live-model-compact" : ""}`} aria-label="Live model output" data-state={state} data-phase={phase}>
       <header className="live-model-head">
@@ -209,7 +242,7 @@ export function LiveModelOutput({ job, active = true, compact = false }: { job: 
       <div className="live-now" data-state={state}>
         <div className="live-now-line">
           <p className="live-model-state" role="status">{headline}</p>
-          {elapsed !== undefined && <span className="live-elapsed" aria-label={`Elapsed ${elapsed}`}>{elapsed}</span>}
+          {running && <LiveElapsed startedAt={startedAt} active={polling} />}
         </div>
         {context && <p className="live-model-context">{context}</p>}
         {detail && <p className={state === "error" ? "live-model-error" : "live-now-detail"}>{detail}</p>}
@@ -262,21 +295,29 @@ export function LiveModelOutput({ job, active = true, compact = false }: { job: 
           {items.length === 0 ? (
             <p className="live-notes-empty">The model is reasoning. Its complete sentences appear here; code and partial lines stay in the raw output.</p>
           ) : (
-            <ol className="live-notes-list" id={listId}>
+            <div className="live-notes-viewport">
+            <ol
+              className="live-notes-list"
+              id={listId}
+              ref={listRef}
+              tabIndex={0}
+              aria-label="Model notes, newest last"
+              onScroll={(event) => {
+                const list = event.currentTarget;
+                setFollowing(list.scrollHeight - list.scrollTop - list.clientHeight < 24);
+              }}
+            >
               {visibleItems.map((item) => (
-                item.kind === "repair" ? (
-                  <li key={item.key} className="live-note live-note-repair">
-                    <span className="live-note-time">{formatClock(item.at - startedAt)}</span>
-                    <span className="live-note-text">Repair attempt {item.attempt} started</span>
-                  </li>
-                ) : (
-                  <li key={item.key} className="live-note" data-latest={item.key === latestKey && notesLive ? "true" : undefined}>
-                    <span className="live-note-time">{formatClock(item.at - startedAt)}</span>
-                    <span className="live-note-text"><NoteText text={item.text} /></span>
-                  </li>
-                )
+                <NoteRow key={item.key} item={item} startedAt={startedAt} latest={item.key === latestKey && notesLive} />
               ))}
             </ol>
+            {!following && (
+              <button type="button" className="live-notes-jump" onClick={() => setFollowing(true)}>
+                Jump to latest
+                <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14"><path d="M4 6l4 4 4-4" /></svg>
+              </button>
+            )}
+            </div>
           )}
           {shownFiles.length > 0 && (
             <p className="live-files">

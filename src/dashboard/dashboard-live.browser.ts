@@ -359,3 +359,36 @@ test("the PR overview links to the Live tab instead of embedding the model outpu
   await expect(page.getByRole("tab", { name: "Live" })).toHaveAttribute("aria-selected", "true");
   await expect(page.locator("#live-panel-demo-1").getByRole("heading", { name: "Live model output" })).toBeVisible();
 });
+
+test("expanded model notes stay in view, follow the newest note, and can jump back to it", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const lines = Array.from({ length: 60 }, (_, index) => `The idempotency key is rebuilt on attempt ${index}, so this order may be charged twice.`);
+  let count = 20;
+  const panel = await openLive(page, () => {
+    count = Math.min(lines.length, count + 1);
+    return snapshot({ phase: "reasoning", reasoning: `${lines.slice(0, count).join("\n")}\nStill reading` });
+  });
+
+  const toggle = panel.getByRole("button", { name: /^Model notes/ });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  const list = panel.locator(".live-notes-list");
+  const atBottom = () => list.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight < 2);
+  await expect.poll(atBottom).toBe(true);
+  const newest = await panel.locator(".live-note").last().boundingBox();
+  const viewport = await list.boundingBox();
+  expect(newest!.y + newest!.height).toBeLessThanOrEqual(viewport!.y + viewport!.height + 1);
+
+  // Reading older notes stops the follow and offers a way back to the newest.
+  await list.evaluate((node) => { node.scrollTop = 0; });
+  const jump = panel.getByRole("button", { name: "Jump to latest" });
+  await expect(jump).toBeVisible();
+  const notesAtScroll = await panel.locator(".live-note").count();
+  await page.waitForTimeout(1500);
+  expect(await panel.locator(".live-note").count()).toBeGreaterThan(notesAtScroll);
+  expect(await list.evaluate((node) => node.scrollTop)).toBe(0);
+
+  await jump.click();
+  await expect(jump).toBeHidden();
+  await expect.poll(atBottom).toBe(true);
+});
