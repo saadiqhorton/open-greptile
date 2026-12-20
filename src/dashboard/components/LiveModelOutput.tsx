@@ -1,11 +1,15 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { errorMessage, request } from "../api";
 import type { Job, LiveModelSnapshot } from "../api";
 import { severityLabel } from "../format";
-import { buildLiveDraft, formatElapsed } from "../live-trace";
+import { buildLiveDraft, digestReasoning, formatClock, formatElapsed, noteSegments } from "../live-trace";
 import { reviewStepSummary } from "../review-steps";
 
 const POLL_MS = 600;
+/** Newest notes shown before "Show earlier notes"; the rest stay one click away, never in a nested scroller. */
+const RECENT_NOTES = 5;
+const RECENT_NOTES_COMPACT = 3;
+const MAX_NOTES = 300;
 
 function useNow(active: boolean) {
   const [now, setNow] = useState(() => Date.now());
@@ -25,13 +29,62 @@ const STATE_LABELS: Record<LiveState, string> = {
   analyzing: "Analyzing",
   drafting: "Drafting",
   repair: "Repairing",
-  complete: "Complete",
-  error: "Unavailable",
+  complete: "Finished",
+  error: "Reconnecting",
 };
+
+type TimelineItem =
+  | { kind: "note"; key: string; text: string; at: number }
+  | { kind: "repair"; key: string; attempt: number; at: number };
+
+/**
+ * Keeps every readable note seen during this run. The worker only holds the
+ * newest 8,000 characters, so notes that scroll out of that window stay here.
+ * Times are when this dashboard first received the note.
+ */
+function useTimeline(jobId: string, reasoning: string, truncated: boolean, repairAttempt: number) {
+  const store = useRef<{ jobId: string; seen: Set<string>; items: TimelineItem[]; repair: number }>({
+    jobId, seen: new Set(), items: [], repair: 0,
+  });
+  const [items, setItems] = useState<TimelineItem[]>([]);
+  const digest = useMemo(() => digestReasoning(reasoning, { truncated }), [reasoning, truncated]);
+
+  useEffect(() => {
+    const state = store.current;
+    if (state.jobId !== jobId) {
+      store.current = { jobId, seen: new Set(), items: [], repair: 0 };
+      setItems([]);
+      return;
+    }
+    const now = Date.now();
+    let changed = false;
+    if (repairAttempt > state.repair) {
+      state.repair = repairAttempt;
+      state.seen = new Set();
+      state.items.push({ kind: "repair", key: `repair-${repairAttempt}`, attempt: repairAttempt, at: now });
+      changed = true;
+    }
+    for (const text of digest.notes) {
+      if (state.seen.has(text)) continue;
+      state.seen.add(text);
+      state.items.push({ kind: "note", key: `${state.repair}-${state.items.length}`, text, at: now });
+      changed = true;
+    }
+    if (state.items.length > MAX_NOTES) state.items.splice(0, state.items.length - MAX_NOTES);
+    if (changed) setItems([...state.items]);
+  }, [jobId, digest, repairAttempt]);
+
+  return { items, files: digest.files };
+}
+
+function NoteText({ text }: { text: string }) {
+  return <>{noteSegments(text).map((part, index) => part.code ? <code key={index}>{part.text}</code> : <span key={index}>{part.text}</span>)}</>;
+}
 
 export function LiveModelOutput({ job, active = true, compact = false }: { job: Job; active?: boolean; compact?: boolean }) {
   const [snapshot, setSnapshot] = useState<LiveModelSnapshot>();
   const [error, setError] = useState("");
+  const [showAll, setShowAll] = useState(false);
   const running = job.status === "running";
   const polling = running && active;
   const now = useNow(polling);
@@ -39,6 +92,7 @@ export function LiveModelOutput({ job, active = true, compact = false }: { job: 
   useEffect(() => {
     setSnapshot(undefined);
     setError("");
+    setShowAll(false);
   }, [job.id]);
 
   useEffect(() => {
@@ -70,12 +124,14 @@ export function LiveModelOutput({ job, active = true, compact = false }: { job: 
 
   const reasoningRaw = snapshot?.reasoning ?? "";
   const contentRaw = snapshot?.content ?? "";
+  const truncated = snapshot?.truncated ?? false;
+  const repairAttempt = snapshot?.repairAttempt ?? 0;
   const draft = useMemo(() => buildLiveDraft(contentRaw), [contentRaw]);
+  const { items, files } = useTimeline(job.id, reasoningRaw, truncated, repairAttempt);
   const rawChars = reasoningRaw.length + contentRaw.length;
   const hasOutput = rawChars > 0;
 
   const phase = snapshot?.phase ?? (contentRaw ? "content" : reasoningRaw ? "reasoning" : "waiting");
-  const repairAttempt = snapshot?.repairAttempt ?? 0;
   const repairing = running && phase === "repairing" && repairAttempt > 0;
   const state: LiveState = !running
     ? "complete"
@@ -88,108 +144,115 @@ export function LiveModelOutput({ job, active = true, compact = false }: { job: 
           : phase === "content"
             ? "drafting"
             : "waiting";
-  const stateLabel = STATE_LABELS[state];
 
   const stage = snapshot?.stage ?? job.progress?.stage;
-  const stageSummary = reviewStepSummary(stage);
   const attempt = snapshot?.attempt ?? job.attempts;
   const startedAt = snapshot?.startedAt ?? job.updatedAt ?? job.createdAt;
   const elapsed = running ? formatElapsed(now - startedAt) : undefined;
-  const stageElapsed = running && snapshot?.stageStartedAt !== undefined
-    ? formatElapsed(now - snapshot.stageStartedAt)
-    : undefined;
 
-  const streamActivity = state === "error"
-    ? "Stream unavailable"
-    : state === "complete"
-      ? hasOutput ? "Stream ended" : "No stream"
+  const findingCount = draft.findings.length;
+  const headline = state === "complete"
+    ? hasOutput ? "Model output ended" : "This review is not running"
+    : state === "error"
+      ? "Lost contact with the worker"
       : state === "repair"
-        ? "Waiting for corrected response"
-        : contentRaw
-          ? `Draft ${contentRaw.length.toLocaleString()} chars${reasoningRaw ? ` · reasoning ${reasoningRaw.length.toLocaleString()}` : ""}`
-          : reasoningRaw
-            ? `Reasoning ${reasoningRaw.length.toLocaleString()} chars`
-            : snapshot?.active
-              ? "Stream idle"
-              : "Waiting for worker";
-  const streamActive = (state === "analyzing" || state === "drafting") && hasOutput;
+        ? "Rewriting a rejected response"
+        : state === "analyzing"
+          ? "Reading the change"
+          : state === "drafting"
+            ? findingCount > 0 ? `Writing the review · ${findingCount} ${findingCount === 1 ? "finding" : "findings"} so far` : "Writing the review"
+            : "Waiting for the model";
 
-  const statusMessage = !running
-    ? hasOutput ? "Live output ended; this review is no longer running." : "This review is not running."
-    : error
-      ? "Live model output is unavailable."
-      : repairing
-        ? `Repair attempt ${repairAttempt}: the previous response was rejected by validation; rewriting the review…`
-        : phase === "reasoning"
-          ? "Analyzing the change…"
-          : phase === "content"
-            ? "Writing the review draft…"
-            : snapshot?.active
-              ? `Waiting for model output${stageSummary ? ` during: ${stageSummary}` : ""}…`
-              : "Waiting for model output from the worker…";
+  const detail = state === "error"
+    ? `${error.replace(/\.$/, "")}. Retrying automatically.`
+    : state === "repair"
+      ? `Validation rejected the last response, so the model is on repair attempt ${repairAttempt}.`
+      : state === "waiting"
+        ? snapshot?.active ? `Its output appears here as soon as it starts${reviewStepSummary(stage) ? ` (now on ${reviewStepSummary(stage)!.toLowerCase()})` : ""}.` : "Waiting for the worker to start streaming."
+        : state === "complete" && hasOutput
+          ? "This review is no longer running."
+          : undefined;
 
-  const repairSuffix = repairAttempt > 0 ? ` · repair attempt ${repairAttempt}` : "";
+  // The progress list beside this panel already names the stage; only add what it does not show.
+  const context = [
+    attempt !== undefined && attempt > 1 ? `Attempt ${attempt}` : undefined,
+    repairAttempt > 0 ? `repair ${repairAttempt}` : undefined,
+  ].filter(Boolean).join(" · ");
+
+  // Once the draft is streaming it is the main content; earlier notes step back.
+  const limit = compact || draft.hasContent ? RECENT_NOTES_COMPACT : RECENT_NOTES;
+  const hidden = showAll ? 0 : Math.max(0, items.length - limit);
+  const visibleItems = items.slice(hidden);
+  const latestKey = items.at(-1)?.key;
+  const notesLive = state === "analyzing";
+  const showNotes = items.length > 0 || state === "analyzing";
+  const shownFiles = files.slice(0, compact ? 3 : 6);
 
   return (
     <section className={`live-model${compact ? " live-model-compact" : ""}`} aria-label="Live model output" data-state={state} data-phase={phase}>
-      <div className="live-model-heading">
+      <header className="live-model-head">
         <h4>Live model output</h4>
-        <span className="live-model-status" data-state={state}>{stateLabel}</span>
+        <span className="live-model-status" data-state={state}>{STATE_LABELS[state]}</span>
+      </header>
+
+      <div className="live-now" data-state={state}>
+        <div className="live-now-line">
+          <p className="live-model-state" role="status">{headline}</p>
+          {elapsed !== undefined && <span className="live-elapsed" aria-label={`Elapsed ${elapsed}`}>{elapsed}</span>}
+        </div>
+        {context && <p className="live-model-context">{context}</p>}
+        {detail && <p className={state === "error" ? "live-model-error" : "live-now-detail"}>{detail}</p>}
       </div>
 
-      <div className="live-status-card" data-state={state}>
-        <p className="live-model-state" role="status">{statusMessage}</p>
-        <dl className="live-telemetry live-model-context" aria-label="Live review telemetry">
-          <div>
-            <dt>Stage</dt>
-            <dd className="live-model-stage">{stageSummary ?? "Waiting for stage update"}</dd>
-          </div>
-          {elapsed !== undefined && (
-            <div>
-              <dt>Elapsed</dt>
-              <dd className="live-model-meta">{elapsed}</dd>
-            </div>
-          )}
-          {stageElapsed !== undefined && (
-            <div>
-              <dt>Stage time</dt>
-              <dd className="live-model-meta">{stageElapsed}</dd>
-            </div>
-          )}
-          {attempt !== undefined && (
-            <div>
-              <dt>Attempt</dt>
-              <dd className="live-model-meta">{attempt}</dd>
-            </div>
-          )}
-          {repairAttempt > 0 && (
-            <div>
-              <dt>Repair</dt>
-              <dd className="live-model-meta">{repairAttempt}</dd>
-            </div>
-          )}
-          <div>
-            <dt>Stream</dt>
-            <dd className="live-model-meta live-stream-activity" data-active={streamActive}>{streamActivity}</dd>
-          </div>
-        </dl>
-      </div>
+      {shownFiles.length > 0 && (
+        <p className="live-files">
+          <span>Mentioned</span>
+          {shownFiles.map((file) => <code key={file} title={file}>{file.split("/").at(-1)}</code>)}
+        </p>
+      )}
 
-      <p className="live-model-note">Worker-local and unverified. Raw streams stay on this worker and are never saved to Convex.</p>
-      {error && <p className="live-model-error" role="status">Live model output unavailable: {error}</p>}
+      {showNotes && (
+        <section className="live-notes" aria-label="Model notes">
+          <h5>Model notes</h5>
+          {items.length === 0 ? (
+            <p className="live-notes-empty">The model is reasoning. Its complete sentences appear here; code and partial lines stay in the raw output.</p>
+          ) : (
+            <>
+              {hidden > 0 && (
+                <button type="button" className="live-notes-more" onClick={() => setShowAll(true)}>
+                  Show {hidden} earlier {hidden === 1 ? "note" : "notes"}
+                </button>
+              )}
+              <ol className="live-notes-list">
+                {visibleItems.map((item) => (
+                  item.kind === "repair" ? (
+                    <li key={item.key} className="live-note live-note-repair">
+                      <span className="live-note-time">{formatClock(item.at - startedAt)}</span>
+                      <span className="live-note-text">Repair attempt {item.attempt} started</span>
+                    </li>
+                  ) : (
+                    <li key={item.key} className="live-note" data-latest={item.key === latestKey && notesLive ? "true" : undefined}>
+                      <span className="live-note-time">{formatClock(item.at - startedAt)}</span>
+                      <span className="live-note-text"><NoteText text={item.text} /></span>
+                    </li>
+                  )
+                ))}
+              </ol>
+              {showAll && items.length > limit && (
+                <button type="button" className="live-notes-more" onClick={() => setShowAll(false)}>Show only recent notes</button>
+              )}
+            </>
+          )}
+        </section>
+      )}
 
       {draft.hasContent && (
         <section className="live-draft" aria-label="Live review draft">
           <div className="live-draft-heading">
             <h5>Live draft</h5>
-            <span className="live-draft-badge">Progressive · unverified</span>
+            <span className="live-draft-badge">{draft.pending && running ? "Still writing · unverified" : "Unverified until saved"}</span>
           </div>
-          {draft.summary && (
-            <div className="live-draft-summary">
-              <p className="eyebrow">Summary</p>
-              <p className="live-draft-summary-text">{draft.summary}</p>
-            </div>
-          )}
+          {draft.summary && <p className="live-draft-summary-text">{draft.summary}</p>}
           {draft.findings.length > 0 && (
             <ol className="live-draft-findings" aria-label="Draft findings">
               {draft.findings.map((finding) => {
@@ -199,19 +262,18 @@ export function LiveModelOutput({ job, active = true, compact = false }: { job: 
                   : finding.line !== undefined ? `line ${finding.line}` : undefined;
                 return (
                   <li className="live-draft-finding" key={finding.index}>
-                    {(sev || location) && (
-                      <div className="live-draft-finding-head">
-                        {sev && <span className="sev" data-severity={sev.code}>{sev.code ? `${sev.code} ${sev.word}` : sev.word}</span>}
-                        {location && <code className="live-draft-location">{location}</code>}
+                    <div className="live-draft-finding-head">
+                      {sev && <span className="sev" data-severity={sev.code}>{sev.code ? `${sev.code} ${sev.word}` : sev.word}</span>}
+                      {finding.title && <h6 className="live-draft-finding-title">{finding.title}</h6>}
+                    </div>
+                    {location && <code className="live-draft-location">{location}</code>}
+                    {finding.detail && <p className="live-draft-finding-detail">{finding.detail}</p>}
+                    {finding.suggestion && (
+                      <div className="live-draft-finding-suggestion">
+                        <span>Suggested fix</span>
+                        <pre>{finding.suggestion}</pre>
                       </div>
                     )}
-                    <div className="live-draft-finding-body">
-                      {finding.title && <h6 className="live-draft-finding-title">{finding.title}</h6>}
-                      {finding.detail && <p className="live-draft-finding-detail">{finding.detail}</p>}
-                      {finding.suggestion && (
-                        <pre className="live-draft-finding-suggestion"><b>Suggested fix</b><span>{finding.suggestion}</span></pre>
-                      )}
-                    </div>
                   </li>
                 );
               })}
@@ -220,29 +282,28 @@ export function LiveModelOutput({ job, active = true, compact = false }: { job: 
         </section>
       )}
 
-      {snapshot?.truncated && <p className="live-model-note live-model-truncated">Earlier output was trimmed to keep this preview bounded.</p>}
-
-      <details className="live-raw">
+      {hasOutput && <details className="live-raw">
         <summary>
-          <span>Raw trace &amp; reasoning</span>
+          <span>Show raw model output</span>
           <span className="live-raw-count">{rawChars.toLocaleString()} chars</span>
         </summary>
-        <div className="live-raw-body" role="region" aria-label="Full raw model trace">
+        <div className="live-raw-body" role="region" aria-label="Full raw model trace" tabIndex={0}>
+          {truncated && <p className="live-model-truncated">Earlier output was trimmed; this shows the newest 8,000 characters of each stream.</p>}
           {reasoningRaw && (
             <section className="live-raw-section" aria-label="Raw reasoning">
-              <h5>Reasoning{repairSuffix}</h5>
+              <h5>Reasoning{repairAttempt > 0 ? ` · repair attempt ${repairAttempt}` : ""}</h5>
               <pre className="live-raw-text">{reasoningRaw}</pre>
             </section>
           )}
           {contentRaw && (
             <section className="live-raw-section" aria-label="Raw model content">
-              <h5>Model content{repairSuffix}</h5>
+              <h5>Response{repairAttempt > 0 ? ` · repair attempt ${repairAttempt}` : ""}</h5>
               <pre className="live-raw-text">{contentRaw}</pre>
             </section>
           )}
-          {!reasoningRaw && !contentRaw && <p className="live-model-note">No raw output has arrived yet.</p>}
         </div>
-      </details>
+      </details>}
+      <p className="live-model-note">Unverified and worker-local. Raw output is never saved to Convex.</p>
     </section>
   );
 }

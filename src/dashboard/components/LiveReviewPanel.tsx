@@ -4,7 +4,7 @@ import { LiveModelOutput } from "./LiveModelOutput";
 
 export function LiveReviewPanel({ job }: { job: Job }) {
   const { progress } = job;
-  const activeStep = reviewSteps.findIndex(([step]) => step === progress?.stage);
+  const activeStep = job.status === "running" ? reviewSteps.findIndex(([step]) => step === progress?.stage) : -1;
   const stateText = job.status === "running"
     ? activeStep >= 0 ? reviewSteps[activeStep][1] : "Review is running. Waiting for a progress update from the worker."
     : "This review is no longer running.";

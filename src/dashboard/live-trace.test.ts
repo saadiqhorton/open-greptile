@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildLiveDraft, formatElapsed, normalizeProse } from './live-trace.ts';
+import { buildLiveDraft, digestReasoning, formatClock, formatElapsed, normalizeProse, noteSegments } from './live-trace.ts';
 
 describe('live trace prose buffering', () => {
   it('holds back partial words and sentences until a safe boundary', () => {
@@ -172,5 +172,66 @@ describe('live trace elapsed formatting', () => {
     expect(formatElapsed(12_400)).toBe('12s');
     expect(formatElapsed(65_000)).toBe('1m 05s');
     expect(formatElapsed(3_660_000)).toBe('1h 01m');
+  });
+});
+
+describe('reasoning digest', () => {
+  // Shape copied from a real run: prose, fenced test code, escaped strings and a half-written tail.
+  const reasoning = [
+    'Now I need to check how `markdownToHtml` escapes HTML in src/report/html-report.ts.',
+    '',
+    'In `html-report.test.ts`:',
+    '',
+    '```ts',
+    'it("renders headings, paragraphs, and lists", () => {',
+    '  const html = markdownToHtml(',
+    '    "# RESQ PROJECT RESCUE REPORT\\n\\n## 1. WHAT THIS PROJECT IS\\nA project.",',
+    '  );',
+    '```',
+    '',
+    'Inline test:',
+    '`markdownToHtml("Use `npm test` and **bold** text.\\n\\n```ts\\nconst x = 1 < 2;\\n```")`',
+    'line0 paragraph.push "Use `npm test` and **bold** text."; blank flush. renderInline: split on code -> parts ["Use ",',
+    'XSS test: `# Report\\n\\n<script>alert(\'xss\')</script>`',
+    '- The escape runs **before** bold replacement, so `<` is safe.',
+    'So the renderer looks correct. Next I will check the',
+  ].join('\n');
+
+  it('keeps only complete prose lines and drops code, escapes and the unfinished tail', () => {
+    const { notes, files } = digestReasoning(reasoning);
+    expect(notes).toEqual([
+      'Now I need to check how `markdownToHtml` escapes HTML in src/report/html-report.ts.',
+      'In `html-report.test.ts`',
+      'The escape runs before bold replacement, so `<` is safe.',
+      'So the renderer looks correct.',
+    ]);
+    expect(files).toEqual(['html-report.test.ts', 'src/report/html-report.ts']);
+    for (const note of notes) {
+      expect(note).not.toContain('\\n');
+      expect(note).not.toContain('```');
+    }
+  });
+
+  it('skips the clipped head of a truncated window', () => {
+    const { notes } = digestReasoning('ing the retry path and then\n\nThe ledger write is idempotent.\n', { truncated: true });
+    expect(notes).toEqual(['The ledger write is idempotent.']);
+    expect(digestReasoning('only one clipped paragraph.', { truncated: true }).notes).toEqual([]);
+  });
+
+  it('shortens overlong lines at a sentence boundary or drops them', () => {
+    const sentence = 'The retry path reuses the order id as the idempotency key for every attempt.';
+    const long = `${sentence} ${sentence} ${sentence} ${sentence}`;
+    const [note] = digestReasoning(`${long}\n`).notes;
+    expect(note!.endsWith('attempt. …')).toBe(true);
+    expect(note!.length).toBeLessThanOrEqual(284);
+    expect(digestReasoning(`${'word '.repeat(80)}\n`).notes).toEqual([]);
+  });
+
+  it('splits inline code for rendering and formats timeline clocks', () => {
+    expect(noteSegments('Check `retry.ts` now')).toEqual([
+      { code: false, text: 'Check ' }, { code: true, text: 'retry.ts' }, { code: false, text: ' now' },
+    ]);
+    expect(formatClock(0)).toBe('0:00');
+    expect(formatClock(114_000)).toBe('1:54');
   });
 });

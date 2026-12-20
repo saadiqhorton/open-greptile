@@ -6,8 +6,8 @@
  * as they are stable, while raw JSON tokens and unfinished sentence fragments are
  * never shown. Cumulative snapshots always produce the same draft.
  *
- * Reasoning is intentionally not surfaced here as prose: the UI only reports that
- * the model is analyzing, and keeps the raw stream behind a disclosure.
+ * Reasoning is reduced to readable notes by digestReasoning; the raw stream stays
+ * behind a disclosure.
  */
 
 export interface StableProse {
@@ -353,6 +353,112 @@ export function buildLiveDraft(contentRaw: string): LiveDraft {
   };
 }
 
+/**
+ * Readable notes from the model's reasoning stream.
+ *
+ * Reasoning is a raw scratchpad: code fences, half-written snippets, escaped
+ * strings and an unfinished trailing sentence. A note is only ever a complete
+ * line (or complete sentences of a line) of prose the model actually wrote,
+ * with markdown markers removed. Anything that looks like code is skipped, never
+ * rewritten, so the notes stay a faithful subset of the raw text.
+ */
+export interface ReasoningDigest {
+  notes: string[];
+  files: string[];
+}
+
+const NOTE_MAX_CHARS = 280;
+const FENCE = /^\s*(```|~~~)/;
+const CODE_START = /^(?:const|let|var|function|import|export|return|await|async|class|interface|type|def|elif|fn|pub|if\s*\(|for\s*\(|while\s*\(|switch\s*\(|it\(|test\(|describe\(|expect\(|[}\])]|<\/?[a-zA-Z!]|\/\/|\/\*|#include|\$ )/;
+const FILE_PATH = /(?<![\w@/.-])((?:[\w.-]+\/)*[\w-][\w.-]*\.(?:tsx?|jsx?|mjs|cjs|py|go|rs|java|kt|swift|rb|php|cs|c|cc|cpp|h|hpp|vue|svelte|css|scss|html|md|mdx|json|ya?ml|toml|sql|sh))(?![\w/-])/g;
+
+function looksLikeCode(line: string) {
+  if (CODE_START.test(line)) return true;
+  // Escaped newlines/tabs/quotes mean the model is quoting string literals.
+  if (/\\[ntr"']/.test(line)) return true;
+  if ((line.match(/`/g)?.length ?? 0) % 2 === 1) return true;
+  const prose = line.replace(/`[^`]*`/g, "x");
+  // Unbalanced brackets or quotes mean the line is a fragment of a larger snippet.
+  for (const [open, close] of [["(", ")"], ["[", "]"], ["{", "}"]] as const) {
+    if (prose.split(open).length !== prose.split(close).length) return true;
+  }
+  if ((prose.match(/"/g)?.length ?? 0) % 2 === 1 || /->|=>/.test(prose)) return true;
+  const symbols = prose.match(/[{}[\]();=<>|&$\\]/g)?.length ?? 0;
+  return symbols / Math.max(prose.length, 1) > 0.05 || /;\s*$/.test(prose);
+}
+
+function cleanMarkdown(line: string) {
+  return line
+    .trim()
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/^(?:[-*+•]|\d{1,3}[.)])\s+/, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .trim()
+    .replace(/:$/, "")
+    .trim();
+}
+
+/** A line becomes one note; an overlong line keeps only its leading complete sentences. */
+function toNote(line: string) {
+  if (line.length <= NOTE_MAX_CHARS) return line;
+  let note = "";
+  for (const match of line.matchAll(/[^.!?…]+[.!?…]+(?:["'”’)\]]*)(?=\s|$)/g)) {
+    const next = `${note}${match[0]}`;
+    if (next.trim().length > NOTE_MAX_CHARS) break;
+    note = next;
+  }
+  return note.trim() ? `${note.trim()} …` : undefined;
+}
+
+export function digestReasoning(raw: string, { truncated = false }: { truncated?: boolean } = {}): ReasoningDigest {
+  let text = normalizeNewlines(raw);
+  if (truncated) {
+    // The worker drops the oldest text, so the window can start mid-sentence or mid-fence.
+    const paragraph = text.indexOf("\n\n");
+    text = paragraph >= 0 ? text.slice(paragraph + 2) : "";
+  }
+  // Only complete lines, plus complete sentences of the line still being written.
+  const lastNewline = text.lastIndexOf("\n");
+  const tail = text.slice(lastNewline + 1);
+  const tailCut = lastSentenceCut(tail);
+  const stable = text.slice(0, lastNewline + 1) + tail.slice(0, tailCut);
+
+  const notes: string[] = [];
+  const fileOrder: string[] = [];
+  let inFence = false;
+  for (const rawLine of stable.split("\n")) {
+    if (FENCE.test(rawLine)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const line = cleanMarkdown(rawLine);
+    if (!line || looksLikeCode(line)) continue;
+    const files = [...line.matchAll(FILE_PATH)].map((match) => match[1]!);
+    const words = line.replace(/`[^`]*`/g, "x").split(/\s+/).filter(Boolean).length;
+    if (words < 3 && files.length === 0) continue;
+    const note = toNote(line);
+    if (!note) continue;
+    notes.push(note);
+    for (const file of files) {
+      const existing = fileOrder.indexOf(file);
+      if (existing >= 0) fileOrder.splice(existing, 1);
+      fileOrder.push(file);
+    }
+  }
+  return { notes, files: fileOrder.reverse() };
+}
+
+/** Splits a note into plain text and `inline code` runs for rendering. */
+export function noteSegments(note: string) {
+  return note.split(/(`[^`]+`)/).filter(Boolean).map((part) => (
+    part.startsWith("`") && part.endsWith("`") && part.length > 2
+      ? { code: true, text: part.slice(1, -1) }
+      : { code: false, text: part }
+  ));
+}
+
 export function formatElapsed(milliseconds: number) {
   const totalSeconds = Math.max(0, Math.floor(milliseconds / 1000));
   const hours = Math.floor(totalSeconds / 3600);
@@ -361,4 +467,11 @@ export function formatElapsed(milliseconds: number) {
   if (hours > 0) return `${hours}h ${String(minutes).padStart(2, "0")}m`;
   if (minutes > 0) return `${minutes}m ${String(seconds).padStart(2, "0")}s`;
   return `${seconds}s`;
+}
+
+/** Compact m:ss clock for timeline offsets. */
+export function formatClock(milliseconds: number) {
+  const totalSeconds = Math.max(0, Math.floor(milliseconds / 1000));
+  const minutes = Math.floor(totalSeconds / 60);
+  return `${minutes}:${String(totalSeconds % 60).padStart(2, "0")}`;
 }
