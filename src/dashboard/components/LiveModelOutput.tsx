@@ -42,22 +42,67 @@ type TimelineItem =
  * newest 8,000 characters, so notes that scroll out of that window stay here.
  * Times are when this dashboard first received the note.
  */
+interface TimelineStore {
+  jobId: string;
+  seen: Set<string>;
+  items: TimelineItem[];
+  repair: number;
+  seq: number;
+}
+
+const TIMELINE_KEY = "open-greptile:live-notes:";
+
+/**
+ * The worker only keeps the newest part of the stream, so a refresh would lose the
+ * earlier notes. The notes this tab has already seen are kept in sessionStorage per
+ * review; storage that is blocked or full just means they are not restored.
+ */
+function restoreTimeline(jobId: string): TimelineStore {
+  let items: TimelineItem[] = [];
+  let repair = 0;
+  let seq = 0;
+  try {
+    const raw = window.sessionStorage.getItem(TIMELINE_KEY + jobId);
+    const parsed = raw ? JSON.parse(raw) as { items?: unknown; repair?: unknown; seq?: unknown } : undefined;
+    if (parsed && Array.isArray(parsed.items) && typeof parsed.repair === "number" && typeof parsed.seq === "number") {
+      items = parsed.items as TimelineItem[];
+      repair = parsed.repair;
+      seq = parsed.seq;
+    }
+  } catch {
+    items = [];
+  }
+  // Only notes after the last repair marker count as seen for the current attempt.
+  const seen = new Set<string>();
+  for (let index = items.length - 1; index >= 0; index--) {
+    const item = items[index];
+    if (item.kind === "repair") break;
+    seen.add(item.text);
+  }
+  return { jobId, seen, items, repair, seq };
+}
+
+function saveTimeline(state: TimelineStore) {
+  try {
+    window.sessionStorage.setItem(TIMELINE_KEY + state.jobId, JSON.stringify({ items: state.items, repair: state.repair, seq: state.seq }));
+  } catch {
+    // Storage can be full or blocked; the timeline still works for this visit.
+  }
+}
+
 function useTimeline(jobId: string, reasoning: string, truncated: boolean, repairAttempt: number) {
-  const store = useRef<{ jobId: string; seen: Set<string>; items: TimelineItem[]; repair: number }>({
-    jobId, seen: new Set(), items: [], repair: 0,
-  });
-  const [items, setItems] = useState<TimelineItem[]>([]);
+  const store = useRef<TimelineStore | undefined>(undefined);
+  const [items, setItems] = useState<TimelineItem[]>(() => restoreTimeline(jobId).items);
   const digest = useMemo(() => digestReasoning(reasoning, { truncated }), [reasoning, truncated]);
 
   useEffect(() => {
-    const state = store.current;
-    if (state.jobId !== jobId) {
-      store.current = { jobId, seen: new Set(), items: [], repair: 0 };
-      setItems([]);
-      return;
-    }
-    const now = Date.now();
     let changed = false;
+    if (!store.current || store.current.jobId !== jobId) {
+      store.current = restoreTimeline(jobId);
+      changed = true;
+    }
+    const state = store.current;
+    const now = Date.now();
     if (repairAttempt > state.repair) {
       state.repair = repairAttempt;
       state.seen = new Set();
@@ -67,11 +112,14 @@ function useTimeline(jobId: string, reasoning: string, truncated: boolean, repai
     for (const text of digest.notes) {
       if (state.seen.has(text)) continue;
       state.seen.add(text);
-      state.items.push({ kind: "note", key: `${state.repair}-${state.items.length}`, text, at: now });
+      state.items.push({ kind: "note", key: `${state.repair}-${state.seq++}`, text, at: now });
       changed = true;
     }
     if (state.items.length > MAX_NOTES) state.items.splice(0, state.items.length - MAX_NOTES);
-    if (changed) setItems([...state.items]);
+    if (changed) {
+      setItems([...state.items]);
+      saveTimeline(state);
+    }
   }, [jobId, digest, repairAttempt]);
 
   return { items, files: digest.files };
