@@ -537,7 +537,10 @@ test("PR overview screenshots open an accessible zoomable viewer and return focu
 
   // Keyboard Enter opens a comment screenshot; Escape closes it and restores focus.
   const commentShot = overview.getByRole("img", { name: "Comment screenshot" });
+  // The trigger is only focusable once its effect has run, so wait for that before focusing it.
+  await expect(commentShot).toHaveAttribute("tabindex", "0");
   await commentShot.focus();
+  await expect(commentShot).toBeFocused();
   await page.keyboard.press("Enter");
   const commentViewer = page.getByRole("dialog", { name: "Screenshot: Comment screenshot" });
   await expect(commentViewer).toBeVisible();
@@ -557,6 +560,7 @@ test("PR overview screenshots open an accessible zoomable viewer and return focu
   // At phone width the dialog stays inside the viewport and the page does not scroll sideways.
   await page.setViewportSize({ width: 375, height: 800 });
   await commentShot.focus();
+  await expect(commentShot).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(commentViewer).toBeVisible();
   const box = (await commentViewer.boundingBox())!;
