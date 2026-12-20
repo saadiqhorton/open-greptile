@@ -336,6 +336,7 @@ async function readModelStream(provider: Provider, result: Response, onModelText
       if (value.error !== undefined) throw streamError(provider, value.error);
       if (value.done !== undefined) lastDone = value.done;
       const message = isRecord(value.message) ? value.message : undefined;
+      if (message && typeof message.thinking === "string" && message.thinking) onModelText(message.thinking);
       if (message && typeof message.content === "string") {
         seen = true;
         emit(message.content);
@@ -348,6 +349,7 @@ async function readModelStream(provider: Provider, result: Response, onModelText
 
   if (provider.kind === "openai-compatible") {
     let finishReason: unknown;
+    let sawReasoning = false;
     await readSseEvents(body, (data) => {
       if (!data.trim() || data === "[DONE]") return;
       let event: unknown;
@@ -362,11 +364,18 @@ async function readModelStream(provider: Provider, result: Response, onModelText
       const choice = isRecord(choices[0]) ? choices[0] : undefined;
       if (typeof choice?.finish_reason === "string") finishReason = choice.finish_reason;
       const delta = isRecord(choice?.delta) ? choice.delta : undefined;
+      const reasoning = typeof delta?.reasoning_content === "string" ? delta.reasoning_content
+        : typeof delta?.reasoning === "string" ? delta.reasoning : undefined;
+      if (reasoning) {
+        sawReasoning = true;
+        onModelText(reasoning);
+      }
       let content: string | undefined;
       if (typeof delta?.content === "string") content = delta.content;
       else if (Array.isArray(delta?.content)) content = delta.content.map((part) => isRecord(part) && typeof part.text === "string" ? part.text : "").join("");
       else if (!seen && isRecord(choice?.message) && typeof choice.message.content === "string") content = choice.message.content;
       if (content !== undefined) {
+        if (!seen && sawReasoning) onModelText("\n\n");
         seen = true;
         emit(content);
       }
@@ -390,6 +399,14 @@ async function readModelStream(provider: Provider, result: Response, onModelText
       if (!isRecord(event)) throw new InvalidModelResponse("the openai response had an invalid envelope");
       if (event.error !== undefined) throw streamError(provider, event.error);
       const type = typeof event.type === "string" ? event.type : "";
+      if (type === "response.reasoning_summary_text.delta" && typeof event.delta === "string") {
+        onModelText(event.delta);
+        return;
+      }
+      if ((type === "response.reasoning_text.delta" || type === "response.reasoning.delta") && typeof event.delta === "string") {
+        onModelText(event.delta);
+        return;
+      }
       if (type === "response.output_text.delta" && typeof event.delta === "string") {
         seen = true;
         emit(event.delta);
@@ -440,6 +457,10 @@ async function readModelStream(provider: Provider, result: Response, onModelText
       if (event.type === "content_block_start" && isRecord(event.content_block) && event.content_block.type === "text" && typeof event.content_block.text === "string") {
         seen = true;
         emit(event.content_block.text);
+        return;
+      }
+      if (event.type === "content_block_delta" && isRecord(event.delta) && event.delta.type === "thinking_delta" && typeof event.delta.thinking === "string") {
+        onModelText(event.delta.thinking);
         return;
       }
       if (event.type === "content_block_delta" && isRecord(event.delta) && event.delta.type === "text_delta" && typeof event.delta.text === "string") {

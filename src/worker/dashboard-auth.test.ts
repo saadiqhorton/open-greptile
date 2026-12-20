@@ -298,6 +298,17 @@ describe('first-run signup in the browser', () => {
     const dashboard = await call(worker!.port, '/?page=settings', { headers: { cookie } });
     expect([200, 503]).toContain(dashboard.status); // 503 only when dist/ was never built
     expect(dashboard.status).not.toBe(303);
+    if (dashboard.status === 200) expect(dashboard.headers['cache-control']).toBe('no-store');
+    const missingAsset = await call(worker!.port, '/assets/index-nothere.js', { headers: { cookie } });
+    expect(missingAsset.status).toBe(404);
+    if (existsSync('dist/index.html')) {
+      const asset = /src="(\/assets\/index-[^"]+\.js)"/.exec(readFileSync('dist/index.html', 'utf8'))?.[1];
+      if (asset) {
+        const builtAsset = await call(worker!.port, asset, { headers: { cookie } });
+        expect(builtAsset.status).toBe(200);
+        expect(builtAsset.headers['cache-control']).toContain('immutable');
+      }
+    }
   });
 
   it('uses the code once and refuses setup once an account exists', async () => {

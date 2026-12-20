@@ -240,6 +240,24 @@ describe('streaming model text', () => {
     expect(chunks.join('')).toBe(raw);
   });
 
+  it('shows openai-compatible reasoning deltas while waiting for the final JSON', async () => {
+    const raw = JSON.stringify(validReview);
+    const { provider } = await httpProvider({ kind: 'openai-compatible', model: 'fixture' }, (_body, _index, outgoing) => {
+      outgoing.writeHead(200, { 'content-type': 'text/event-stream' });
+      for (const thought of ['Inspecting ', 'the changed return type.']) {
+        outgoing.write(`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: thought } }] })}\n\n`);
+      }
+      for (const part of [raw.slice(0, 15), raw.slice(15)]) {
+        outgoing.write(`data: ${JSON.stringify({ choices: [{ delta: { content: part } }] })}\n\n`);
+      }
+      outgoing.end(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
+    });
+    const chunks: string[] = [];
+    const result = await modelReview(provider, '{"patches":[]}', undefined, { onModelText: (text) => chunks.push(text) });
+    expect(result).toEqual(validReview);
+    expect(chunks.join('')).toBe('Inspecting the changed return type.\n\n' + raw);
+  });
+
   it('streams ollama NDJSON deltas and preserves the done:false truncation error', async () => {
     const raw = JSON.stringify(validReview);
     const { provider, requests } = await httpProvider({ kind: 'ollama', model: 'fixture' }, (_body, _index, outgoing) => {

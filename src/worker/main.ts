@@ -685,10 +685,15 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (asset !== dist && !asset.startsWith(dist + sep)) return respond(res, 404, { error: 'route_not_found' });
   const info = await stat(asset).catch(() => null);
   if (openAsset && !info?.isFile()) return respond(res, 404, { error: 'route_not_found' });
-  const file = info?.isFile() ? asset : resolve(dist, 'index.html');
+  if (url.pathname.startsWith('/assets/') && !info?.isFile()) return respond(res, 404, { error: 'route_not_found' });
+  const indexFile = resolve(dist, 'index.html');
+  const file = info?.isFile() ? asset : indexFile;
   const body = await readFile(file).catch(() => null);
   if (!body) return respond(res, 503, { error: 'dashboard_build_missing' });
-  res.writeHead(200, { 'content-type': contentTypes[extname(file)] ?? 'application/octet-stream' });
+  res.writeHead(200, {
+    'content-type': contentTypes[extname(file)] ?? 'application/octet-stream',
+    'cache-control': file === indexFile ? 'no-store' : 'private, max-age=31536000, immutable',
+  });
   res.end(body);
 }
 
