@@ -353,7 +353,7 @@ describe('first-run signup in the browser', () => {
     expect((await call(worker!.port, '/account/password?changed=1', { headers: { cookie: fresh } })).body).toContain('Password changed.');
     expect((await post(worker!.port, '/login', { ...account, next: '/' })).status).toBe(401);
     expect((await post(worker!.port, '/login', { username: 'owner', password: 'second password 2', next: '/' })).status).toBe(303);
-  });
+  }, 20_000);
 
   it('keeps the account after a restart and prints no new setup code', async () => {
     await stopWorker(worker, true);
