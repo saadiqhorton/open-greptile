@@ -131,12 +131,18 @@ function repository() {
 async function fakeProvider(respond: (input: { context?: Array<{ path: string }> }) => object) {
   const inputs: Array<{ context?: Array<{ path: string; content?: string }> }> = [];
   const server = createServer(async (incoming, outgoing) => {
-    const chunks = [];
-    for await (const chunk of incoming) chunks.push(chunk);
-    const input = JSON.parse(JSON.parse(Buffer.concat(chunks).toString()).messages.at(-1).content);
-    inputs.push(input);
-    outgoing.setHeader('content-type', 'application/json');
-    outgoing.end(JSON.stringify({ message: { content: JSON.stringify(respond(input)) } }));
+    // The worker aborts a model call when a newer push supersedes it, so the body can end early.
+    // That is expected: answer nothing and record nothing instead of rejecting unhandled.
+    try {
+      const chunks = [];
+      for await (const chunk of incoming) chunks.push(chunk);
+      const input = JSON.parse(JSON.parse(Buffer.concat(chunks).toString()).messages.at(-1).content);
+      inputs.push(input);
+      outgoing.setHeader('content-type', 'application/json');
+      outgoing.end(JSON.stringify({ message: { content: JSON.stringify(respond(input)) } }));
+    } catch {
+      if (!outgoing.headersSent) outgoing.destroy();
+    }
   });
   servers.push(server);
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
