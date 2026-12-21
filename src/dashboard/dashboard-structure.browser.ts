@@ -562,13 +562,6 @@ test("PR overview screenshots open an accessible zoomable viewer and return focu
   await commentShot.focus();
   await expect(commentShot).toBeFocused();
   await page.keyboard.press("Enter");
-  // Temporary diagnostics for the CI failure: dialog and focus state right after the keypress.
-  await page.waitForTimeout(300);
-  console.log("PHONE-DIAG", JSON.stringify(await page.evaluate(() => ({
-    dialogs: [...document.querySelectorAll("dialog")].map((d) => ({ open: d.open, label: d.getAttribute("aria-label") })),
-    active: document.activeElement?.outerHTML.slice(0, 160),
-    viewport: [window.innerWidth, window.innerHeight],
-  }))));
   await expect(commentViewer).toBeVisible();
   const box = (await commentViewer.boundingBox())!;
   expect(box.x).toBeGreaterThanOrEqual(0);
