@@ -14,8 +14,9 @@ This is the ledger for agents working across chat sessions. Read it first, then 
 | Phase | Path (relative to `.agentic/`) | Role |
 | --- | --- | --- |
 | 01 (adoption) | `.` | Adoption baseline on 2026-11-29 |
+| 02 (feature parity) | `phases/02-feature-parity` | Greptile parity except other Git hosts, planned 2026-12-21 |
 
-**Active phase:** `.`
+**Active phase:** `phases/02-feature-parity`
 
 ## How to use this ledger
 
