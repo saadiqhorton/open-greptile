@@ -30,26 +30,33 @@ export interface MergeStatus {
 }
 
 /**
- * The panel is controlled: the caller owns the fetched status and must pass it back in `status`.
- * `status` is required so a caller cannot omit it and silently drop the fetched result.
+ * Fetches and shows the pull request's merge status. A parent that wants the result for its own use
+ * passes `status` and `onStatus` and owns the state. A parent that omits `status` gets the panel's own copy,
+ * so an existing caller keeps working and the fetched result is never dropped.
  */
-export function MergeStatusPanel({ job, review, status, onStatus }: { job: Job; review?: Review; status: MergeStatus | null | undefined; onStatus: (status: MergeStatus | null) => void }) {
+export function MergeStatusPanel({ job, review, status: controlled, onStatus }: { job: Job; review?: Review; status?: MergeStatus | null; onStatus?: (status: MergeStatus | null) => void }) {
+  const [ownStatus, setOwnStatus] = useState<MergeStatus | null>();
+  const status = controlled !== undefined ? controlled : ownStatus;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
   // Read the latest callback without refetching when a parent passes a new function each render.
   const onStatusRef = useRef(onStatus);
   useEffect(() => { onStatusRef.current = onStatus; }, [onStatus]);
+  const publish = (next: MergeStatus | null) => {
+    setOwnStatus(next);
+    onStatusRef.current?.(next);
+  };
 
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
     request<MergeStatus>(`/api/merge-status/${encodeURIComponent(job.id)}`, { signal: controller.signal })
-      .then((result) => { if (!controller.signal.aborted) { onStatusRef.current(result); setError(""); } })
+      .then((result) => { if (!controller.signal.aborted) { publish(result); setError(""); } })
       .catch((reason: unknown) => {
         if (!controller.signal.aborted) {
           setError(errorMessage(reason));
-          onStatusRef.current(null);
+          publish(null);
         }
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
