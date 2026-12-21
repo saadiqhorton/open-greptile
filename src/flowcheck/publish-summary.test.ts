@@ -1,0 +1,182 @@
+import { describe, expect, it } from 'vitest';
+import { renderFlowcheckComment, FLOWCHECK_COMMENT_MARKER } from './publish-summary.ts';
+import type { Artifact, FlowResult, FlowcheckRun } from './types.ts';
+
+function makeRun(overrides: Partial<FlowcheckRun> = {}): FlowcheckRun {
+  return {
+    id: 'run-1',
+    owner: 'acme',
+    repo: 'app',
+    number: 7,
+    head: 'abc123',
+    status: 'passed',
+    flowCount: 2,
+    passedCount: 2,
+    failedCount: 0,
+    startedAt: 0,
+    trigger: 'pull_request',
+    ...overrides,
+  };
+}
+
+function makeFlow(overrides: Partial<FlowResult> & { flowId: string }): FlowResult {
+  return {
+    title: overrides.flowId,
+    status: 'passed',
+    attempts: [{ attempt: 1, status: 'passed', artifacts: [] }],
+    durationMs: 1000,
+    ...overrides,
+  };
+}
+
+const screenshot = (name: string): Artifact => ({ name, bytes: 100, contentType: 'image/png' });
+
+describe('renderFlowcheckComment', () => {
+  it('renders a passed run with a flow table and evidence', () => {
+    const run = makeRun({
+      results: {
+        setup: { status: 'passed' },
+        flows: [
+          makeFlow({ flowId: 'login', title: 'Log in' }),
+          makeFlow({
+            flowId: 'billing',
+            title: 'Upgrade plan',
+            attempts: [
+              { attempt: 1, status: 'passed', artifacts: [] },
+              { attempt: 2, status: 'passed', artifacts: [] },
+            ],
+          }),
+        ],
+      },
+    });
+
+    const out = renderFlowcheckComment({
+      run,
+      artifacts: {
+        login: [screenshot('login-1-screen.png')],
+        billing: [screenshot('billing-1-screen.png'), screenshot('billing-1-video.webm')],
+      },
+    });
+
+    expect(out).toContain('## Flowcheck');
+    expect(out).toContain('All 2 flows passed.');
+    expect(out).toContain('| Flow | Result | Attempts | Evidence |');
+    expect(out).toContain('| Log in | Passed | 1 | login-1-screen.png |');
+    expect(out).toContain('| Upgrade plan | Passed | 2 | billing-1-screen.png, billing-1-video.webm |');
+    expect(out).not.toContain('dashboard');
+  });
+
+  it('escapes table cell text in a failed run', () => {
+    const run = makeRun({
+      status: 'failed',
+      failedCount: 1,
+      passedCount: 0,
+      flowCount: 1,
+      results: {
+        setup: { status: 'passed' },
+        flows: [
+          makeFlow({
+            flowId: 'tricky',
+            title: 'a|b <b>x</b> `code` [link]\nsecond line',
+            status: 'failed',
+            attempts: [{ attempt: 1, status: 'failed', failedStep: 2, message: 'boom', artifacts: [] }],
+          }),
+        ],
+      },
+    });
+
+    const out = renderFlowcheckComment({
+      run,
+      artifacts: { tricky: [screenshot('tricky-1-screen.png')] },
+      dashboardUrl: 'https://flowcheck.example.com/runs/1',
+    });
+
+    expect(out).toContain('1 of 1 flows failed.');
+    expect(out).toContain(
+      '| a\\|b &lt;b&gt;x&lt;/b&gt; \\`code\\` \\[link\\] second line | Failed | 1 | tricky-1-screen.png |',
+    );
+    expect(out).not.toContain('<b>');
+    expect(out).toContain('[Open this run in the Flowcheck dashboard](https://flowcheck.example.com/runs/1)');
+  });
+
+  it('explains a skipped run with its reason', () => {
+    const out = renderFlowcheckComment({
+      run: makeRun({ status: 'skipped', reason: 'no_flows', flowCount: 0, passedCount: 0 }),
+      artifacts: {},
+    });
+
+    expect(out).toContain('Flowcheck skipped this pull request: no flows matched this change.');
+    expect(out).not.toContain('| Flow |');
+  });
+
+  it('maps an error reason to words and falls back for unknown reasons', () => {
+    const timeout = renderFlowcheckComment({
+      run: makeRun({ status: 'error', reason: 'timeout' }),
+      artifacts: {},
+    });
+    const unknown = renderFlowcheckComment({
+      run: makeRun({ status: 'error', reason: 'something_new' }),
+      artifacts: {},
+    });
+
+    expect(timeout).toContain('Flowcheck could not run: the run timed out.');
+    expect(unknown).toContain('Flowcheck could not run: an internal error occurred.');
+  });
+
+  it('reports a running run', () => {
+    const out = renderFlowcheckComment({ run: makeRun({ status: 'running' }), artifacts: {} });
+    expect(out).toContain('Flowcheck is running.');
+  });
+
+  it('puts the marker on the first line', () => {
+    const out = renderFlowcheckComment({ run: makeRun(), artifacts: {} });
+    expect(out.split('\n')[0]).toBe(FLOWCHECK_COMMENT_MARKER);
+    expect(FLOWCHECK_COMMENT_MARKER).toBe('<!-- open-greptile:flowcheck -->');
+  });
+
+  it('caps each cell at 200 characters', () => {
+    const longTitle = 'x'.repeat(500);
+    const out = renderFlowcheckComment({
+      run: makeRun({
+        results: { setup: { status: 'passed' }, flows: [makeFlow({ flowId: 'long', title: longTitle })] },
+      }),
+      artifacts: {},
+    });
+
+    const row = out.split('\n').find((line) => line.startsWith('| x'));
+    const titleCell = row?.split(' | ')[0]?.slice(2);
+    expect(titleCell?.length).toBe(200);
+    expect(titleCell?.endsWith('…')).toBe(true);
+  });
+
+  it('truncates a very long comment and says so', () => {
+    const flows = Array.from({ length: 1000 }, (_, i) =>
+      makeFlow({ flowId: `flow-${i}`, title: `Flow ${i} ${'t'.repeat(150)}` }),
+    );
+    const out = renderFlowcheckComment({
+      run: makeRun({ flowCount: flows.length, results: { setup: { status: 'passed' }, flows } }),
+      artifacts: {},
+    });
+
+    expect(out.length).toBeLessThanOrEqual(60000);
+    expect(out.length).toBeGreaterThan(59000);
+    expect(out.endsWith('_Flowcheck output was truncated to fit the comment size limit._')).toBe(true);
+    expect(out.split('\n')[0]).toBe(FLOWCHECK_COMMENT_MARKER);
+  });
+
+  it('never emits a raw "<script" tag', () => {
+    const out = renderFlowcheckComment({
+      run: makeRun({
+        results: {
+          setup: { status: 'passed' },
+          flows: [makeFlow({ flowId: 'xss', title: '<script>alert(1)</script>' })],
+        },
+      }),
+      artifacts: { xss: [screenshot('<script>.png')] },
+      dashboardUrl: 'https://flowcheck.example.com/<script>',
+    });
+
+    expect(out).not.toContain('<script');
+    expect(out).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+  });
+});

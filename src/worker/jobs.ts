@@ -10,6 +10,7 @@ import {
 import { errorDetail, redact } from './redact.ts';
 import { recordReviewTimings, stageTimer } from './timings.ts';
 import { badgeFacts } from './badge.ts';
+import { runFlowcheckForJob, type FlowcheckHookResult } from './flowcheck-hook.ts';
 import { keywordIndexPath, semanticRetriever, snapshotKey, updateSemanticIndex } from './semantic.ts';
 import { ReviewEngineError, reviewPreflight, runReview } from '../review/index.ts';
 import { severityCounts as countSeverities } from '../review/severity.ts';
@@ -212,7 +213,27 @@ export async function processJob(job: Job) {
     // Stage timings are worker data: Convex receives counts and codes only (P2-01).
     timer.timings.total = timer.elapsed();
     recordReviewTimings(job, timer.timings);
-    await request('finish', { ...lease, status: 'completed', findingCount, severityCounts, reviewId });
+    // Flowcheck runs only after the review is published. It never fails the review (09-flowcheck.md).
+    let flowcheck: FlowcheckHookResult | undefined;
+    if (publicationMode === 'automatic') {
+      try {
+        flowcheck = await runFlowcheckForJob(job, {
+          repositoryPath: snapshot.repositoryPath,
+          baseSha: snapshot.policyRef,
+          headSha: job.head,
+        }, { signal: controller.signal });
+      } catch (error) {
+        console.error(`Flowcheck for ${label} failed; the review is unaffected: ${redact(errorDetail(error))}`);
+      }
+    }
+    await request('finish', {
+      ...lease, status: 'completed', findingCount, severityCounts, reviewId,
+      ...(flowcheck === undefined ? {} : {
+        flowcheckStatus: flowcheck.flowcheckStatus,
+        flowcheckFlowCount: flowcheck.flowcheckFlowCount,
+        flowcheckPassedCount: flowcheck.flowcheckPassedCount,
+      }),
+    });
     clearFailureReason(job.id);
   } catch (error) {
     if (controller.signal.aborted) return;

@@ -1,12 +1,13 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
-import { resolve, extname, sep } from 'node:path';
+import { join, resolve, extname, sep } from 'node:path';
 import { z } from 'zod';
 import { coordinator, dataDir, defaultProvider, github, mode as defaultMode, providers, reloadConfig, settings } from './config.ts';
 import { createSetup } from './setup-api.ts';
 import { demoJobs, demoPolicy, demoReview, demoTimings } from './demo.ts';
 import { badgeFacts, BadgeCache, renderBadge, reviewJobFor } from './badge.ts';
-import { defaultBranchHead, forgetInstalledRepositories, installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, WorkerError } from './github.ts';
+import { defaultBranchHead, fetchRepository, forgetInstalledRepositories, installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, WorkerError } from './github.ts';
 import { repositoryPolicy as policyForRepository } from './policy-source.ts';
 import { cancelActiveReviewForPull, reviewProgress, runKey, runWorker } from './jobs.ts';
 import { liveModelSnapshotForJob } from './live-model.ts';
@@ -31,6 +32,14 @@ import {
 } from './auth.ts';
 import { accountPath, createAccount, loadAccount, newSessionSecret, replaceAccount, SetupCode } from './account-store.ts';
 import { changePasswordPage, setupPage, signInPage, stylesheetFrom, unavailablePage, type PageMessage } from './sign-in-page.ts';
+import { diffChangedLines } from '../flowcheck/changes.ts';
+import { EvidenceStore } from '../flowcheck/evidence.ts';
+import { runFlowcheck } from '../flowcheck/runner.ts';
+import { openFlowcheckStore, type FlowcheckStore } from '../flowcheck/store.ts';
+import {
+  approvalsHandler, approveHandler, artifactHandler, flowcheckRouteFor, listCandidatesHandler, listRunsHandler,
+  manualRunHandler, revokeHandler, runHandler, type FlowcheckRoutesDeps, type RouteResult,
+} from './flowcheck-routes.ts';
 
 const demo = process.argv.includes('--demo');
 const host = process.env.DASHBOARD_HOST ?? '127.0.0.1';
@@ -132,12 +141,100 @@ function getRepo(repositories: Array<{ owner: string; repo: string }>, owner: st
   return settingsFor(match.owner, match.repo);
 }
 
+/** Flowcheck (09-flowcheck.md) is off unless FLOWCHECK_ENABLED is 'true'. Its stores open only then. */
+const flowcheck = process.env.FLOWCHECK_ENABLED === 'true' ? openFlowcheck() : undefined;
+
+function openFlowcheck(): FlowcheckRoutesDeps {
+  const root = join(dataDir, 'flowcheck');
+  const store = openFlowcheckStore(join(root, 'flowcheck.sqlite'));
+  const evidence = new EvidenceStore(join(root, 'evidence'));
+  const workRoot = join(root, 'work');
+  return {
+    store,
+    evidence,
+    findDraftHash: async (owner, repo, flowId) => store.findCandidateHash(owner, repo, flowId),
+    startRun: (input) => startFlowcheckRun(input, { store, evidence, workRoot }),
+  };
+}
+
+/** Starts a manual run in the background and returns its id at once. The outcome is only logged. */
+async function startFlowcheckRun(
+  input: { owner: string; repo: string; number: number; head: string; trigger: 'manual' },
+  deps: { store: FlowcheckStore; evidence: EvidenceStore; workRoot: string },
+): Promise<string> {
+  const { owner, repo, number, head } = input;
+  if (!github.success) throw new WorkerError('github_failed');
+  const installed = await installedRepositories();
+  if (!installed.some((entry) => repoKey(entry.owner, entry.repo) === repoKey(owner, repo))) {
+    throw new WorkerError('repository_not_found');
+  }
+  const runId = randomUUID();
+  // fetchRepository reads only these fields. The base comes from the live pull (policyRef), not from the request.
+  const job = { owner, repo, number, head, installationId: github.data.installationId } as Job;
+  const label = `${owner}/${repo}#${number}`;
+  void (async () => {
+    try {
+      const snapshot = await fetchRepository(job);
+      const changes = await diffChangedLines(snapshot.repositoryPath, snapshot.policyRef, head);
+      const run = await runFlowcheck({
+        owner, repo, number, head, runId,
+        baseSha: snapshot.policyRef,
+        repositoryPath: snapshot.repositoryPath,
+        changes,
+        trigger: 'manual',
+        store: deps.store,
+        evidence: deps.evidence,
+        workRoot: deps.workRoot,
+        image: process.env.FLOWCHECK_IMAGE ?? 'open-greptile-flowcheck:local',
+        egressGateway: process.env.FLOWCHECK_EGRESS_GATEWAY || undefined,
+      });
+      console.info(`flowcheck ${label}: manual run ${run.status}`);
+    } catch {
+      console.error(`flowcheck ${label}: manual run failed`);
+    }
+  })();
+  return runId;
+}
+
+/** The Flowcheck dashboard API. flowcheck-routes.ts holds the rules; this maps them to HTTP. */
+async function flowcheckApi(req: IncomingMessage, res: ServerResponse, url: URL) {
+  const route = flowcheck ? flowcheckRouteFor(req.method ?? '', url.pathname) : undefined;
+  if (!flowcheck || !route) return respond(res, 404, { error: 'route_not_found' });
+  const query = Object.fromEntries(url.searchParams);
+  const { params } = route;
+  const approvedBy = auth.kind === 'password' ? auth.username : 'dashboard';
+  let outcome: RouteResult;
+  switch (route.handler) {
+    case 'listRunsHandler': outcome = await listRunsHandler(flowcheck, query); break;
+    case 'listCandidatesHandler': outcome = await listCandidatesHandler(flowcheck, query); break;
+    case 'approvalsHandler': outcome = await approvalsHandler(flowcheck, query); break;
+    case 'runHandler': outcome = await runHandler(flowcheck, params.id); break;
+    case 'manualRunHandler': outcome = await manualRunHandler(flowcheck, await parseBody(req, z.unknown())); break;
+    case 'approveHandler': outcome = await approveHandler(flowcheck, await parseBody(req, z.unknown()), approvedBy); break;
+    case 'revokeHandler': outcome = await revokeHandler(flowcheck, await parseBody(req, z.unknown())); break;
+    case 'artifactHandler': {
+      outcome = await artifactHandler(flowcheck, params.id, params.name);
+      if (outcome.status !== 200) break;
+      // The dashboard links to artifacts, so the bytes are streamed. The file path stays on the worker.
+      const { file, contentType } = outcome.body as { file: string; contentType: string };
+      const bytes = await readFile(file).catch(() => undefined);
+      if (!bytes) return respond(res, 404, { error: 'artifact_not_found' });
+      res.writeHead(200, { 'content-type': contentType, 'cache-control': 'no-store' });
+      res.end(bytes);
+      return;
+    }
+    default: return respond(res, 404, { error: 'route_not_found' });
+  }
+  return respond(res, outcome.status, outcome.body);
+}
+
 async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   const path = url.pathname;
   const method = req.method;
   if (method !== 'GET' && req.headers.origin !== url.origin) return respond(res, 403, { error: 'invalid_origin' });
   // The Setup page's routes: same session and origin rules as the rest of the API.
   if (await setup.api(req, res, url)) return;
+  if (path.startsWith('/api/flowcheck/')) return await flowcheckApi(req, res, url);
   if (method === 'GET' && path === '/api/history') {
     const limit = historyLimit(url.searchParams.get('limit'));
     let coordinatorUnavailable = false;

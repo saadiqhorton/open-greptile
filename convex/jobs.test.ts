@@ -436,6 +436,20 @@ describe("GitHub delivery and worker leases", () => {
     expect((await worker("published", { id, generation: 1, reviewId: 98 })).status).toBe(409);
   });
 
+  test("stores Flowcheck counts and status on finish and projects them in history", async () => {
+    const { deliver, worker, t } = setup();
+    await deliver();
+    const { id, lease } = await (await worker("claim")).json();
+    expect(await t.mutation(internal.jobs.finish, {
+      id, lease, status: "completed", findingCount: 0, flowcheckStatus: "passed", flowcheckFlowCount: 2, flowcheckPassedCount: 2,
+    })).toBe(true);
+    const [job] = await (await worker("history")).json();
+    expect(job).toMatchObject({ status: "completed", flowcheckStatus: "passed", flowcheckFlowCount: 2, flowcheckPassedCount: 2 });
+    const [stored] = await t.run((ctx) => ctx.db.query("reviewJobs").take(1));
+    expect(Object.keys(stored).filter((key) => key.startsWith("flowcheck")).sort())
+      .toEqual(["flowcheckFlowCount", "flowcheckPassedCount", "flowcheckStatus"]);
+  });
+
   test("lets an authorized worker enqueue a source-free projection only", async () => {
     const { worker, t } = setup();
     const projection = {

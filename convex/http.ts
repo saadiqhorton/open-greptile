@@ -51,6 +51,16 @@ function isErrorCode(value: unknown): value is typeof errorCodes[number] {
   return errorCodes.some((code) => code === value);
 }
 
+const flowcheckStatuses = ["passed", "failed", "error", "skipped"] as const;
+
+function isFlowcheckStatus(value: unknown): value is typeof flowcheckStatuses[number] {
+  return flowcheckStatuses.some((status) => status === value);
+}
+
+function validFlowcheckCount(value: unknown): value is number {
+  return value === 0 || positiveInteger(value);
+}
+
 function parseProjection(value: unknown) {
   const {
     installationId, repositoryId, owner, repo, number, head, sourceAt, draft, reopened,
@@ -134,7 +144,7 @@ for (const route of workerRoutes) {
         if (typeof lease !== "string" || !leasePattern.test(lease)) return badRequest();
         if (route === "renew") return result(await ctx.runMutation(jobs.renew, { id, lease }));
 
-        const { status, findingCount, reviewId, errorCode, draft } = body;
+        const { status, findingCount, reviewId, errorCode, draft, flowcheckStatus, flowcheckFlowCount, flowcheckPassedCount } = body;
         const counts = body.severityCounts === undefined ? undefined : parseSeverityCounts(body.severityCounts);
         if (status !== "completed" && status !== "retry" && status !== "failed" &&
           status !== "superseded" && status !== "filtered") return badRequest();
@@ -149,6 +159,9 @@ for (const route of workerRoutes) {
         if (errorCode !== undefined && !isErrorCode(errorCode)) {
           return badRequest();
         }
+        if (flowcheckStatus !== undefined && !isFlowcheckStatus(flowcheckStatus)) return badRequest();
+        if (flowcheckFlowCount !== undefined && !validFlowcheckCount(flowcheckFlowCount)) return badRequest();
+        if (flowcheckPassedCount !== undefined && !validFlowcheckCount(flowcheckPassedCount)) return badRequest();
 
         return result(await ctx.runMutation(jobs.finish, {
           id, lease, status,
@@ -157,6 +170,9 @@ for (const route of workerRoutes) {
           ...(counts === undefined ? {} : { severityCounts: counts }),
           ...(reviewId === undefined ? {} : { reviewId }),
           ...(errorCode === undefined ? {} : { errorCode }),
+          ...(flowcheckStatus === undefined ? {} : { flowcheckStatus }),
+          ...(flowcheckFlowCount === undefined ? {} : { flowcheckFlowCount }),
+          ...(flowcheckPassedCount === undefined ? {} : { flowcheckPassedCount }),
         }));
       } catch (error) {
         const status = error instanceof BodyTooLarge ? 413 : error instanceof SyntaxError ? 400 : 503;
