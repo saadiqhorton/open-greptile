@@ -15,6 +15,7 @@ import { severityCounts as countSeverities } from '../review/severity.ts';
 import { repoKey, type Job, type ReviewProgress, type ReviewStageName, type StoredReview } from './types.ts';
 import { appendLiveModelText, clearLiveModel, recordLiveModelActivity, setLiveModelStage, startLiveModel, updateLiveModelBatchProgress, updateLiveModelReviewerProgress } from './live-model.ts';
 import { parseReviewBatchChars, parseReviewBatchWorkers } from './config-schema.ts';
+import { leaseHeartbeat } from './lease-heartbeat.ts';
 
 const relatedSchema = z.record(z.string(), z.array(z.object({ label: z.string(), repositoryPath: z.string(), ref: z.string().optional() })).max(4));
 const relatedRepositories = relatedSchema.parse(JSON.parse(process.env.REVIEW_RELATED_REPOS_JSON ?? '{}'));
@@ -86,7 +87,10 @@ export async function processJob(job: Job) {
     if (controller.signal.aborted) throw new WorkerError('job_changed');
     await request('renew', lease);
   };
-  const heartbeat = setInterval(() => void renew().catch(() => controller.abort()), 25_000);
+  const stopHeartbeat = leaseHeartbeat(renew, (code) => {
+    console.error(`Review of ${label} stopped: its coordinator lease could not be renewed (${code}). Another claim will run it again.`);
+    controller.abort();
+  });
   try {
     const settings = settingsFor(job.owner, job.repo);
     const provider = getProvider(settings.provider ?? defaultProvider);
@@ -224,7 +228,7 @@ export async function processJob(job: Job) {
       console.error(`Worker could not report the failed review of ${label}. Check the coordinator connection.`);
     }
   } finally {
-    clearInterval(heartbeat);
+    stopHeartbeat();
     if (activeReviews.get(key) === active) activeReviews.delete(key);
     activeForPull.delete(controller);
     if (!activeForPull.size) activeReviewControllers.delete(pullKey(job));
