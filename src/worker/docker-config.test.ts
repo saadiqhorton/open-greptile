@@ -52,11 +52,12 @@ describe('docker smoke configuration', () => {
     expect(script).toContain('"demo":true');
   });
 
-  it('serves 4311 and runs as node', () => {
-    expect(compose).toContain('127.0.0.1:4311:4311');
+  it('serves the worker on the configured host port and runs as node', () => {
+    expect(compose).toContain('127.0.0.1:${DASHBOARD_HOST_PORT:-4311}:4311');
     expect(dockerfile).toMatch(/^USER node$/m);
     expect(dockerfile).toContain('EXPOSE 4311');
-    expect(script).toContain('http://127.0.0.1:4311');
+    expect(script).toContain('host_port="${DASHBOARD_HOST_PORT:-4311}"');
+    expect(script).toContain('url="http://127.0.0.1:${host_port}"');
     expect(script).toContain('[ "$user" = node ]');
   });
 });

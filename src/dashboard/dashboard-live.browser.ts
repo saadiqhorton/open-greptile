@@ -1,23 +1,28 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 
-// Live AI output puts the current activity, readable model notes and the
-// structured review draft first. Reasoning only surfaces as complete prose
-// notes; code, escapes and partial lines stay behind the collapsed raw trace. The worker route is mocked so every phase and failure
-// state can be driven deterministically in the demo dashboard.
-
+// The live panel exposes safe progress and the structured draft only. Provider
+// reasoning must never reach the dashboard DOM or browser storage.
 interface LivePayload {
   stage: string;
-  phase: "waiting" | "reasoning" | "content" | "repairing";
-  reasoning: string;
+  phase: "waiting" | "content" | "repairing";
   content: string;
   updatedAt: number;
   startedAt: number;
   stageStartedAt: number;
+  lastActivityAt: number;
   attempt?: number;
   repairAttempt: number;
   active: boolean;
   truncated: boolean;
+  reviewerProgress?: {
+    totalFiles: number;
+    files: string[];
+    activeFiles: string[];
+    reviewedFiles: string[];
+    draftFindings: Array<{ path: string; line: number; severity: string; title: string; body: string; suggestion?: string }>;
+    activeDiffs: Array<{ path: string; diff: string }>;
+  };
 }
 
 function snapshot(overrides: Partial<LivePayload> = {}): LivePayload {
@@ -25,15 +30,23 @@ function snapshot(overrides: Partial<LivePayload> = {}): LivePayload {
   return {
     stage: "model",
     phase: "waiting",
-    reasoning: "",
     content: "",
     updatedAt: now,
     startedAt: now - 5_000,
     stageStartedAt: now - 3_000,
+    lastActivityAt: now - 5_000,
     attempt: 2,
     repairAttempt: 0,
     active: true,
     truncated: false,
+    reviewerProgress: {
+      totalFiles: 2,
+      files: ["src/retry.ts", "src/orders.ts"],
+      activeFiles: ["src/retry.ts"],
+      reviewedFiles: [],
+      draftFindings: [],
+      activeDiffs: [{ path: "src/retry.ts", diff: "diff --git a/src/retry.ts b/src/retry.ts\n+return charge(order);" }],
+    },
     ...overrides,
   };
 }
@@ -69,66 +82,64 @@ async function openLive(
   return page.locator("#live-panel-demo-1");
 }
 
-async function waitForRawChars(panel: ReturnType<Page["locator"]>, payload: LivePayload) {
-  await expect(panel.locator(".live-raw-count"))
-    .toHaveText(`${(payload.reasoning.length + payload.content.length).toLocaleString()} chars`);
+async function expectNoReasoningLeak(page: Page, secret: string) {
+  const panel = page.locator("#live-panel-demo-1");
+  await expect(panel).not.toContainText(secret);
+  await expect(panel.locator(".live-notes, .live-note, .live-raw, .live-raw-text")).toHaveCount(0);
+  const stored = await page.evaluate(() => {
+    const values: string[] = [];
+    for (let index = 0; index < window.sessionStorage.length; index++) {
+      const key = window.sessionStorage.key(index);
+      if (key) values.push(`${key} ${window.sessionStorage.getItem(key) ?? ""}`);
+    }
+    return values.join("\n");
+  });
+  expect(stored).not.toContain(secret);
+  expect(stored).not.toContain("open-greptile:live-notes:");
 }
 
-test("live output shows the current activity, readable notes and a structured Live draft instead of fragments", async ({ page }) => {
-  let payload = snapshot();
+test("live reviewer view shows file coverage, the active diff and draft findings without exposing reasoning", async ({ page }) => {
+  const privateReasoning = "PRIVATE_REASONING_SENTINEL_CHECKING_RETRY_PATH";
+  await page.addInitScript((secret) => {
+    window.sessionStorage.setItem("open-greptile:live-notes:demo-1", secret);
+  }, privateReasoning);
+  let payload = Object.assign(snapshot(), { reasoning: privateReasoning });
   const panel = await openLive(page, () => payload);
 
-  // Default view answers what work is happening now, with stage and context.
-  await expect(panel.locator(".live-model-status")).toHaveText("Waiting");
-  await expect(panel.locator(".live-now")).toContainText("stage 4 of 6 · run the ai review");
+  await expect(panel.locator(".live-model-status")).toHaveText("Reviewing");
   await expect(panel.locator(".live-elapsed")).toBeVisible();
-  await expect(panel.locator(".live-model-context")).toHaveText("Attempt 2");
-  await expect(panel.locator(".live-model-state")).toHaveText("Waiting for the model");
-  await expect(panel.locator(".live-draft")).toHaveCount(0);
-  await expect(panel.locator(".live-raw")).toHaveCount(0);
+  await expect(panel.locator(".live-model-state")).toHaveText("Examining src/retry.ts");
+  await expect(panel.getByRole("heading", { name: "Changed files" })).toBeVisible();
+  await expect(panel.locator(".live-review-count")).toHaveText("0 of 2 reviewed");
+  const fileRows = panel.locator(".live-review-file-list li");
+  await expect(fileRows).toHaveCount(2);
+  await expect(fileRows.nth(0)).toContainText("src/retry.ts");
+  await expect(fileRows.nth(0)).toContainText("Reviewing");
+  await expect(fileRows.nth(1)).toContainText("src/orders.ts");
+  await expect(fileRows.nth(1)).toContainText("Waiting");
+  await expect(panel.locator(".live-active-diff pre")).toContainText("return charge(order);");
+  await expect(panel.getByRole("heading", { name: "Draft findings" })).toBeVisible();
+  await expect(panel.locator(".live-review-draft")).toContainText("No draft findings yet.");
 
-  // An unfinished reasoning sentence is held back; the notes explain what to expect.
-  payload = { ...payload, phase: "reasoning", reasoning: "Checking the retry path" };
-  await expect(panel.locator(".live-model-status")).toHaveText("Analyzing");
-  await expect(panel.locator(".live-model-state")).toHaveText("Reading the change");
-  await waitForRawChars(panel, payload);
-  await expect(panel.locator(".live-notes-empty")).toBeVisible();
-  await expect(panel.locator(".live-notes")).not.toContainText("Checking the retry path");
-  await expect(panel.locator(".live-draft")).toHaveCount(0);
-
-  // Complete prose becomes a timestamped note; fenced code and escaped strings never do.
-  payload = {
-    ...payload,
-    reasoning: "Checking the retry path in `src/retry.ts`. Next we inspect the ledger write.\n\n```ts\nconst key = `order:${id}`;\n```\n\nfixture: \"a\\nb\"\nThe ledger write happens after",
-  };
-  await waitForRawChars(panel, payload);
-  await expect(panel.locator(".live-note")).toHaveCount(1);
-  await expect(panel.locator(".live-note-text")).toHaveText("Checking the retry path in src/retry.ts. Next we inspect the ledger write.");
-  await expect(panel.locator(".live-note-text code")).toHaveText("src/retry.ts");
-  await expect(panel.locator(".live-note")).toHaveAttribute("data-latest", "true");
-  await expect(panel.locator(".live-files code")).toHaveText(["retry.ts"]);
-  await expect(panel.locator(".live-notes")).not.toContainText("const key");
-  await expect(panel.locator(".live-notes")).not.toContainText("\\n");
-  await expect(panel.locator(".live-notes")).not.toContainText("The ledger write happens after");
-  await expect(panel.locator(".live-draft")).toHaveCount(0);
-  await expect(panel.locator(".live-raw-body")).toBeHidden();
+  // A recent activity timestamp yields a safe status; reasoning is absent even
+  // when a legacy/misbehaving endpoint includes a reasoning property.
+  payload = { ...payload, lastActivityAt: Date.now() - 5_000 };
+  await expect(panel.locator(".live-now-detail")).toContainText(/Last reviewer activity [5-6]s ago\./);
+  await expectNoReasoningLeak(page, privateReasoning);
 
   // The final stream is parsed into a draft only as complete fields arrive.
-  payload = { ...payload, phase: "content", content: '{"summary":"Retried orders can be ' };
-  await expect(panel.locator(".live-model-status")).toHaveText("Drafting");
-  await expect(panel.locator(".live-model-state")).toHaveText("Writing the review");
-  await expect(panel.locator(".live-draft")).toHaveCount(0);
+  payload = { ...payload, content: '{"summary":"Retried orders can be ' };
+  await expect(panel.locator(".live-model-status")).toHaveText("Reviewing");
+  await expect(panel.locator(".live-model-state")).toHaveText("Examining src/retry.ts");
   await expect(panel.locator(".live-now")).not.toContainText('{"summary"');
-  await expect(panel.locator(".live-now")).not.toContainText("Retried orders");
 
   payload = { ...payload, content: '{"summary":"Retried orders can be charged twice. The retry' };
-  await expect(panel.locator(".live-draft")).toBeVisible();
-  await expect(panel.getByRole("heading", { name: "Live draft" })).toBeVisible();
+  await expect(panel.locator(".live-review-draft")).toBeVisible();
+  await expect(panel.getByRole("heading", { name: "Draft findings" })).toBeVisible();
   await expect(panel.locator(".live-draft-summary-text")).toHaveText("Retried orders can be charged twice.");
-  await expect(panel.locator(".live-draft")).not.toContainText('{"summary"');
-  await expect(panel.locator(".live-draft")).not.toContainText("The retry");
+  await expect(panel.locator(".live-review-draft")).not.toContainText('{"summary"');
+  await expect(panel.locator(".live-review-draft")).not.toContainText("The retry");
 
-  // Finding fields populate their own cards as each JSON field closes.
   payload = {
     ...payload,
     content: '{"summary":"Retried orders can be charged twice.","findings":[{"path":"src/retry.ts","line":42,"side":"RIGHT","severity":"P1","title":"Duplicate charge","body":"The retry uses a new idempotency key. Next',
@@ -139,21 +150,15 @@ test("live output shows the current activity, readable notes and a structured Li
   await expect(panel.locator(".live-draft-finding-title")).toHaveText("Duplicate charge");
   await expect(panel.locator(".live-draft-finding-detail")).toHaveText("The retry uses a new idempotency key.");
   await expect(panel.locator(".live-draft-finding-detail")).not.toContainText("Next");
-  await expect(panel.locator(".live-model-state")).toHaveText("Writing the review · 1 finding so far");
+  await expect(panel.locator(".live-model-state")).toHaveText("Drafting the review · 1 finding");
 
   payload = {
     ...payload,
     content: JSON.stringify({
       summary: "Retried orders can be charged twice.",
       findings: [
-        {
-          path: "src/retry.ts", line: 42, side: "RIGHT", severity: "P1", title: "Duplicate charge",
-          body: "The retry uses a new idempotency key.", suggestion: "const key = `order:${order.id}`;",
-        },
-        {
-          path: "src/orders.ts", line: 18, side: "RIGHT", severity: "P2", title: "Missing audit log",
-          body: "The retry path skips the audit entry.", suggestion: "await recordRetry(order.id);",
-        },
+        { path: "src/retry.ts", line: 42, side: "RIGHT", severity: "P1", title: "Duplicate charge", body: "The retry uses a new idempotency key.", suggestion: "const key = `order:${order.id}`;" },
+        { path: "src/orders.ts", line: 18, side: "RIGHT", severity: "P2", title: "Missing audit log", body: "The retry path skips the audit entry.", suggestion: "await recordRetry(order.id);" },
       ],
       diagram: null,
       draftTests: null,
@@ -165,74 +170,64 @@ test("live output shows the current activity, readable notes and a structured Li
     "The retry path skips the audit entry.",
   ]);
   await expect(panel.locator(".live-draft-finding-suggestion")).toHaveCount(2);
-  await expect(panel.locator(".live-draft-finding-suggestion").first()).toContainText("const key = `order:${order.id}`;");
-  const visibleDraft = await panel.locator(".live-draft").innerText();
+  const visibleDraft = await panel.locator(".live-review-draft").innerText();
   expect(visibleDraft.split("Retried orders can be charged twice.").length - 1).toBe(1);
   expect(visibleDraft).not.toContain('{"summary"');
   expect(visibleDraft).not.toContain('"findings"');
   expect(visibleDraft).not.toContain('"body"');
-  await expect(panel.locator(".live-model-entry")).toHaveCount(0);
+  await expectNoReasoningLeak(page, privateReasoning);
 });
 
-test("repair attempts, truncation, and the collapsed raw trace stay safe and escaped", async ({ page }) => {
-  const initialSummary = 'Initial draft <img src=x onerror="window.__pwned=\'content\'"> is unsafe.';
+test("the model activity status warns after 30 seconds without a response", async ({ page }) => {
+  let payload = snapshot({ lastActivityAt: Date.now() - 10_000 });
+  const panel = await openLive(page, () => payload);
+  await expect(panel.locator(".live-model-status")).toHaveText("Reviewing");
+  await expect(panel.locator(".live-model-state")).toHaveText("Examining src/retry.ts");
+  await expect(panel.locator(".live-now-detail")).toContainText(/Last reviewer activity 1\ds ago\./);
+
+  payload = { ...payload, lastActivityAt: Date.now() - 31_000 };
+  await expect(panel.locator(".live-model-status")).toHaveText("Stalled");
+  await expect(panel.locator(".live-model-state")).toHaveText(/No reviewer activity for 3\d+s/);
+  await expect(panel.locator(".live-now-detail")).toHaveText("The review has stopped reporting activity.");
+  await expect(panel.locator(".live-now")).not.toContainText(/stage \d+ of \d+/i);
+});
+
+test("repair attempts keep safe progress and the final draft without exposing reasoning", async ({ page }) => {
+  const privateReasoning = "PRIVATE_REPAIR_REASONING_SENTINEL";
   let payload = snapshot({
-    phase: "content",
-    content: JSON.stringify({ summary: initialSummary, findings: [], diagram: null, draftTests: null }),
+    content: JSON.stringify({ summary: 'Initial draft <img src=x onerror="window.__pwned=1"> is unsafe.', findings: [], diagram: null, draftTests: null }),
     truncated: true,
   });
   const panel = await openLive(page, () => payload);
 
-  await expect(panel.locator(".live-draft-summary-text")).toHaveText(initialSummary);
-  await expect(panel.locator(".live-model-truncated")).toContainText("Earlier output was trimmed");
+  await expect(panel.locator(".live-draft-summary-text")).toHaveText('Initial draft <img src=x onerror="window.__pwned=1"> is unsafe.');
   await expect(panel.locator("img")).toHaveCount(0);
-  expect(await page.evaluate(() => (window as unknown as { __pwned?: string }).__pwned)).toBeUndefined();
+  expect(await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined();
 
-  // A validation failure clears the draft and explains the repair phase.
   payload = snapshot({ phase: "repairing", repairAttempt: 1, startedAt: payload.startedAt });
-  await expect(panel.locator(".live-model-status")).toHaveText("Repairing");
-  await expect(panel.locator(".live-model-state")).toHaveText("Rewriting a rejected response");
-  await expect(panel.locator(".live-now")).toContainText("repair attempt 1");
-  await expect(panel.locator(".live-model-context")).toContainText("repair 1");
-  await expect(panel.locator(".live-draft")).toHaveCount(0);
-  await expect(panel.locator(".live-model-truncated")).toHaveCount(0);
+  await expect(panel.locator(".live-model-status")).toHaveText("Updating draft");
+  await expect(panel.locator(".live-model-state")).toHaveText("Updating the review draft");
+  await expect(panel.locator(".live-review-draft")).toContainText("Unverified");
 
-  // Corrected reasoning streams again, but remains secondary behind the disclosure.
-  const repairedReasoning = 'Checking <script>window.__pwned=\'reasoning\'</script> the schema field.\n\nStill working';
-  payload = { ...payload, phase: "reasoning", reasoning: repairedReasoning };
-  await expect(panel.locator(".live-model-status")).toHaveText("Analyzing");
-  await expect(panel.locator(".live-model-state")).toHaveText("Reading the change");
-  await expect(panel.locator(".live-model-context")).toContainText("repair 1");
-  await expect(panel.locator(".live-note-repair")).toHaveText(/Repair attempt 1 started/);
-  // The script-laden line reads as code, so it never becomes a note.
-  await expect(panel.locator(".live-notes")).not.toContainText("Checking");
-  await expect(panel.locator(".live-notes script")).toHaveCount(0);
-  await expect(panel.locator(".live-draft")).toHaveCount(0);
+  payload = { ...payload, lastActivityAt: Date.now() - 31_000 };
+  await expect(panel.locator(".live-model-status")).toHaveText("Stalled");
+  await expect(panel.locator(".live-model-state")).toHaveText(/No reviewer activity for 3\d+s/);
 
+  payload = { ...payload, lastActivityAt: Date.now() - 4_000 };
+  await expect(panel.locator(".live-model-status")).toHaveText("Updating draft");
+  await expect(panel.locator(".live-model-state")).toHaveText("Updating the review draft");
+  await expect(panel.locator(".live-now-detail")).toContainText(/Last reviewer activity [4-5]s ago\./);
   const repairedContent = JSON.stringify({ summary: "Corrected summary.", findings: [], diagram: null, draftTests: null });
   payload = { ...payload, phase: "content", content: repairedContent };
   await expect(panel.locator(".live-model-status")).toHaveText("Drafting");
   await expect(panel.locator(".live-draft-summary-text")).toHaveText("Corrected summary.");
-
-  // Raw streams live behind the collapsed disclosure, with escapes intact and no injected elements.
-  await expect(panel.locator(".live-raw-body")).toBeHidden();
-  await panel.locator(".live-raw summary").click();
-  await expect(panel.locator(".live-raw-body")).toBeVisible();
-  await expect(panel.locator(".live-raw-section h5")).toHaveText([
-    "Reasoning · repair attempt 1",
-    "Response · repair attempt 1",
-  ]);
-  await expect(panel.locator(".live-raw-text")).toHaveText([repairedReasoning, repairedContent]);
-  await expect(panel.locator(".live-raw-text").first()).toContainText("Still working");
-  await expect(panel.locator(".live-raw-body script, .live-raw-body img")).toHaveCount(0);
-  expect(await page.evaluate(() => (window as unknown as { __pwned?: string }).__pwned)).toBeUndefined();
-  await panel.locator(".live-raw summary").click();
-  await expect(panel.locator(".live-raw-body")).toBeHidden();
+  payload = { ...payload, reasoning: privateReasoning } as LivePayload & { reasoning: string };
+  await expectNoReasoningLeak(page, privateReasoning);
 });
 
 test("live output recovers from a polling error without losing the draft", async ({ page }) => {
   let failing = false;
-  let payload = snapshot({ phase: "content", content: '{"summary":"Working summary."}' });
+  let payload = snapshot({ content: '{"summary":"Working summary."}' });
   const panel = await openLive(page, () => payload, { fail: () => failing });
 
   await expect(panel.locator(".live-model-status")).toHaveText("Drafting");
@@ -240,12 +235,12 @@ test("live output recovers from a polling error without losing the draft", async
 
   failing = true;
   await expect(panel.locator(".live-model-status")).toHaveText("Reconnecting", { timeout: 3_000 });
-  await expect(panel.locator(".live-model-state")).toHaveText("Lost contact with the worker");
-  await expect(panel.locator(".live-model-error")).toContainText("Retrying automatically");
+  await expect(panel.locator(".live-model-state")).toHaveText("Lost contact with the reviewer");
+  await expect(panel.locator(".live-model-error")).toContainText("Reconnecting automatically");
   await expect(panel.locator(".live-draft-summary-text")).toHaveText("Working summary.");
 
   failing = false;
-  payload = { ...payload, content: '{"summary":"Recovered summary."}' };
+  payload = { ...payload, content: '{"summary":"Recovered summary."}', lastActivityAt: Date.now() };
   await expect(panel.locator(".live-model-status")).toHaveText("Drafting", { timeout: 3_000 });
   await expect(panel.locator(".live-model-error")).toHaveCount(0);
   await expect(panel.locator(".live-draft-summary-text")).toHaveText("Recovered summary.");
@@ -255,16 +250,10 @@ test("live draft and status card stay readable without horizontal overflow on mo
   await page.setViewportSize({ width: 375, height: 812 });
   const longToken = "a".repeat(220);
   const payload = snapshot({
-    phase: "content",
-    reasoning: `Checked the new retry contract. ${longToken}`,
     content: JSON.stringify({
       summary: "Retries can charge the same order twice.",
       findings: [{
-        path: "src/retry.ts",
-        line: 42,
-        side: "RIGHT",
-        severity: "P1",
-        title: "Duplicate charge",
+        path: "src/retry.ts", line: 42, side: "RIGHT", severity: "P1", title: "Duplicate charge",
         body: `The retry key changes per attempt: ${longToken}`,
         suggestion: `const key = "${longToken}";`,
       }],
@@ -277,118 +266,24 @@ test("live draft and status card stay readable without horizontal overflow on mo
   await expect(panel.locator(".live-model-status")).toHaveText("Drafting");
   await expect(panel.locator(".live-draft-summary-text")).toBeVisible();
   await expect(panel.locator(".live-draft-finding")).toBeVisible();
-  await expect(panel.locator(".live-raw-body")).toBeHidden();
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
-  for (const selector of [".live-now", ".live-draft-finding"]) {
+  for (const selector of [".live-now", ".live-review-file-list", ".live-review-draft"]) {
     const box = await panel.locator(selector).boundingBox();
     expect(box).not.toBeNull();
     expect(box!.x + box!.width).toBeLessThanOrEqual(375);
   }
   await expect(panel.locator(".live-now")).not.toContainText(longToken);
-
-  await panel.locator(".live-raw summary").click();
-  await expect(panel.locator(".live-raw-text")).toHaveCount(2);
-  await expect(panel.locator(".live-raw-text").first()).toBeVisible();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
-  await expect(panel.locator(".live-model-entry")).toHaveCount(0);
+  await expect(panel.locator(".live-review-draft")).toContainText(longToken);
+  await expectNoReasoningLeak(page, "PRIVATE_MOBILE_REASONING_SENTINEL");
 });
 
-for (const viewport of [{ name: "desktop", width: 1280, height: 800 }, { name: "phone", width: 390, height: 844 }]) {
-  test(`the model notes toggle stays put while notes stream in (${viewport.name})`, async ({ page }) => {
-    await page.setViewportSize(viewport);
-    const lines = Array.from({ length: 60 }, (_, index) => index % 2
-      ? `The idempotency key is rebuilt on attempt ${index}, so this order may be charged twice.`
-      : `Checking how \`src/retry-${index}.ts\` handles retry ${index} before the ledger write commits.`);
-    let count = 7;
-    const panel = await openLive(page, () => snapshot({ phase: "reasoning", reasoning: `${lines.slice(0, count).join("\n")}\nStill reading` }));
-
-    // Each poll adds one note, so the list below the toggle keeps changing.
-    await page.route("**/api/reviews/demo-1/live", async (route) => {
-      count = Math.min(lines.length, count + 1);
-      await route.fulfill({ json: { ...snapshot({ phase: "reasoning", reasoning: `${lines.slice(0, count).join("\n")}\nStill reading` }), updatedAt: Date.now() } });
-    });
-
-    const toggle = panel.getByRole("button", { name: /^Model notes/ });
-    await expect(toggle).toHaveAttribute("aria-expanded", "false");
-    await expect(toggle).toContainText("Show all");
-    await toggle.scrollIntoViewIfNeeded();
-    const target = await toggle.boundingBox();
-    expect(target!.height).toBeGreaterThanOrEqual(40);
-
-    const sampleStable = async (expanded: boolean) => {
-      const start = Number(await panel.locator(".live-notes-count").innerText());
-      const reference = await toggle.boundingBox();
-      for (let sample = 0; sample < 8; sample++) {
-        await page.waitForTimeout(400);
-        const box = await toggle.boundingBox();
-        expect(Math.abs(box!.y - reference!.y)).toBeLessThanOrEqual(1);
-        expect(Math.abs(box!.x - reference!.x)).toBeLessThanOrEqual(1);
-        expect(Math.abs(box!.height - reference!.height)).toBeLessThanOrEqual(1);
-        await expect(toggle).toHaveAttribute("aria-expanded", String(expanded));
-      }
-      // Notes really did arrive during the sample window.
-      expect(Number(await panel.locator(".live-notes-count").innerText())).toBeGreaterThan(start + 2);
-    };
-
-    await sampleStable(false);
-    await expect(panel.locator(".live-note")).toHaveCount(5);
-
-    await toggle.click();
-    await expect(toggle).toHaveAttribute("aria-expanded", "true");
-    await expect(toggle).toContainText("Show recent");
-    const total = Number(await panel.locator(".live-notes-count").innerText());
-    expect(await panel.locator(".live-note").count()).toBeGreaterThanOrEqual(total);
-
-    // Expanded stays expanded across polls, and the toggle still does not move.
-    await sampleStable(true);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
-
-    await toggle.click();
-    await expect(toggle).toHaveAttribute("aria-expanded", "false");
-    await expect(panel.locator(".live-note")).toHaveCount(5);
-  });
-}
-
-test("the PR overview links to the Live tab instead of embedding the model output", async ({ page }) => {
-  await openLive(page, () => snapshot({ phase: "reasoning", reasoning: "Reading the change in api.ts. The auth check looks correct." }));
+test("the PR overview links to the Live tab without embedding model output", async ({ page }) => {
+  await openLive(page, () => snapshot());
   await page.goto("/?review=demo-1&tab=overview");
   const overview = page.locator("#overview-panel-demo-1");
-  await expect(overview.getByRole("heading", { name: "Live model output" })).toHaveCount(0);
-  await expect(overview.locator(".live-note")).toHaveCount(0);
+  await expect(overview.getByRole("heading", { name: "Reviewer activity" })).toHaveCount(0);
+  await expect(overview.locator(".live-note, .live-raw")).toHaveCount(0);
   await overview.getByRole("button", { name: "Open live output" }).click();
   await expect(page.getByRole("tab", { name: "Live" })).toHaveAttribute("aria-selected", "true");
-  await expect(page.locator("#live-panel-demo-1").getByRole("heading", { name: "Live model output" })).toBeVisible();
-});
-
-test("expanded model notes stay in view, follow the newest note, and can jump back to it", async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 800 });
-  const lines = Array.from({ length: 60 }, (_, index) => `The idempotency key is rebuilt on attempt ${index}, so this order may be charged twice.`);
-  let count = 20;
-  const panel = await openLive(page, () => {
-    count = Math.min(lines.length, count + 1);
-    return snapshot({ phase: "reasoning", reasoning: `${lines.slice(0, count).join("\n")}\nStill reading` });
-  });
-
-  const toggle = panel.getByRole("button", { name: /^Model notes/ });
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-expanded", "true");
-  const list = panel.locator(".live-notes-list");
-  const atBottom = () => list.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight < 2);
-  await expect.poll(atBottom).toBe(true);
-  const newest = await panel.locator(".live-note").last().boundingBox();
-  const viewport = await list.boundingBox();
-  expect(newest!.y + newest!.height).toBeLessThanOrEqual(viewport!.y + viewport!.height + 1);
-
-  // Reading older notes stops the follow and offers a way back to the newest.
-  await list.evaluate((node) => { node.scrollTop = 0; });
-  const jump = panel.getByRole("button", { name: "Jump to latest" });
-  await expect(jump).toBeVisible();
-  const notesAtScroll = await panel.locator(".live-note").count();
-  await page.waitForTimeout(1500);
-  expect(await panel.locator(".live-note").count()).toBeGreaterThan(notesAtScroll);
-  expect(await list.evaluate((node) => node.scrollTop)).toBe(0);
-
-  await jump.click();
-  await expect(jump).toBeHidden();
-  await expect.poll(atBottom).toBe(true);
+  await expect(page.locator("#live-panel-demo-1").getByRole("heading", { name: "Reviewer activity" })).toBeVisible();
 });

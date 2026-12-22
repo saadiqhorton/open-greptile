@@ -230,7 +230,7 @@ Provider selection and its variables are [step 6](#6-model-provider) above. What
 - **Claude Code** runs the native CLI review agent with your existing Anthropic sign-in. Sign in on the always-on host with `claude auth login`. The worker uses print mode with tools disabled and validates its structured output. Set `CLAUDE_REVIEW_MODEL` to override the model. Anthropic says end users may run the unmodified Claude Code binary with their own subscription, and forbids third-party SDKs from collecting or routing subscription credentials.
 - **Local CLI** reviews committed branch changes using the same engine. Run `npm run review -- --base main`. Add `--json` for structured output or `--agent` for an editor handoff.
 
-The worker reads trusted rules from the base revision. Place project instructions in `AGENTS.md` or `.greptile/rules.md`. See the dashboard for locally editable maintainer notes. Set `REVIEW_EXTRAS=true` to request diagrams and draft tests. Use `REVIEW_RELATED_REPOS_JSON` to map a GitHub repository to explicitly selected local related checkouts on the worker machine. The example env file shows the expected format.
+The worker reads trusted rules from the base revision. Place project instructions in `AGENTS.md` or `.greptile/rules.md`. See the dashboard for locally editable maintainer notes. Set `REVIEW_EXTRAS=true` to request diagrams and draft tests. `REVIEW_BATCH_WORKERS` controls concurrent bounded model batches (1–8, default 2). Use `REVIEW_RELATED_REPOS_JSON` to map a GitHub repository to explicitly selected local related checkouts on the worker machine. The example env file shows the expected format.
 
 ### Review output on GitHub
 

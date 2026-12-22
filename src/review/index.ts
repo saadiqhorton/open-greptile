@@ -10,7 +10,7 @@ import { ReviewPolicy } from "./policy.ts";
 import { answerReviewQuestion, modelReview, type ModelResponse } from "./providers.ts";
 import { severityRank, severityWeight } from "./severity.ts";
 import { defaultSummarySettings } from "./summary.ts";
-import type { Finding, InlineFinding, ReviewOptions, ReviewResult } from "./types.ts";
+import type { Finding, InlineFinding, ReviewerProgress, ReviewOptions, ReviewResult } from "./types.ts";
 
 export { answerReviewQuestion } from "./providers.ts";
 export { ReviewEngineError } from "./types.ts";
@@ -20,15 +20,37 @@ export { filterReason } from "./filters.ts";
 export type { ReviewDiff, ReviewDiffFile } from "./diff.ts";
 export type { SemanticSearch } from "./context.ts";
 
-const MAX_PATCH_CHARS = 24000;
 const MAX_CONTEXT_CHARS = 12000;
-const MAX_FILES = 30;
-const MAX_FILE_CHARS = 10000;
+const MAX_REVIEW_BATCH_CHARS = 8000;
+const MAX_LIVE_ACTIVE_DIFF_BYTES = 12 * 1024;
+// A single source line larger than one request cannot be safely split because
+// model citations must match the complete original line exactly.
+const MAX_REVIEW_LINE_CHARS = 6000;
 // Per changed file: the keyword search returns up to this many snippets.
 const SNIPPETS_PER_FILE = 4;
 const MAX_CHAT_SNIPPETS = 6;
 const MAX_CHAT_CONTEXT_CHARS = 4000;
 const MAX_DIAGRAM_SOURCE = 8_000;
+
+function truncateUtf8(value: string, maxBytes: number): string {
+  if (Buffer.byteLength(value, "utf8") <= maxBytes) return value;
+  let result = "";
+  let usedBytes = 0;
+  for (const character of value) {
+    const bytes = Buffer.byteLength(character, "utf8");
+    if (usedBytes + bytes > maxBytes) break;
+    result += character;
+    usedBytes += bytes;
+  }
+  return result;
+}
+
+interface ChangedLine {
+  path: string;
+  side: "RIGHT" | "LEFT";
+  line: number;
+  code: string;
+}
 
 /**
  * Decides, before any index or model work, whether this pull request should be
@@ -70,12 +92,11 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
     .filter((path) => sourceAllowed(path) && policy.allowed(path)));
   const patches: Patch[] = [];
   let skipped = 0;
-  let patchChars = 0;
 
   for (const file of changes) {
     if (!policy.allowed(file.path) || !policy.allowed(file.basePath)) continue;
     const size = Math.max(baseTree.get(file.basePath)?.size ?? 0, headTree.get(file.path)?.size ?? 0);
-    if (patches.length >= MAX_FILES || size > 512 * 1024 || !sourceAllowed(file.path) || !sourceAllowed(file.basePath)) {
+    if (!sourceAllowed(file.path) || !sourceAllowed(file.basePath)) {
       skipped++;
       continue;
     }
@@ -88,17 +109,16 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
       if (patch.text.includes("Binary files ") || !size) skipped++;
       continue;
     }
-    if (patch.text.length > MAX_FILE_CHARS || patchChars + patch.text.length > MAX_PATCH_CHARS) {
-      skipped++;
-      continue;
-    }
     patches.push(patch);
-    patchChars += patch.text.length;
   }
+
+  const { batches, oversizedLines } = reviewBatches(patches);
+  const skippedLines = oversizedLines.length;
+  skipped += new Set(oversizedLines.map(({ path }) => path)).size;
 
   if (patches.length === 0) {
     return {
-      summary: skipped ? `${skipped} changed file(s) were outside the review limits.` : "No changed source lines to review.",
+      summary: skipped ? coverageSummary(skipped, skippedLines) : "No changed source lines to review.",
       verdict: skipped ? "incomplete" : "clean",
       confidence: skipped ? 0 : 5,
       findings: [],
@@ -110,7 +130,8 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
     };
   }
 
-  let snippets: ContextSnippet[];
+  let snippets: ContextSnippet[] = [];
+  const batchContexts: ContextSnippet[][] = [];
   const related: Array<{ label: string; snippets: ContextSnippet[] }> = [];
   const terms = [...new Set(patches.flatMap(searchTerms))].slice(0, 32);
   // The index stage covers building this snapshot's retrieval indexes and the
@@ -119,17 +140,22 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
   const index = new SourceIndex(options.indexPath, snapshotKey(head));
   try {
     await index.update(repository, headTree, (path) => policy.allowed(path));
-    snippets = await retrieveContext({
-      index,
-      keyword: patches.map((patch) => ({ terms: searchTerms(patch), exclude: patch.file.path })),
-      perSearch: SNIPPETS_PER_FILE,
-      semantic: options.semantic && { search: options.semantic, query: diffQuery(patches) },
-      changedPaths: patches.flatMap(({ file }) => [file.path, file.basePath]),
-      allowed: (path) => policy.allowed(path),
-      maxSnippets: SNIPPETS_PER_FILE * patches.length,
-      maxChars: MAX_CONTEXT_CHARS,
-      signal: options.signal,
-    });
+    for (const batch of batches) {
+      const batchPatches = patchesForBatch(patches, batch);
+      const context = await retrieveContext({
+        index,
+        keyword: batchPatches.map((patch) => ({ terms: searchTerms(patch), exclude: patch.file.path })),
+        perSearch: SNIPPETS_PER_FILE,
+        semantic: options.semantic && { search: options.semantic, query: diffQuery(batchPatches) },
+        changedPaths: batchPatches.flatMap(({ file }) => [file.path, file.basePath]),
+        allowed: (path) => policy.allowed(path),
+        maxSnippets: SNIPPETS_PER_FILE * Math.max(1, batchPatches.length),
+        maxChars: MAX_CONTEXT_CHARS,
+        signal: options.signal,
+      });
+      batchContexts.push(context);
+      snippets.push(...context);
+    }
   } finally {
     index.close();
   }
@@ -156,24 +182,203 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
   ].slice(0, 6).map(({ title, content }) => ({ title: title.slice(0, 120), content: content.slice(0, 2000) }));
   const summarySettings = policy.summary(patches.map(({ file }) => file.path));
   const modelStarted = performance.now();
-  const result = await modelReview(options.provider, JSON.stringify({
-    patches: patches.map(({ file, text }) => ({ path: file.path, diff: text })),
-    context: snippets,
-    related,
-    rules,
-    knowledge,
-    ciEvidence: options.ciEvidence?.slice(0, 6000),
-    diagramRequested: summarySettings.sections.diagram.enabled && patches.length > 1,
-    extrasRequested: options.extras === true,
-  }), options.signal, options.onModelText ? { onModelText: options.onModelText } : {});
+  const batchProgress = { total: batches.length, completed: 0, active: 0 };
+  const reportBatchProgress = () => options.onModelBatchProgress?.({ ...batchProgress });
+  const changedPaths = [...new Set(patches.map(({ file }) => file.path))];
+  const pathsByBatch = batches.map((batch) => new Set(patchesForBatch(patches, batch).map(({ file }) => file.path)));
+  const batchesByPath = new Map<string, number>();
+  for (const paths of pathsByBatch) {
+    for (const path of paths) batchesByPath.set(path, (batchesByPath.get(path) ?? 0) + 1);
+  }
+  const activeBatches = new Map<number, Patch[]>();
+  const completedBatches = new Set<number>();
+  const draftFindings = new Map<string, ReviewerProgress["draftFindings"][number]>();
+  const reportReviewerProgress = () => {
+    if (!options.onReviewerProgress) return;
+    const activePaths = new Set(pathsByBatch.flatMap((paths, index) => activeBatches.has(index) ? [...paths] : []));
+    const reviewedFiles = changedPaths.filter((path) => {
+      let completed = 0;
+      pathsByBatch.forEach((paths, index) => {
+        if (paths.has(path) && completedBatches.has(index)) completed++;
+      });
+      return completed > 0 && completed === batchesByPath.get(path);
+    });
+    const activeDiffByPath = new Map<string, string>();
+    for (const patchesInBatch of activeBatches.values()) {
+      for (const patch of patchesInBatch) activeDiffByPath.set(patch.file.path, patch.text);
+    }
+    let activeDiffBudget = MAX_LIVE_ACTIVE_DIFF_BYTES;
+    const activeDiffs: ReviewerProgress["activeDiffs"] = [];
+    for (const path of activePaths) {
+      const diff = activeDiffByPath.get(path);
+      if (diff === undefined || activeDiffBudget <= 0) continue;
+      const boundedPath = truncateUtf8(path, Math.min(512, activeDiffBudget));
+      const pathBytes = Buffer.byteLength(boundedPath, "utf8");
+      const boundedDiff = truncateUtf8(diff, activeDiffBudget - pathBytes);
+      const usedBytes = Buffer.byteLength(boundedDiff, "utf8");
+      if (!pathBytes && !usedBytes) continue;
+      activeDiffs.push({ path: boundedPath, diff: boundedDiff });
+      activeDiffBudget -= pathBytes + usedBytes;
+    }
+    options.onReviewerProgress({
+      totalFiles: changedPaths.length,
+      files: changedPaths.slice(0, 300).map((path) => truncateUtf8(path, 512)),
+      activeFiles: [...activePaths].map((path) => truncateUtf8(path, 512)),
+      reviewedFiles: reviewedFiles.map((path) => truncateUtf8(path, 512)),
+      draftFindings: [...draftFindings.values()]
+        .sort((first, second) => severityRank[first.severity] - severityRank[second.severity])
+        .slice(0, 5),
+      activeDiffs,
+    });
+  };
+  reportBatchProgress();
+  reportReviewerProgress();
+  const responses = await runBounded(batches, options.batchConcurrency ?? 2, options.signal, async (batch, index, signal) => {
+    batchProgress.active++;
+    const batchPatches = patchesForBatch(patches, batch);
+    activeBatches.set(index, batchPatches);
+    reportBatchProgress();
+    reportReviewerProgress();
+    let succeeded = false;
+    try {
+      const response = await modelReview(options.provider, JSON.stringify({
+      changedLines: batch,
+      patches: batchPatches.filter(({ text }) => text.length <= MAX_REVIEW_BATCH_CHARS)
+        .map(({ file, text }) => ({ path: file.path, diff: text })),
+      context: batchContexts[index] ?? [],
+      related,
+      rules: rules.filter((rule) => rule.appliesTo.some((path) => batchPatches.some(({ file }) => path === file.path || path === file.basePath))),
+      knowledge,
+      ciEvidence: options.ciEvidence?.slice(0, 6000),
+      diagramRequested: summarySettings.sections.diagram.enabled && index === 0,
+      extrasRequested: options.extras === true && index === 0,
+      }), signal, batches.length === 1 && options.onModelText ? {
+        onModelText: (text, reset, channel) => options.onModelText?.(text, reset, channel),
+      } : batches.length > 1 && options.onModelActivity ? {
+        onModelText: () => options.onModelActivity?.(),
+      } : {});
+      succeeded = true;
+      for (const finding of response.findings) {
+        const title = finding.title.trim().slice(0, 180);
+        const body = finding.body.trim().slice(0, 2000);
+        if (!title || !body) continue;
+        const projected = {
+          path: finding.path.slice(0, 512),
+          line: finding.line,
+          severity: finding.severity,
+          title,
+          body,
+          ...(typeof finding.suggestion === "string" && finding.suggestion
+            ? { suggestion: finding.suggestion.slice(0, 1000) }
+            : {}),
+        };
+        const key = `${projected.path}\0${projected.line}\0${projected.title.toLowerCase()}`;
+        if (draftFindings.has(key) || draftFindings.size < 20) draftFindings.set(key, projected);
+      }
+      return response;
+    } finally {
+      activeBatches.delete(index);
+      if (succeeded) completedBatches.add(index);
+      batchProgress.active--;
+      batchProgress.completed++;
+      reportBatchProgress();
+      reportReviewerProgress();
+    }
+  });
+  const result = mergeResponses(responses);
   options.record?.("model", performance.now() - modelStarted);
 
   return {
-    ...verifyResult(patches, snippets, result, policy, skipped, options.extras === true, summarySettings),
+    ...verifyResult(patches, snippets, result, policy, skipped, skippedLines, options.extras === true, summarySettings),
     knowledgeOverview,
     // The reviewed patch travels with the review so the dashboard can show it, and stays on this worker.
     diff: buildReviewDiff(patches, skipped),
   };
+}
+
+function reviewBatches(patches: Patch[]): { batches: ChangedLine[][]; oversizedLines: ChangedLine[] } {
+  const batches: ChangedLine[][] = [];
+  const oversizedLines: ChangedLine[] = [];
+  let batch: ChangedLine[] = [];
+  let batchChars = 0;
+
+  for (const patch of patches) {
+    const changed: ChangedLine[] = [
+      ...[...patch.right].map(([line, code]) => ({ path: patch.file.path, side: "RIGHT" as const, line, code })),
+      ...[...patch.left].map(([line, code]) => ({ path: patch.file.basePath, side: "LEFT" as const, line, code })),
+    ].sort((first, second) => first.line - second.line || first.side.localeCompare(second.side));
+    for (const change of changed) {
+      const size = JSON.stringify(change).length;
+      if (size > MAX_REVIEW_LINE_CHARS) {
+        oversizedLines.push(change);
+        continue;
+      }
+      if (batch.length && batchChars + size > MAX_REVIEW_BATCH_CHARS) {
+        batches.push(batch);
+        batch = [];
+        batchChars = 0;
+      }
+      batch.push(change);
+      batchChars += size;
+    }
+  }
+  if (batch.length) batches.push(batch);
+  return { batches, oversizedLines };
+}
+
+function patchesForBatch(patches: Patch[], batch: ChangedLine[]): Patch[] {
+  const paths = new Set(batch.map(({ path }) => path));
+  return patches.filter(({ file }) => paths.has(file.path) || paths.has(file.basePath));
+}
+
+function mergeResponses(responses: ModelResponse[]): ModelResponse {
+  return {
+    summary: responses.map(({ summary }) => summary.trim()).filter(Boolean).join(" ").slice(0, 1200) ||
+      "Reviewed the changed source and relevant repository context.",
+    findings: responses.flatMap(({ findings }) => findings),
+    reviewReadiness: Math.min(5, ...responses.map(({ reviewReadiness }) => reviewReadiness)),
+    diagram: responses.find(({ diagram }) => diagram)?.diagram ?? null,
+    draftTests: responses.find(({ draftTests }) => draftTests)?.draftTests ?? null,
+  };
+}
+
+async function runBounded<T, R>(
+  items: T[],
+  concurrency: number,
+  parentSignal: AbortSignal | undefined,
+  run: (item: T, index: number, signal: AbortSignal) => Promise<R>,
+): Promise<R[]> {
+  if (!items.length) return [];
+  const controller = new AbortController();
+  const signal = parentSignal ? AbortSignal.any([parentSignal, controller.signal]) : controller.signal;
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  let failure: { error: unknown } | undefined;
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (!failure && !signal.aborted) {
+      const index = cursor++;
+      if (index >= items.length) return;
+      try {
+        results[index] = await run(items[index], index, signal);
+      } catch (error) {
+        failure ??= { error };
+        controller.abort(error);
+        return;
+      }
+    }
+  });
+  await Promise.allSettled(workers);
+  if (failure) throw failure.error;
+  signal.throwIfAborted();
+  return results;
+}
+
+function coverageSummary(skippedFiles: number, skippedLines: number): string {
+  const fileText = `${skippedFiles} changed file(s) have incomplete review coverage.`;
+  if (skippedLines) {
+    return `Review incomplete: ${skippedLines} changed line(s) were too large to send to the model. ${fileText}`;
+  }
+  return `Review incomplete: ${fileText} These files were outside the review limits because they contain secret or non-text content.`;
 }
 
 export async function answerPullRequestQuestion(options: {
@@ -286,16 +491,16 @@ function verifyResult(
   response: ModelResponse,
   policy: ReviewPolicy,
   skipped: number,
+  skippedLines: number,
   extras: boolean,
   summarySettings = defaultSummarySettings(),
 ): ReviewResult {
-  const patchByPath = new Map(patches.map((patch) => [patch.file.path, patch]));
   const findings: InlineFinding[] = [];
   const outsideDiff: Finding[] = [];
   const seen = new Set<string>();
   let rejected = 0;
   let nitpicks = 0;
-  const sorted = response.findings.slice(0, 100).sort((a, b) => severityRank[a.severity] - severityRank[b.severity]);
+  const sorted = [...response.findings].sort((a, b) => severityRank[a.severity] - severityRank[b.severity]).slice(0, 100);
 
   for (const finding of sorted) {
     if (findings.length + outsideDiff.length >= 5) break;
@@ -305,7 +510,9 @@ function verifyResult(
       continue;
     }
 
-    const patch = patchByPath.get(finding.path);
+    const patch = finding.side === "LEFT"
+      ? patches.find(({ file }) => file.basePath === finding.path)
+      : patches.find(({ file }) => file.path === finding.path);
     let code: string | undefined;
     if (finding.side === "OUTSIDE") {
       for (const chunk of context) {
@@ -353,16 +560,25 @@ function verifyResult(
     else findings.push({ ...normalized, side: finding.side });
   }
 
+  const findingCount = findings.length + outsideDiff.length;
   const highest = Math.max(0, ...[...findings, ...outsideDiff].map(({ severity }) => severityWeight[severity]));
+  const findingPenalty = highest + Math.max(0, findingCount - 1);
   const hasFindings = highest > 0;
   const summary = response.summary.trim().slice(0, 1200) || "Reviewed the changed source and relevant repository context.";
-  const coverage = skipped ? ` ${skipped} changed file(s) were outside the review limits.` : "";
+  const coverage = skipped ? ` ${coverageSummary(skipped, skippedLines)}` : "";
   const unverified = rejected ? ` ${rejected} model finding(s) lacked verified source citations.` : "";
 
   return {
     summary: summary + coverage + unverified,
     verdict: hasFindings ? "findings" : skipped || rejected ? "incomplete" : "clean",
-    confidence: Math.max(0, 5 - highest - Number(Boolean(skipped || rejected))),
+    // The model judges complexity and fit with repository patterns. Verified
+    // issues can only lower that rating, and incomplete coverage cannot read as
+    // safe to merge. Greptile's exact scoring formula is not public.
+    confidence: Math.min(
+      response.reviewReadiness,
+      Math.max(0, 5 - findingPenalty),
+      skipped || rejected ? 3 : 5,
+    ),
     findings,
     outsideDiff,
     filesReviewed: patches.length,
