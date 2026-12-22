@@ -33,7 +33,7 @@ This block is maintained by the `adopt-project` skill. When refreshing it, repla
   - TypeScript 7 strict
 - Typecheck: `npm run check`
 - Test: `npm test` (Vitest) and `npm run test:browser` (Playwright, demo mode)
-- Lint / format: none configured
+- Lint: `npm run lint` (oxlint, React hooks dependency rule only). Format: none configured.
 - Build: `npm run build`
 - Run / dev:
   - `npm start` (worker)
@@ -58,12 +58,13 @@ Before finishing, run the command in `.agent-gate` with `bash tools/quality-gate
 
 | check | exact command | passes now? | rule(s) of the 5 it breaks | fix |
 |---|---|---|---|---|
+| Worktree | `bash tools/quality-gate/scripts/check-worktree.sh` | yes | none | fails when this checkout has `core.bare=true` |
 | Typecheck | `npm run check` | yes | none | — |
 | Unit/integration | `npx vitest run --maxWorkers=4 --exclude '.claude/**'` | yes on the current working tree (497 tests) | excludes generated Claude worktrees, which are not project tests | cap workers to avoid resource-related auth-test timeouts |
 | Build | `npm run build` | yes | none | — |
 | Browser E2E | `npm run test:browser` | 132/135 locally with `/usr/bin/chromium`; all functional tests pass | three screenshot baseline diffs: inbox at 375px, findings at 1440px, code at 1440px | review the actual UI changes before updating snapshots |
 | Docker smoke | `DASHBOARD_HOST_PORT=4319 npm run test:docker` | yes | the default host port 4311 is occupied locally | use a free `DASHBOARD_HOST_PORT`; the smoke test cleans up its own containers, volumes and image |
-| Lint/format | not configured | no | unavailable | no lint or formatter is configured |
+| Lint | `npm run lint` | yes | none | oxlint with only the React hooks dependency rule; no formatter is configured |
 
 Gate command: the first line of `.agent-gate` (`bash tools/quality-gate/project-gate.sh`).
 
@@ -72,3 +73,15 @@ Journeys approved by the user on 2026-12-20: (1) signed GitHub PR intake through
 Protected paths: unit/integration and browser tests, `.agent-gate`, `.agent-protect`, `tools/quality-gate/`, gate/package/CI configuration, Codex and Claude hook configuration, `CODEOWNERS`, and the Playwright config. The guard rejected a protected test path and allowed a source path. Protected changes need the `agent-approved-test-changes` label in CI. Branch protection is not configured on `main`, and the repository has only one collaborator, so code-owner review is not currently an enforceable check. Configure branch protection after adding another reviewer and resolving the three existing browser screenshot diffs.
 
 Gate proof: the normal gate passed on the current working tree with 497 tests; a temporary TypeScript type error made it fail with TS2322 and a nonzero exit, and the probe was removed. The gate harness regression suite passed all 211 checks. The full browser run passed all functional checks; the three visual diffs are recorded above. The Docker smoke passed on port 4319 while leaving the existing service on port 4311 untouched.
+
+## Working rules
+
+Each rule comes from a pattern in past sessions on this repo.
+
+- **UI redesigns.** Before building a redesign, show 2–3 options rendered with the tokens in `src/dashboard/styles.css` and let the user pick one. After building, capture it with `npm run shot -- <route>` and compare it with the pick before you say it's done.
+- **Pushing.** The pre-push hook (`tools/quality-gate/scripts/adapters/pre-push`) runs the browser tests when a push changes `src/`, `index.html`, `vite.config.ts` or the package files. Fix a red run before pushing. Don't skip it with `--no-verify`.
+- **Dispatching workers.** Stay in the turn until every worker you dispatched has reported back. Workers often skip checks, so run the gate yourself once their changes are in. End with what changed and what's left.
+- **Scope.** Don't stop, kill or edit processes, services or files that belong to anything outside this repo. Don't add system services: the user turned a worker service down on 2026-12-22. When asked to explain something, explain it and change nothing.
+- **Pull requests.** After each push to an open pull request, refresh its description with the `concise-pr-description` skill, with screenshots of any UI change.
+- **Live instance.** The public dashboard is a Cloudflare tunnel to `127.0.0.1:4311`. The worker behind it is a plain `npm start` process, so it stops when the session that started it ends, and a checkout under `/tmp` is gone after a reboot. Run `npm run status` before guessing why the site returns 502 or a review is missing.
+- **"Not a work tree".** Hooks run from linked worktrees used to set `core.bare=true` here, because tests' `git init` inherited the hook's `GIT_DIR`; the hooks now clear git's environment first. If git still says this checkout is not a work tree, run `git config core.bare false`. The gate fails until you do, and Claude sessions fix it on start and log it to `.git/core-bare-fixes.log`.

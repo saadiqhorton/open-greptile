@@ -381,6 +381,110 @@ for p in .pi/extensions/agent-verification.ts .pi/settings.json; do
 done
 expect_exit "protect: .pi/notes.md is not protected" 0 "$P" .pi/notes.md
 
+
+echo "# check-worktree.sh"
+CW="$SCRIPTS/check-worktree.sh"
+mkrepo() { git init -q "$1" && git -C "$1" -c user.email=t@example.com -c user.name=t commit -q --allow-empty -m init; }
+cwcore() { git -C "$1" config --bool core.bare 2>/dev/null; }
+
+CW1="$TMP/cw-normal/app"; mkdir -p "$TMP/cw-normal"; mkrepo "$CW1"
+expect_exit "cw a: normal repo exits 0" 0 env GATE_ROOT="$CW1" "$CW"
+expect_no_out "cw a: normal repo prints nothing" env GATE_ROOT="$CW1" "$CW"
+
+git -C "$CW1" config core.bare true
+expect_exit "cw b: core.bare=true in a normal checkout exits 1" 1 env GATE_ROOT="$CW1" "$CW"
+expect_out "cw b: default mode names the fix" "Fix: git --git-dir='$CW1/.git' config core.bare false" env GATE_ROOT="$CW1" "$CW"
+
+expect_out "cw c: --fix prints a notice on stdout" "set it to false" env GATE_ROOT="$CW1" "$CW" --fix
+expect_exit "cw c: --fix exits 0" 0 env GATE_ROOT="$CW1" "$CW" --fix
+expect_out "cw c: --fix sets core.bare to false" "false" bash -c "git -C '$CW1' config --bool core.bare"
+expect_no_out "cw c: fixed checkout has status working again" git -C "$CW1" status --porcelain
+LOG="$CW1/.git/core-bare-fixes.log"
+expect_out "cw c: log file records the fix" "core.bare was true; set to false by check-worktree.sh" cat "$LOG"
+expect_exit "cw c: log file has one line" 0 bash -c "[ \"\$(wc -l < '$LOG')\" -eq 1 ]"
+
+BARE="$TMP/cw-bare/x.git"; mkdir -p "$TMP/cw-bare"; git init -q --bare "$BARE"
+expect_exit "cw d: bare repo with no .git inside exits 0" 0 env GATE_ROOT="$BARE" "$CW"
+expect_exit "cw d: --fix on a bare repo named x.git exits 0" 0 env GATE_ROOT="$BARE" "$CW" --fix
+expect_out "cw d: bare x.git is never changed by --fix" "true" bash -c "git --git-dir='$BARE' config --bool core.bare"
+BWT="$TMP/cw-bare/wt"
+rm -rf "$BARE"; git clone -q --bare "$CW1" "$BARE"
+git --git-dir="$BARE" worktree add -q --detach "$BWT" HEAD
+expect_exit "cw d: precondition, worktree of x.git exists" 0 test -f "$BWT/.git"
+expect_exit "cw d: linked worktree of a bare x.git is not a problem (--fix)" 0 env GATE_ROOT="$BWT" "$CW" --fix
+expect_out "cw d: bare x.git behind a worktree stays core.bare=true" "true" bash -c "git --git-dir='$BARE' config --bool core.bare"
+
+WT_REPO="$TMP/cw-wt/main"; mkdir -p "$TMP/cw-wt"; mkrepo "$WT_REPO"
+git -C "$WT_REPO" worktree add -q --detach "$TMP/cw-wt/linked" HEAD
+git -C "$WT_REPO" config core.bare true
+expect_exit "cw e: linked worktree with shared core.bare=true exits 1" 1 env GATE_ROOT="$TMP/cw-wt/linked" "$CW"
+expect_out "cw e: default mode names the shared common dir" "$WT_REPO/.git' config core.bare false" env GATE_ROOT="$TMP/cw-wt/linked" "$CW"
+
+PLAIN="$TMP/cw-plain"; mkdir -p "$PLAIN"
+expect_exit "cw f: directory with no .git exits 0" 0 env GATE_ROOT="$PLAIN" "$CW"
+expect_no_out "cw f: directory with no .git prints nothing" env GATE_ROOT="$PLAIN" "$CW"
+
+
+echo "# pre-commit env"
+PC="$TMP/pc"; mkdir -p "$PC"
+git init -q "$PC/main"
+git -C "$PC/main" -c user.email=t@example.com -c user.name=t commit -q --allow-empty -m init
+echo 'd=$(mktemp -d) && git -C "$d" init --quiet' > "$PC/main/.agent-gate"
+echo 'x = 1' > "$PC/main/a.txt"
+git -C "$PC/main" add -A && git -C "$PC/main" -c user.email=t@example.com -c user.name=t commit -q -m gate
+git -C "$PC/main" worktree add -q --detach "$PC/wt" HEAD
+echo 'x = 2' > "$PC/wt/a.txt"
+git -C "$PC/wt" add a.txt
+expect_exit "pre-commit: commit from a linked worktree runs the gate and succeeds" 0 \
+  git -C "$PC/wt" -c core.hooksPath="$A" -c user.email=t@example.com -c user.name=t commit -q -m change
+expect_exit "pre-commit: inherited GIT_DIR fixture init leaves core.bare=false in the shared config" 0 \
+  bash -c "[ \"\$(git -C '$PC/main' config --bool core.bare)\" = false ]"
+
+echo "# pre-push"
+H="$A/pre-push"
+PP="$TMP/pp"
+W="$PP/work"
+git init -q --bare "$PP/remote.git"
+git init -q "$W"
+git -C "$W" symbolic-ref HEAD refs/heads/main
+git -C "$W" config user.email t@example.com
+git -C "$W" config user.name t
+mkdir -p "$W/src"
+echo 'export const a = 1;' > "$W/src/x.ts"
+echo '# docs' > "$W/README.md"
+git -C "$W" add -A && git -C "$W" commit -qm init
+git -C "$W" remote add origin "$PP/remote.git"
+# setup pushes run without hooks (a missing hooksPath dir means none)
+git -C "$W" -c core.hooksPath="$PP/no-hooks" push -q origin main
+git -C "$W" -c core.hooksPath="$PP/no-hooks" push -q origin main:refs/heads/feature
+echo 'export const a = 2;' > "$W/src/x.ts"; git -C "$W" commit -qam "src change"
+expect_exit "pre-push: src change with a failing browser command is rejected" 1 \
+  env BROWSER_GATE_CMD=false git -C "$W" -c core.hooksPath="$A" push -q origin main
+expect_exit "pre-push: same src change with a passing browser command is accepted" 0 \
+  env BROWSER_GATE_CMD=true git -C "$W" -c core.hooksPath="$A" push -q origin main
+echo '# more docs' >> "$W/README.md"; git -C "$W" commit -qam "docs only"
+expect_exit "pre-push: docs-only push skips the browser command" 0 \
+  env BROWSER_GATE_CMD=false git -C "$W" -c core.hooksPath="$A" push -q origin main
+expect_exit "pre-push: deleting a remote branch is accepted without running the command" 0 \
+  env BROWSER_GATE_CMD=false git -C "$W" -c core.hooksPath="$A" push -q origin :feature
+git -C "$W" checkout -q -b newfeat
+echo 'export const a = 3;' > "$W/src/x.ts"; git -C "$W" commit -qam "new branch src change"
+expect_exit "pre-push: new branch touching src with a failing command is rejected" 1 \
+  env BROWSER_GATE_CMD=false git -C "$W" -c core.hooksPath="$A" push -q origin newfeat
+expect_exit "pre-push: hook script parses" 0 bash -n "$H"
+# Regression: a push from a linked worktree must not let the command's git init write core.bare=true.
+LW="$PP/linked"
+git -C "$W" worktree add -q "$LW" -b linked
+echo 'export const a = 4;' > "$LW/src/x.ts"; git -C "$LW" commit -qam "linked src change"
+expect_exit "pre-push: linked-worktree push runs a git init without touching the shared core.bare" 0 \
+  env 'BROWSER_GATE_CMD=d=$(mktemp -d) && git -C "$d" init --quiet' \
+  git -C "$LW" -c core.hooksPath="$A" push -q origin HEAD:refs/heads/linked
+COMMON=$(git -C "$LW" rev-parse --git-common-dir)
+case "$(git config --file "$COMMON/config" --get core.bare)" in
+  false) ok "pre-push: shared config core.bare is still false after the linked push" ;;
+  *) bad "pre-push: shared config core.bare changed" "$(git config --file "$COMMON/config" --get core.bare)" ;;
+esac
+
 echo
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

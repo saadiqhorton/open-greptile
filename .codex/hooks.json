@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$(git rev-parse --show-toplevel)\"/tools/quality-gate/scripts/adapters/codex-protect.sh"
+            "command": "\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)\"/tools/quality-gate/scripts/adapters/codex-protect.sh"
           }
         ]
       }
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"$(git rev-parse --show-toplevel)\"/tools/quality-gate/scripts/adapters/stop-gate.sh codex",
+            "command": "\"$(git rev-parse --show-toplevel 2>/dev/null || pwd)\"/tools/quality-gate/scripts/adapters/stop-gate.sh codex",
             "timeout": 600
           }
         ]

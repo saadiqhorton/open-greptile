@@ -11,7 +11,9 @@ cleanup() {
 trap cleanup EXIT
 
 steps=(
+  "bash tools/quality-gate/scripts/check-worktree.sh"
   "npm run check"
+  "npm run lint"
   "npx vitest run --maxWorkers=4 --exclude '.claude/**'"
   "npm run build"
 )

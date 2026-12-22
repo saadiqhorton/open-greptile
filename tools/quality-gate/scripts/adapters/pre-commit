@@ -18,6 +18,8 @@ if ! "$HERE/../protect-tests.sh" --staged; then
   echo "pre-commit: commit touches a protected path. Get approval, then commit with ALLOW_PROTECTED_TEST_EDITS=1." >&2
   exit 1
 fi
+# Inherited GIT_DIR from a linked worktree makes fixtures' git init set core.bare=true on the real repo.
+unset $(git rev-parse --local-env-vars)
 
 if ! GATE_ROOT="$ROOT" "$HERE/../run-gate.sh" >/dev/null; then
   echo "pre-commit: gate failed or not configured; fix it before committing." >&2
