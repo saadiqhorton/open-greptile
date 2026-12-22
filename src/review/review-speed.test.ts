@@ -120,6 +120,28 @@ describe("a stalled streamed call", () => {
   });
 });
 
+describe("a call cut off at the token limit", () => {
+  it("is sent once more without thinking, and that answer is used", async () => {
+    const { provider, requests } = await server({ kind: "openai-compatible", model: "m", reasoningEffort: "low" }, (_b, index, out) => {
+      if (index > 0) return sse(out, raw);
+      out.writeHead(200, { "content-type": "text/event-stream" });
+      out.write(`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: "still thinking" } }] })}\n\n`);
+      out.end(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "length" }] })}\n\ndata: [DONE]\n\n`);
+    });
+    await expect(modelReview(provider, "{}", undefined, stream)).resolves.toEqual(validReview);
+    expect(requests.map(({ reasoning_effort }) => reasoning_effort)).toEqual(["low", "none"]);
+  });
+
+  it("fails as before for a provider with no reasoning effort to lower", async () => {
+    const { provider, requests } = await server({ kind: "openai-compatible", model: "m" }, (_b, _i, out) => {
+      out.writeHead(200, { "content-type": "text/event-stream" });
+      out.end(`data: ${JSON.stringify({ choices: [{ delta: { content: "{" }, finish_reason: "length" }] })}\n\ndata: [DONE]\n\n`);
+    });
+    await expect(modelReview(provider, "{}", undefined, stream)).rejects.toMatchObject({ code: "provider_response", detail: expect.stringContaining("finish_reason length") });
+    expect(requests).toHaveLength(1);
+  });
+});
+
 describe("structured output", () => {
   it("asks again in JSON mode, with the schema in the instructions, when the gateway rejects json_schema", async () => {
     const { provider, requests } = await server({ kind: "openai-compatible", model: "m" }, (_b, index, out) => {

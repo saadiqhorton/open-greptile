@@ -102,6 +102,18 @@ class StalledModelRequest extends ReviewEngineError {
   }
 }
 
+/**
+ * The answer was cut off at the token limit (finish_reason length). A reasoning model
+ * can think until it hits the provider's ceiling even at low effort; modelRequest sends
+ * the call once more without thinking rather than fail the whole review.
+ */
+class TruncatedModelResponse extends ReviewEngineError {
+  constructor() {
+    super("provider_response", "the response was cut off at the token limit (finish_reason length); raise REVIEW_MAX_OUTPUT_TOKENS or the server's context, or lower REVIEW_BATCH_CHARS");
+    this.name = "TruncatedModelResponse";
+  }
+}
+
 /** JSON mode carries no schema, so the instructions carry it instead. */
 function jsonObjectInstructions(instructions: string, format: ReturnType<typeof structuredFormat>) {
   return `${instructions}\n\nReturn only one JSON object, with no other text, that matches this JSON Schema:\n${JSON.stringify(format.schema)}`;
@@ -152,13 +164,20 @@ async function modelRequest<T>(
       try {
         return await rawModelRequest(provider, prompt, instructions, format, signal, timeoutMs, onModelText, false, options.stallMs);
       } catch (error) {
-        // A stalled call is usually stuck in the provider's queue, and the same request
-        // sent again tends to start at once. Retrying here keeps the review's other
-        // batches; failing would make the coordinator rerun the whole review.
-        if (!(error instanceof StalledModelRequest)) throw error;
+        // Each case below gets one more attempt here, which keeps the review's other
+        // batches; failing would make the coordinator rerun, or give up on, the whole review.
         signal?.throwIfAborted();
-        if (onModelText) onModelText("", true);
-        return await rawModelRequest(provider, prompt, instructions, format, signal, timeoutMs, onModelText, false, options.stallMs);
+        if (error instanceof StalledModelRequest) {
+          // Usually stuck in the provider's queue; the same request sent again tends to start at once.
+          if (onModelText) onModelText("", true);
+          return await rawModelRequest(provider, prompt, instructions, format, signal, timeoutMs, onModelText, false, options.stallMs);
+        }
+        if (error instanceof TruncatedModelResponse && "reasoningEffort" in provider && provider.reasoningEffort && provider.reasoningEffort !== "none") {
+          // It thought until the token limit. Answer without thinking instead.
+          if (onModelText) onModelText("", true);
+          return await rawModelRequest({ ...provider, reasoningEffort: "none" }, prompt, instructions, format, signal, timeoutMs, onModelText, false, options.stallMs);
+        }
+        throw error;
       }
     } catch (error) {
       // Envelope failures are transport protocol errors, not model answers to
@@ -263,7 +282,7 @@ function extractResponseText(provider: Provider, data: unknown): string {
   }
   const choice = provider.kind === "openai-compatible" && Array.isArray(data.choices) && isRecord(data.choices[0]) ? data.choices[0] : undefined;
   if (choice?.finish_reason === "length") {
-    throw new ReviewEngineError("provider_response", "the response was cut off at the token limit (finish_reason length); raise REVIEW_MAX_OUTPUT_TOKENS or the server's context, or lower REVIEW_BATCH_CHARS");
+    throw new TruncatedModelResponse();
   }
   if (provider.kind === "ollama" && data.done === false) {
     throw new ReviewEngineError("provider_response", "the Ollama response was truncated (done: false)");
@@ -491,7 +510,7 @@ async function readModelStream(provider: Provider, result: Response, onModelText
       }
     });
     if (finishReason === "length") {
-      throw new ReviewEngineError("provider_response", "the response was cut off at the token limit (finish_reason length); raise REVIEW_MAX_OUTPUT_TOKENS or the server's context, or lower REVIEW_BATCH_CHARS");
+      throw new TruncatedModelResponse();
     }
     if (!seen) {
       if (refused) throw new InvalidModelResponse(`the ${provider.kind} response was refused`);
