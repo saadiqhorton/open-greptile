@@ -2,6 +2,7 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
@@ -17,6 +18,16 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Reject protected-path changes without maintainer approval
+        if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'agent-approved-test-changes')
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: git diff --name-only --no-renames -z "$BASE_SHA" "$HEAD_SHA" | tools/quality-gate/scripts/protect-tests.sh --stdin0
 
       - uses: actions/setup-node@v5
         with:
@@ -25,14 +36,8 @@ jobs:
 
       - run: npm ci
 
-      - name: Typecheck
-        run: npm run check
-
-      - name: Unit tests
-        run: npm test
-
-      - name: Build dashboard
-        run: npm run build
+      - name: Quality gate (typecheck, unit/integration tests, build)
+        run: bash tools/quality-gate/scripts/run-gate.sh
 
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium

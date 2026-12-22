@@ -60,6 +60,7 @@ export function ModelPicker({ label, value, onChange, load, disabled, locked, re
     const selected = options.findIndex((option) => option.id === value);
     if (selected >= 0 && !typed) setActive(selected);
     // Only when the list arrives or the picker opens, so typing does not jump the highlight.
+    // oxlint-disable-next-line react/exhaustive-deps -- intentional: runs only when the list arrives or the picker opens; typing must not re-run it and move the highlight
   }, [open, list.models]);
   useEffect(() => {
     if (!open) return;
