@@ -243,7 +243,7 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSele
             else matching.forEach((job) => next.add(job.id));
             return next;
           })} />
-          <div><span>Pull request</span><span>Review · PR state</span></div>
+          <div><span title="Pull request">PR</span><span>Review · PR state</span></div>
         </div>
         <div className="inbox-list" role="list" aria-label="Pull request reviews" ref={listRef}>
           {matching.map((job) => {

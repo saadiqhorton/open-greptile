@@ -666,6 +666,11 @@ test("inbox filters and search match the history counts", async ({ page }) => {
   const statusHeading = page.locator(".inbox-head-row div span").nth(1);
   await expect(statusHeading).toHaveCSS("white-space", "nowrap");
   expect(await statusHeading.evaluate((heading) => heading.scrollWidth <= heading.clientWidth)).toBe(true);
+  await page.locator(".review-board").evaluate((board) => board.style.setProperty("--inbox-width", "220px"));
+  for (const heading of await page.locator(".inbox-head-row div span").all()) {
+    await expect(heading).toHaveCSS("white-space", "nowrap");
+    expect(await heading.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  }
   await expect(filters.getByRole("button")).toHaveText(Object.entries(expected).map(([label, count]) => `${label}${count}`));
   await expect(filters.getByRole("button", { name: /^All/ })).toHaveAttribute("aria-pressed", "true");
 
