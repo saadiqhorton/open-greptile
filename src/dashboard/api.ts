@@ -20,6 +20,7 @@ export interface LiveModelSnapshot {
     totalFiles: number;
     files: string[];
     activeFiles: string[];
+    reviewedFileCount: number;
     reviewedFiles: string[];
     draftFindings: Array<{
       path: string;

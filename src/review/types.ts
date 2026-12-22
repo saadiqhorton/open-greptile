@@ -83,6 +83,8 @@ export interface ReviewerProgress {
   /** Changed source paths submitted for review, capped before reaching the dashboard. */
   files: string[];
   activeFiles: string[];
+  /** Exact count, independent of the bounded list of reviewed paths. */
+  reviewedFileCount: number;
   reviewedFiles: string[];
   /** Parsed model proposals. They remain unverified until the final review is saved. */
   draftFindings: ReviewerDraftFinding[];

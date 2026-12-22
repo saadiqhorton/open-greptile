@@ -224,6 +224,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
       totalFiles: changedPaths.length,
       files: changedPaths.slice(0, 300).map((path) => truncateUtf8(path, 512)),
       activeFiles: [...activePaths].map((path) => truncateUtf8(path, 512)),
+      reviewedFileCount: reviewedFiles.length,
       reviewedFiles: reviewedFiles.map((path) => truncateUtf8(path, 512)),
       draftFindings: [...draftFindings.values()]
         .sort((first, second) => severityRank[first.severity] - severityRank[second.severity])

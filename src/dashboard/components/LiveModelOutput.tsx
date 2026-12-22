@@ -128,7 +128,7 @@ export function LiveModelOutput({ job, active = true, compact = false }: { job: 
   const activeFiles = reviewerProgress?.activeFiles ?? [];
   const reviewedFiles = reviewerProgress?.reviewedFiles ?? [];
   const totalFiles = reviewerProgress?.totalFiles ?? 0;
-  const coveredCount = Math.min(totalFiles, new Set(reviewedFiles).size);
+  const coveredCount = Math.min(totalFiles, reviewerProgress?.reviewedFileCount ?? new Set(reviewedFiles).size);
   const activeDiff = reviewerProgress?.activeDiffs.find((diff) => activeFiles.includes(diff.path)) ?? reviewerProgress?.activeDiffs[0];
   const diffText = activeDiff?.diff ?? "";
   const diffTruncated = diffText.length > LIVE_DIFF_LIMIT;
