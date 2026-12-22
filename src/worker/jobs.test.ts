@@ -59,7 +59,7 @@ vi.mock('../review/index.ts', () => ({
   ReviewEngineError: class extends Error {},
 }));
 
-import { processJob, reviewProgress } from './jobs.ts';
+import { cancelActiveReviewForPull, processJob, reviewProgress } from './jobs.ts';
 import { liveModelKey, liveModelSnapshot } from './live-model.ts';
 
 const job: Job = {
@@ -118,6 +118,25 @@ describe('worker and coordinator boundary', () => {
     await processJob(job);
     expect(mocks.publish).not.toHaveBeenCalled();
     expect(mocks.request).toHaveBeenLastCalledWith('finish', expect.objectContaining({ findingCount: 0, status: 'completed' }));
+  });
+
+  it('aborts the in-flight local review when its pull request closes', async () => {
+    const reviewSignals: AbortSignal[] = [];
+    mocks.review.mockImplementation(({ signal }: { signal?: AbortSignal }) => new Promise((_, reject) => {
+      if (signal) reviewSignals.push(signal);
+      signal?.addEventListener('abort', () => reject(new Error('review aborted')), { once: true });
+    }));
+
+    const running = Promise.all([
+      processJob({ ...job, repositoryId: 20 }),
+      processJob({ ...job, id: 'job-2', repositoryId: 20 }),
+    ]);
+    await vi.waitFor(() => expect(reviewSignals).toHaveLength(2));
+    cancelActiveReviewForPull(20, 42);
+    await running;
+
+    expect(reviewSignals.every((signal) => signal.aborted)).toBe(true);
+    expect(mocks.request).not.toHaveBeenCalledWith('finish', expect.objectContaining({ status: 'completed' }));
   });
 
   it('refreshes the PR description for a clean automatic review that has a description summary', async () => {

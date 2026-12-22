@@ -456,7 +456,7 @@ describe("PR overview details from GitHub", () => {
       getPull: async () => ({
         data: {
           head: { sha: head, ref: "feature" }, base: { sha: "b".repeat(40), ref: "main" },
-          state: "open", draft: false, title: "Show screenshots", url: "https://github.com/acme/app/pull/7",
+          state: "closed", merged_at: "2025-01-04T00:00:00Z", updated_at: "2025-01-04T00:00:00Z", draft: false, title: "Show screenshots", url: "https://github.com/acme/app/pull/7",
           body: "## Demo\n![shot](https://github.com/user-attachments/assets/abc)",
           user: { login: "octocat", avatar_url: "https://avatars.githubusercontent.com/u/1" },
           additions: 5, deletions: 2, changed_files: 2, mergeable: true, mergeable_state: "clean",
@@ -494,6 +494,9 @@ describe("PR overview details from GitHub", () => {
     };
 
     const status = await pullMergeStatusWith(client, job(head));
+    expect(status.state).toBe("closed");
+    expect(status.mergedAt).toBe("2025-01-04T00:00:00Z");
+    expect(status.updatedAt).toBe("2025-01-04T00:00:00Z");
     expect(status.authorAvatarUrl).toBe("https://avatars.githubusercontent.com/u/1");
     expect(status.checks).toEqual([{ name: "CI", status: "completed", conclusion: "success", url: "https://github.com/acme/app/actions/runs/1" }]);
     expect(status.files).toEqual([{ filename: "src/app.ts", status: "modified", additions: 5, deletions: 2 }]);

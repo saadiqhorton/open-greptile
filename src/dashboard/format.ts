@@ -15,6 +15,7 @@ const statusLabels: Record<string, string> = {
   retry: "Retrying",
   failed: "Failed",
   superseded: "Superseded",
+  cancelled: "Cancelled",
   filtered: "Filtered",
 };
 
@@ -26,12 +27,14 @@ export function jobStatus(job: Job): string {
 export function statusTone(job: Job): string {
   if (job.reviewId || job.status === "completed") return "success";
   if (job.status === "failed") return "error";
+  if (job.status === "cancelled") return "neutral";
   if (job.status === "running" || job.status === "leased" || job.status === "retry") return "attention";
   return "neutral";
 }
 
 /** One outcome per row: what happened, or how many findings it left, never both. */
 export function jobOutcome(job: Job): { label: string; tone: string } {
+  if (job.status === "cancelled") return { label: "Cancelled", tone: "neutral" };
   // A per-PR filter or the draft opt-in skipped this pull request (P2-03, P2-04).
   if (job.status === "filtered") return { label: "Filtered", tone: "neutral" };
   if (job.status === "completed") {

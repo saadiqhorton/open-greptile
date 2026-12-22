@@ -27,8 +27,8 @@ async function authorizedWorker(request: Request) {
   return constantTimeEqual(incoming.slice(7), expected);
 }
 
-type WorkerRoute = "claim" | "renew" | "finish" | "history" | "rerun" | "published" | "enqueue";
-const workerRoutes: WorkerRoute[] = ["claim", "renew", "finish", "history", "rerun", "published", "enqueue"];
+type WorkerRoute = "claim" | "renew" | "finish" | "history" | "rerun" | "published" | "enqueue" | "close";
+const workerRoutes: WorkerRoute[] = ["claim", "renew", "finish", "history", "rerun", "published", "enqueue", "close"];
 const result = (ok: boolean) => Response.json({ ok }, { status: ok ? 200 : 409 });
 const badRequest = () => new Response(null, { status: 400 });
 
@@ -53,7 +53,7 @@ function isErrorCode(value: unknown): value is typeof errorCodes[number] {
 
 function parseProjection(value: unknown) {
   const {
-    installationId, repositoryId, owner, repo, number, head, sourceAt, draft,
+    installationId, repositoryId, owner, repo, number, head, sourceAt, draft, reopened,
     commentId, parentCommentId,
   } = object(value) ?? {};
   if (!positiveInteger(installationId) || !positiveInteger(repositoryId) ||
@@ -64,9 +64,11 @@ function parseProjection(value: unknown) {
     return null;
   }
   if (draft !== undefined && typeof draft !== "boolean") return null;
+  if (reopened !== undefined && reopened !== true) return null;
   if (commentId === undefined && parentCommentId === undefined) {
     return {
       installationId, repositoryId, owner, repo, number, head, sourceAt,
+      ...(reopened === true ? { reopened: true } : {}),
       ...(draft === true ? { draft: true } : {}),
     };
   }
@@ -94,8 +96,30 @@ for (const route of workerRoutes) {
           if (!projection || projection.installationId !== Number(env.GITHUB_INSTALLATION_ID)) {
             return badRequest();
           }
-          await ctx.runMutation(jobs.enqueue, projection);
-          return result(true);
+          const accepted = await ctx.runMutation(jobs.enqueue, projection);
+          // Stale, valid webhook deliveries must be acknowledged to GitHub while
+          // allowing worker-side reconciliation to distinguish a rejected update.
+          return Response.json({ ok: accepted });
+        }
+        if (route === "close") {
+          const {
+            installationId, repositoryId, number, head, sourceAt, mergedAt, authoritative,
+          } = body;
+          if (!positiveInteger(installationId) || installationId !== Number(env.GITHUB_INSTALLATION_ID) ||
+            !positiveInteger(repositoryId) || !positiveInteger(number) ||
+            typeof head !== "string" || !validSha.test(head) ||
+            typeof sourceAt !== "number" || !Number.isFinite(sourceAt) ||
+            (mergedAt !== undefined && (typeof mergedAt !== "number" || !Number.isFinite(mergedAt))) ||
+            (authoritative !== undefined && authoritative !== true)) {
+            return badRequest();
+          }
+          const closed = await ctx.runMutation(jobs.closePull, {
+            repositoryId, number, head, sourceAt,
+            ...(typeof mergedAt === "number" ? { mergedAt } : {}),
+            ...(authoritative === true ? { authoritative: true } : {}),
+          });
+          // A stale but valid delivery is acknowledged; GitHub retries must converge.
+          return Response.json({ ok: closed });
         }
 
         const { id, lease } = body;

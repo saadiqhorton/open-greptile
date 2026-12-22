@@ -46,6 +46,15 @@ function coordinatorCode(code: string) {
 
 // Live progress belongs to the worker running this attempt. It never goes to Convex.
 const activeReviews = new Map<string, { attempt: Job['attempts']; progress: ReviewProgress }>();
+const activeReviewControllers = new Map<string, Set<AbortController>>();
+
+const pullKey = (job: Pick<Job, 'repositoryId' | 'owner' | 'repo' | 'number'>) =>
+  job.repositoryId === undefined ? `${job.owner}/${job.repo}#${job.number}`.toLowerCase() : `${job.repositoryId}:${job.number}`;
+
+/** Stop an in-flight local review as soon as an authenticated close event lands. */
+export function cancelActiveReviewForPull(repositoryId: number, number: number) {
+  for (const controller of activeReviewControllers.get(`${repositoryId}:${number}`) ?? []) controller.abort();
+}
 
 export function reviewProgress(job: Job) {
   const active = activeReviews.get(runKey(job));
@@ -59,6 +68,9 @@ export async function processJob(job: Job) {
   const key = runKey(job);
   const progress: ReviewProgress = { stage: 'fetch', completed: [], automatic: false };
   const active = { attempt: job.attempts, progress };
+  const activeForPull = activeReviewControllers.get(pullKey(job)) ?? new Set<AbortController>();
+  activeForPull.add(controller);
+  activeReviewControllers.set(pullKey(job), activeForPull);
   if (!job.commentId) {
     activeReviews.set(key, active);
     startLiveModel(key, job.attempts);
@@ -208,6 +220,8 @@ export async function processJob(job: Job) {
   } finally {
     clearInterval(heartbeat);
     if (activeReviews.get(key) === active) activeReviews.delete(key);
+    activeForPull.delete(controller);
+    if (!activeForPull.size) activeReviewControllers.delete(pullKey(job));
     clearLiveModel(key);
   }
 }
