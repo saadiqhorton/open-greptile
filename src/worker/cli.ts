@@ -1,6 +1,7 @@
 import { parseArgs } from 'node:util';
 import { execFileSync } from 'node:child_process';
 import { getProvider, defaultProvider } from './config.ts';
+import { parseReviewBatchChars, parseReviewBatchWorkers } from './config-schema.ts';
 import { runReview } from '../review/index.ts';
 
 const { values } = parseArgs({
@@ -20,9 +21,13 @@ if (values.help || !values.base) {
     const sha = (ref: string) => execFileSync('git', [...gitArgs, ref + '^{commit}'], { cwd: values.repo, encoding: 'utf8' }).trim();
     const head = sha(values.head);
     const base = execFileSync('git', ['merge-base', sha(values.base), head], { cwd: values.repo, encoding: 'utf8' }).trim();
+    const provider = getProvider(defaultProvider);
+    // The same batching the worker uses, so a local run takes as long as a real review.
     const result = await runReview({
-      base, head, repositoryPath: values.repo, provider: getProvider(defaultProvider),
+      base, head, repositoryPath: values.repo, provider,
       extras: values.extras,
+      batchConcurrency: parseReviewBatchWorkers(process.env.REVIEW_BATCH_WORKERS),
+      batchChars: parseReviewBatchChars(process.env.REVIEW_BATCH_CHARS),
     });
     if (values.json) {
       console.log(JSON.stringify(result, null, 2));

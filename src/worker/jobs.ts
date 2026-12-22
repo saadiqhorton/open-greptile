@@ -14,7 +14,7 @@ import { ReviewEngineError, reviewPreflight, runReview } from '../review/index.t
 import { severityCounts as countSeverities } from '../review/severity.ts';
 import { repoKey, type Job, type ReviewProgress, type ReviewStageName, type StoredReview } from './types.ts';
 import { appendLiveModelText, clearLiveModel, recordLiveModelActivity, setLiveModelStage, startLiveModel, updateLiveModelBatchProgress, updateLiveModelReviewerProgress } from './live-model.ts';
-import { parseReviewBatchWorkers } from './config-schema.ts';
+import { parseReviewBatchChars, parseReviewBatchWorkers } from './config-schema.ts';
 
 const relatedSchema = z.record(z.string(), z.array(z.object({ label: z.string(), repositoryPath: z.string(), ref: z.string().optional() })).max(4));
 const relatedRepositories = relatedSchema.parse(JSON.parse(process.env.REVIEW_RELATED_REPOS_JSON ?? '{}'));
@@ -146,6 +146,7 @@ export async function processJob(job: Job) {
       relatedRepositories: relatedRepositories[repoKey(job.owner, job.repo)] ?? [],
       extras: process.env.REVIEW_EXTRAS === 'true',
       batchConcurrency: parseReviewBatchWorkers(process.env.REVIEW_BATCH_WORKERS),
+      batchChars: parseReviewBatchChars(process.env.REVIEW_BATCH_CHARS),
       onModelText: (text, reset, channel) => appendLiveModelText(key, text, reset === true, job.attempts, channel),
       onModelActivity: () => recordLiveModelActivity(key),
       onModelBatchProgress: (batchProgress) => updateLiveModelBatchProgress(key, batchProgress),
