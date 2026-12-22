@@ -60,6 +60,8 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSele
   const paneRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const focusRowAt = useRef<number>(undefined);
+  const handledSelection = useRef<string | undefined>(undefined);
+  const pendingClosedDeepLink = useRef<string | undefined>(undefined);
   const pullJobs = jobs.filter((job) => pullFilter === "open"
     ? (job.pullState ?? "open") === "open"
     : job.pullState === "closed" || job.pullState === "merged");
@@ -76,9 +78,25 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSele
       (filter === "clean" && job.status === "completed" && (job.findingCount ?? 0) === 0);
     return searchable.includes(query.trim().toLowerCase()) && matchesFilter;
   });
+  const selectedJob = jobs.find((job) => job.id === selectedId);
+  const selectedPullState = selectedJob?.pullState ?? "open";
+
+  useEffect(() => {
+    const selectionKey = selectedId ? `${selectedId}:${selectedPullState}` : undefined;
+    if (selectionKey === handledSelection.current) return;
+    handledSelection.current = selectionKey;
+    if (selectedId && selectedPullState !== "open" && pullFilter === "open") {
+      pendingClosedDeepLink.current = selectedId;
+      setPullFilter("closed");
+    }
+  }, [selectedId, selectedPullState, pullFilter]);
 
   useEffect(() => {
     if (resolving) return;
+    if (pendingClosedDeepLink.current !== undefined && pendingClosedDeepLink.current === selectedId) {
+      pendingClosedDeepLink.current = undefined;
+      return;
+    }
     if (matching.length && !matching.some((job) => job.id === selectedId)) {
       onSelect(matching.find((job) => job.status === "completed")?.id ?? matching[0].id, "replace");
     }

@@ -146,6 +146,29 @@ test("filters merged pull requests without replacing the review outcome", async 
   await expect(page.locator(".inbox-row").filter({ hasText: "#88" })).toContainText("Closed");
 });
 
+test("deep links open merged reviews from the Closed inbox", async ({ page }) => {
+  await page.route("**/api/history*", async (route) => {
+    const response = await route.fetch();
+    const history = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...history,
+        jobs: history.jobs.map((job: { id: string }) => ({
+          ...job,
+          pullState: job.id === "demo-0" ? "merged" : "open",
+        })),
+      },
+    });
+  });
+
+  await page.goto("/?review=demo-0");
+  await expect(page.getByRole("button", { name: /^Closed/ })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".pr-title")).toHaveText("Make payment reconciliation idempotent");
+  await expect(page.getByRole("button", { name: "Rerun review" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Publish review" })).toHaveCount(0);
+});
+
 test("shows live merge checks, prior findings, and safe GitHub links", async ({ page }) => {
   await page.route("**/api/reviews/demo-1", async (route) => {
     const response = await route.fetch();
