@@ -11,7 +11,7 @@ vi.mock("./config.ts", async () => {
   return { dataDir: state.dataDir };
 });
 
-const { initializeStore, loadBadge, loadFailureReason, loadReview, saveBadge, saveFailureReason } = await import("./store.ts");
+const { initializeStore, loadBadge, loadFailureReason, loadFilterReason, loadReview, saveBadge, saveFailureReason, saveFilterReason, saveReview } = await import("./store.ts");
 const { DatabaseSync } = await import("node:sqlite");
 
 afterAll(async () => {
@@ -61,5 +61,18 @@ describe("stored review migration (P1-05)", () => {
 
     saveFailureReason("legacy-job", "provider request timed out");
     expect(loadFailureReason("legacy-job")).toBe("provider request timed out");
+  });
+
+  it("saves reviews and filter reasons when a database shared with another worker version has extra columns", () => {
+    // The live database had reviews (id, result, repo, saved_at) and filter_reasons (id, reason, repo),
+    // and positional inserts failed every review at save: "table reviews has 4 columns but 2 values were supplied".
+    const db = new DatabaseSync(join(state.dataDir, "worker.sqlite"));
+    db.exec("ALTER TABLE reviews ADD COLUMN repo TEXT; ALTER TABLE reviews ADD COLUMN saved_at INTEGER; ALTER TABLE filter_reasons ADD COLUMN repo TEXT");
+    db.close();
+
+    saveReview("shared-review", stored as never);
+    expect(loadReview("shared-review")?.summary).toBe(stored.summary);
+    saveFilterReason("shared-job", "draft pull request");
+    expect(loadFilterReason("shared-job")).toBe("draft pull request");
   });
 });

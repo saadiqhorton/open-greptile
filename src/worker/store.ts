@@ -25,6 +25,8 @@ function db() {
   opened.exec(`
   PRAGMA busy_timeout = 5000;
   PRAGMA journal_mode = WAL;
+  -- Every INSERT below names its columns: a database shared with other worker
+  -- versions can carry extra nullable columns (reviews had four, filter_reasons three).
   CREATE TABLE IF NOT EXISTS reviews (id TEXT PRIMARY KEY, result TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS repositories (name TEXT PRIMARY KEY, settings TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS publications (id TEXT PRIMARY KEY, review_id INTEGER);
@@ -44,7 +46,7 @@ function db() {
 }
 
 export function saveReview(id: string, result: StoredReview) {
-  db().prepare('INSERT OR REPLACE INTO reviews VALUES (?, ?)').run(id, JSON.stringify(result));
+  db().prepare('INSERT OR REPLACE INTO reviews (id, result) VALUES (?, ?)').run(id, JSON.stringify(result));
 }
 
 export function loadReview(id: string): StoredReview | undefined {
@@ -61,7 +63,7 @@ export function settingsFor(owner: string, repo: string): RepoSettings {
 }
 
 export function saveSettings(settings: RepoSettings) {
-  db().prepare('INSERT OR REPLACE INTO repositories VALUES (?, ?)').run(repoKey(settings.owner, settings.repo), JSON.stringify(settings));
+  db().prepare('INSERT OR REPLACE INTO repositories (name, settings) VALUES (?, ?)').run(repoKey(settings.owner, settings.repo), JSON.stringify(settings));
 }
 
 export function getKnowledge(owner: string, repo: string) {
@@ -70,7 +72,7 @@ export function getKnowledge(owner: string, repo: string) {
 }
 
 export function setKnowledge(owner: string, repo: string, content: string) {
-  db().prepare('INSERT OR REPLACE INTO knowledge VALUES (?, ?)').run(repoKey(owner, repo), content);
+  db().prepare('INSERT OR REPLACE INTO knowledge (name, content) VALUES (?, ?)').run(repoKey(owner, repo), content);
 }
 
 export function publication(id: string) {
@@ -78,11 +80,11 @@ export function publication(id: string) {
 }
 
 export function beginPublication(id: string) {
-  return db().prepare('INSERT OR IGNORE INTO publications VALUES (?, NULL)').run(id).changes === 1;
+  return db().prepare('INSERT OR IGNORE INTO publications (id, review_id) VALUES (?, NULL)').run(id).changes === 1;
 }
 
 export function recordPublication(id: string, reviewId: number) {
-  db().prepare('INSERT OR REPLACE INTO publications VALUES (?, ?)').run(id, reviewId);
+  db().prepare('INSERT OR REPLACE INTO publications (id, review_id) VALUES (?, ?)').run(id, reviewId);
 }
 
 export function cancelPublication(id: string) {
@@ -91,7 +93,7 @@ export function cancelPublication(id: string) {
 
 export function reviewFeedback(owner: string, repo: string, votes: Array<{ url: string; title: string; path: string; up: number; down: number }>) {
   const name = repoKey(owner, repo);
-  const upsert = db().prepare('INSERT OR REPLACE INTO feedback VALUES (?, ?, ?, ?, ?, ?)');
+  const upsert = db().prepare('INSERT OR REPLACE INTO feedback (repo, comment, title, path, up, down) VALUES (?, ?, ?, ?, ?, ?)');
   for (const vote of votes) upsert.run(name, vote.url, vote.title, vote.path, vote.up, vote.down);
   return db().prepare('SELECT title, path, up, down FROM feedback WHERE repo = ? AND up + down > 0 ORDER BY rowid DESC LIMIT 20').all(name);
 }
@@ -101,7 +103,7 @@ export function reviewFeedback(owner: string, repo: string, votes: Array<{ url: 
  * 100 newest jobs, so a badge must not depend on finding its job there.
  */
 export function saveBadge(owner: string, repo: string, number: number, facts: BadgeFacts) {
-  db().prepare('INSERT OR REPLACE INTO badges VALUES (?, ?)').run(repoKey(owner, repo) + '/' + number, JSON.stringify(facts));
+  db().prepare('INSERT OR REPLACE INTO badges (name, facts) VALUES (?, ?)').run(repoKey(owner, repo) + '/' + number, JSON.stringify(facts));
 }
 
 export function loadBadge(owner: string, repo: string, number: number): BadgeFacts | undefined {
@@ -114,7 +116,7 @@ export function loadBadge(owner: string, repo: string, number: number): BadgeFac
  * finding is ever part of a row, and nothing here crosses to Convex.
  */
 export function saveTimings(id: string, job: { owner: string; repo: string; number: number; head: string }, timings: StageTimings) {
-  db().prepare('INSERT OR REPLACE INTO timings VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+  db().prepare('INSERT OR REPLACE INTO timings (id, owner, repo, number, head, recorded_at, stages) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
     id, job.owner, job.repo, job.number, job.head, Date.now(), JSON.stringify(timings),
   );
 }
@@ -127,7 +129,7 @@ export function recentTimings(limit = 200): StageTimings[] {
 
 /** Why a job finished as `filtered`, shown on its inbox row. Worker-only data. */
 export function saveFilterReason(id: string, reason: string) {
-  db().prepare('INSERT OR REPLACE INTO filter_reasons VALUES (?, ?)').run(id, reason);
+  db().prepare('INSERT OR REPLACE INTO filter_reasons (id, reason) VALUES (?, ?)').run(id, reason);
 }
 
 export function loadFilterReason(id: string) {
@@ -163,5 +165,5 @@ export function getOverview(owner: string, repo: string) {
 }
 
 export function saveOverview(owner: string, repo: string, content: string) {
-  db().prepare('INSERT OR REPLACE INTO overviews VALUES (?, ?)').run(repoKey(owner, repo), content);
+  db().prepare('INSERT OR REPLACE INTO overviews (name, content) VALUES (?, ?)').run(repoKey(owner, repo), content);
 }
