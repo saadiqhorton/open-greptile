@@ -16,4 +16,13 @@ export async function request<T>(endpoint: string, body: object = {}): Promise<T
   return await response.json() as T;
 }
 
-export const listJobs = () => request<Job[]>('history');
+export async function listJobs(): Promise<Job[]> {
+  try {
+    const jobs = await request<Job[]>('history');
+    if (Array.isArray(jobs)) return jobs;
+  } catch (error) {
+    if (error instanceof WorkerError && error.code === 'convex_request_failed') throw error;
+    throw new WorkerError('convex_request_failed', true);
+  }
+  throw new WorkerError('convex_request_failed');
+}

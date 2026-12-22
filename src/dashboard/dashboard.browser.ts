@@ -40,7 +40,7 @@ test("reviews, editor prompts, publishing, and reruns from the demo", async ({ p
     .toHaveAttribute("href", "https://github.com/northstar/billing/pull/142#pullrequestreview-5000");
 
   await page.getByRole("button", { name: "Rerun review" }).click();
-  await expect(page.getByRole("status")).toHaveText("Review queued.");
+  await expect(page.getByRole("status").filter({ hasText: "Review queued." })).toBeVisible();
   await expect(page.locator(".inbox-row").first()).toContainText("Queued");
   await expect(page.getByRole("link", { name: "Open PR" }))
     .toHaveAttribute("href", "https://github.com/northstar/billing/pull/142");
@@ -58,10 +58,15 @@ test("repository settings and worker-local notes persist", async ({ page }) => {
 
   const repository = page.locator(".repository-section")
     .filter({ has: page.getByRole("heading", { name: "northstar/billing" }) });
+  const publication = repository.getByLabel("Publication mode");
+  await expect(publication.locator('option[value=""]')).toHaveText("Worker default · Preview");
+  await expect(publication).toHaveAccessibleDescription("Findings wait for you to publish them to GitHub.");
   await repository.getByLabel("Model provider").selectOption("openai");
-  await repository.getByLabel("Publication mode").selectOption("automatic");
+  await publication.selectOption("automatic");
+  await expect(publication).toHaveAccessibleDescription("After saving, eligible findings are posted to GitHub automatically.");
   await repository.getByRole("button", { name: "Save settings" }).click();
   await expect(repository.getByText("Settings saved.")).toBeVisible();
+  await expect(publication).toHaveAccessibleDescription("Eligible findings are posted to GitHub automatically.");
 
   await page.reload();
   // The URL (?page=settings) restores the settings page on reload.

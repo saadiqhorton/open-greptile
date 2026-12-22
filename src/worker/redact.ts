@@ -30,7 +30,8 @@ export function redact(text: string, env: Record<string, string | undefined> = p
   // A GitHub installation token and a bearer header can reach a message through
   // an HTTP client or git; neither may be printed.
   value = value
-    .replace(/gh[sour]_[A-Za-z0-9]{16,}/g, '[redacted github token]')
+    .replace(/gh[pousr]_[A-Za-z0-9]{16,}/g, '[redacted github token]')
+    .replace(/github_pat_[A-Za-z0-9_]{20,}/g, '[redacted github token]')
     .replace(/(?:x-access-token|oauth2):[^\s@]+@/g, '$1:[redacted]@')
     .replace(/\b(Bearer|token|authorization)\b(\s*[:=]?\s*)[A-Za-z0-9._~+/=_-]{16,}/gi, '$1$2[redacted]')
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '[redacted private key]');

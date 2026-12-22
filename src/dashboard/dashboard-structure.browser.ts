@@ -115,6 +115,127 @@ test("inbox row title and byline use the design tokens", async ({ page }) => {
   expect(truncation.height).toBeLessThan(20);
 });
 
+test("inbox bulk actions rerun and publish visible selected reviews with live status", async ({ page }) => {
+  const rerunCalls: string[] = [];
+  const publishCalls: string[] = [];
+  let holdRerun = false;
+  let markStarted: (() => void) | undefined;
+  let releaseRerun: (() => void) | undefined;
+  const rerunStarted = new Promise<void>((resolve) => { markStarted = resolve; });
+  const rerunReleased = new Promise<void>((resolve) => { releaseRerun = resolve; });
+  await page.route("**/api/rerun", async (route) => {
+    const { id } = route.request().postDataJSON() as { id: string };
+    rerunCalls.push(id);
+    if (holdRerun && id === "demo-0") {
+      holdRerun = false;
+      markStarted?.();
+      await rerunReleased;
+    }
+    if (id === "demo-1") return route.fulfill({ status: 500, json: { error: "boom" } });
+    await route.fulfill({ json: { ok: true } });
+  });
+  await page.route("**/api/publish", async (route) => {
+    const { id } = route.request().postDataJSON() as { id: string };
+    publishCalls.push(id);
+    await route.fulfill({ json: { ok: true } });
+  });
+
+  await page.goto("/");
+  await expect(page.locator(".selected-count")).toHaveText("0 selected");
+  await expect(page.getByRole("region", { name: "Bulk actions" })).toHaveCount(0);
+  const select142 = page.getByRole("checkbox", { name: "Select northstar/billing #142" });
+  const select88 = page.getByRole("checkbox", { name: "Select northstar/web-console #88" });
+  await select142.check();
+  await select88.check();
+  await expect(page.locator(".selected-count")).toHaveText("2 selected");
+
+  const bulk = page.getByRole("region", { name: "Bulk actions" });
+  await expect(bulk).toBeVisible();
+  const rerun = bulk.getByRole("button", { name: "Rerun selected reviews" });
+  const publish = bulk.getByRole("button", { name: "Publish selected reviews" });
+  const clear = bulk.getByRole("button", { name: "Clear selection" });
+  await expect(rerun).toBeEnabled();
+  await expect(publish).toBeEnabled();
+
+  // Only #142 is a completed, unpublished review with findings; #88 is already published.
+  await publish.click();
+  await expect.poll(() => publishCalls).toEqual(["demo-0"]);
+  await expect(page.getByRole("status")).toHaveText("Publish selected: 1 succeeded, 0 failed.");
+  await expect(select142).toBeChecked();
+  await expect(select88).toBeChecked();
+
+  // Rerun every visible selected job, disabling controls while the requests run.
+  holdRerun = true;
+  await rerun.click();
+  await rerunStarted;
+  await expect(rerun).toBeDisabled();
+  await expect(publish).toBeDisabled();
+  await expect(clear).toBeDisabled();
+  await expect(select142).toBeDisabled();
+  releaseRerun?.();
+  await expect.poll(() => rerunCalls).toEqual(["demo-0", "demo-1"]);
+  await expect(page.getByRole("status")).toHaveText("Rerun selected: 1 succeeded, 1 failed.");
+  await expect(rerun).toBeEnabled();
+
+  await clear.click();
+  await expect(page.locator(".selected-count")).toHaveText("0 selected");
+  await expect(page.getByRole("region", { name: "Bulk actions" })).toHaveCount(0);
+  await expect(select142).not.toBeChecked();
+  await expect(select88).not.toBeChecked();
+});
+
+test("inbox bulk actions ignore hidden selections and disable publish when none are eligible", async ({ page }) => {
+  const rerunCalls: string[] = [];
+  const publishCalls: string[] = [];
+  await page.route("**/api/rerun", async (route) => {
+    rerunCalls.push((route.request().postDataJSON() as { id: string }).id);
+    await route.fulfill({ json: { ok: true } });
+  });
+  await page.route("**/api/publish", async (route) => {
+    publishCalls.push((route.request().postDataJSON() as { id: string }).id);
+    await route.fulfill({ json: { ok: true } });
+  });
+
+  await page.goto("/");
+  const select142 = page.getByRole("checkbox", { name: "Select northstar/billing #142" });
+  const select88 = page.getByRole("checkbox", { name: "Select northstar/web-console #88" });
+  await select142.check();
+  await select88.check();
+  await expect(page.locator(".selected-count")).toHaveText("2 selected");
+
+  // Search hides #142; only #88 is visible and selected. Actions must not touch the hidden selection.
+  await page.getByRole("searchbox", { name: "Search reviews" }).fill("#88");
+  await expect(page.locator(".inbox-row")).toHaveCount(1);
+  await expect(page.locator(".selected-count")).toHaveText("1 selected");
+  const bulk = page.getByRole("region", { name: "Bulk actions" });
+  const publish = bulk.getByRole("button", { name: "Publish selected reviews" });
+  const rerun = bulk.getByRole("button", { name: "Rerun selected reviews" });
+  await expect(publish).toBeDisabled();
+  await expect(rerun).toBeEnabled();
+  await rerun.click();
+  await expect.poll(() => rerunCalls).toEqual(["demo-1"]);
+  await expect(page.getByRole("status")).toHaveText("Rerun selected: 1 succeeded, 0 failed.");
+  expect(publishCalls).toEqual([]);
+
+  // Clearing the search restores the saved hidden checkbox instead of silently dropping it.
+  await page.getByRole("searchbox", { name: "Search reviews" }).fill("");
+  await expect(page.locator(".inbox-row")).toHaveCount(20);
+  await expect(page.locator(".selected-count")).toHaveText("2 selected");
+  await expect(select142).toBeChecked();
+  await expect(select88).toBeChecked();
+
+  // The bulk bar wraps within the inbox on a phone and never causes horizontal overflow.
+  await page.setViewportSize({ width: 375, height: 812 });
+  await showInbox(page);
+  await expect(bulk).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  for (const button of await bulk.getByRole("button").all()) {
+    const box = (await button.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(375);
+  }
+});
+
 test("no element under the root has an inline style", async ({ page }) => {
   const inlineStyles = () => page.evaluate(() => [...document.querySelectorAll("#root [style]")]
     .filter((node) => node.getAttribute("style")?.trim())
@@ -149,11 +270,11 @@ test("review tabs support arrow-key navigation with a roving tabindex", async ({
   await openPullRequest(page, /northstar\/web-console #88/, "Preserve query state across navigation");
   const tablist = page.getByRole("tablist", { name: "Pull request review views" });
   const tabs = tablist.getByRole("tab");
-  await expect(tabs).toHaveText(["Findings 1", /^Code/, "Tour", "Chat"]);
-  await expect(tabs.nth(0)).toHaveAttribute("id", "review-tab-demo-1");
+  await expect(tabs).toHaveText(["PR overview", "Findings 1", /^Code/, "Tour", "Chat"]);
+  await expect(tabs.nth(1)).toHaveAttribute("id", "review-tab-demo-1");
 
   async function expectActive(index: number) {
-    for (let tab = 0; tab < 4; tab++) {
+    for (let tab = 0; tab < 5; tab++) {
       const selected = tab === index;
       await expect(tabs.nth(tab)).toHaveAttribute("aria-selected", String(selected));
       await expect(tabs.nth(tab)).toHaveAttribute("tabindex", selected ? "0" : "-1");
@@ -167,16 +288,22 @@ test("review tabs support arrow-key navigation with a roving tabindex", async ({
     await expect(tabs.nth(index)).toBeFocused();
   }
 
-  await tabs.nth(0).focus();
-  await expect(tabs.nth(0)).toBeFocused();
-  await page.keyboard.press("ArrowRight");
-  await expectActive(1);
+  await tabs.nth(1).focus();
+  await expect(tabs.nth(1)).toBeFocused();
   await page.keyboard.press("ArrowRight");
   await expectActive(2);
   await page.keyboard.press("ArrowRight");
   await expectActive(3);
   await page.keyboard.press("ArrowRight");
+  await expectActive(4);
+  await page.keyboard.press("ArrowRight");
   await expectActive(0);
+  await page.keyboard.press("ArrowRight");
+  await expectActive(1);
+  await page.keyboard.press("ArrowLeft");
+  await expectActive(0);
+  await page.keyboard.press("ArrowLeft");
+  await expectActive(4);
   await page.keyboard.press("ArrowLeft");
   await expectActive(3);
   await page.keyboard.press("ArrowLeft");
@@ -186,6 +313,303 @@ test("review tabs support arrow-key navigation with a roving tabindex", async ({
   // Other keys do nothing.
   await page.keyboard.press("ArrowDown");
   await expect(tabs.nth(1)).toHaveAttribute("aria-selected", "true");
+});
+
+test("PR overview shows GitHub details and real review stages before findings are ready", async ({ page }) => {
+  let running = true;
+  let stage = "index";
+  await page.route("**/api/history?*", async (route) => {
+    const response = await route.fetch();
+    const history = await response.json();
+    if (running) Object.assign(history.jobs.find((job: { id: string }) => job.id === "demo-1"), {
+      status: "running",
+      progress: { stage, completed: stage === "index" ? ["fetch", "preflight"] : ["fetch", "preflight", "index"], automatic: false },
+    });
+    await route.fulfill({ response, json: history });
+  });
+  await page.route("**/api/merge-status/demo-1", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: {
+      ...await response.json(),
+      description: "Preserves the **selected tab** across navigation.",
+      files: [{ filename: "src/routes.ts", status: "modified", additions: 4, deletions: 1 }],
+    } });
+  });
+  await page.goto("/?review=demo-1");
+  const overview = page.getByRole("tab", { name: "PR overview" });
+  await expect(overview).toHaveAttribute("aria-selected", "true");
+  await overview.click();
+  await expect(page.getByText("selected tab", { exact: true })).toBeVisible();
+  await expect(page.getByRole("list", { name: "Changed files" })).toContainText("src/routes.ts");
+  await expect(page.getByRole("link", { name: /View files on GitHub/ })).toHaveAttribute("href", /\/pull\/88\/files$/);
+  await expect(page.locator(".merge-check-list")).toContainText("Unit tests");
+  const progress = page.getByRole("region", { name: "Open Greptile review progress" });
+  await expect(progress.locator('[aria-current="step"]')).toContainText("Prepare review context");
+  await expect(progress.getByText("Publish to GitHub")).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: /Findings/ })).toHaveCount(0);
+
+  stage = "model";
+  await page.getByRole("button", { name: "Refresh reviews" }).click();
+  await expect(progress.locator('[aria-current="step"]')).toContainText("Run the AI review");
+  running = false;
+  await page.getByRole("button", { name: "Refresh reviews" }).click();
+  await expect(page.getByRole("tab", { name: /Findings/ })).toBeVisible();
+  await expect(overview).toHaveAttribute("aria-selected", "true");
+  await expect(progress).toHaveCount(0);
+});
+
+test("a running review Live tab streams worker-local model output and stops when done", async ({ page }) => {
+  let running = true;
+  let liveHits = 0;
+  let livePayload = {
+    stage: "model", phase: "waiting", reasoning: "", content: "",
+    updatedAt: Date.now(), startedAt: Date.now() - 4_000, stageStartedAt: Date.now() - 2_000,
+    attempt: 1, repairAttempt: 0, active: true, truncated: false,
+  };
+  await page.route("**/api/history?*", async (route) => {
+    const response = await route.fetch();
+    const history = await response.json();
+    if (running) Object.assign(history.jobs.find((job: { id: string }) => job.id === "demo-1"), {
+      status: "running",
+      progress: { stage: "model", completed: ["fetch", "preflight", "index"], automatic: false },
+    });
+    await route.fulfill({ response, json: history });
+  });
+  await page.route("**/api/reviews/demo-1/live", async (route) => {
+    liveHits++;
+    await route.fulfill({ json: { ...livePayload, updatedAt: Date.now() } });
+  });
+  await page.route("**/api/merge-status/demo-1", (route) => route.fulfill({ json: {
+    state: "open", draft: false, mergeable: true, mergeState: "clean", baseBranch: "main", headBranch: "feature",
+    headSha: "f".repeat(40), additions: 1, deletions: 1, changedFiles: 1, checks: [], checkedAt: Date.now(),
+  } }));
+
+  await page.goto("/?review=demo-1&tab=live");
+  const liveTab = page.getByRole("tab", { name: "Live" });
+  await expect(liveTab).toHaveAttribute("aria-selected", "true");
+  const panel = page.locator("#live-panel-demo-1");
+  await expect(panel).toBeVisible();
+  await expect(panel.getByRole("heading", { name: "Live model output" })).toBeVisible();
+  await expect(panel.getByText(/worker-local/i).first()).toBeVisible();
+  await expect(panel.locator(".live-model-status")).toHaveText("Waiting");
+  await expect(panel.locator(".live-now")).toContainText("stage 4 of 6 · run the ai review");
+  await expect(panel.locator(".live-model-state")).toHaveText("Waiting for the model");
+  await expect(panel.locator(".live-model-state")).toHaveAttribute("role", "status");
+
+  // The default view waits for stable structured draft fields instead of showing raw JSON fragments.
+  livePayload = { ...livePayload, phase: "content", content: '{"summary":"Hel' };
+  await expect(panel.locator(".live-model-state")).toHaveText("Writing the review", { timeout: 3_000 });
+  await expect(panel.locator(".live-model-status")).toHaveText("Drafting");
+  await expect(panel.locator(".live-draft")).toHaveCount(0);
+  await expect(panel.locator(".live-now")).not.toContainText('{"summary"');
+
+  livePayload = { ...livePayload, content: '{"summary":"Retried orders can be charged twice."}' };
+  await expect(panel.locator(".live-draft-summary-text")).toHaveText("Retried orders can be charged twice.", { timeout: 3_000 });
+  await expect(panel.locator(".live-model-status")).toHaveText("Drafting");
+  await expect(panel.locator(".live-model-state")).toContainText("Writing the review");
+
+  // Full raw output stays behind a disclosure and is escaped.
+  await expect(panel.locator(".live-raw-body")).toBeHidden();
+  await panel.locator(".live-raw summary").click();
+  await expect(panel.locator(".live-raw-body")).toBeVisible();
+  await expect(panel.locator(".live-raw-text")).toContainText('{"summary":"Retried orders can be charged twice."}');
+  await expect(panel.locator(".live-model-entry")).toHaveCount(0);
+
+  // Keyboard tab navigation includes the Live tab while running.
+  const overviewTab = page.getByRole("tab", { name: "PR overview" });
+  await overviewTab.click();
+  await expect(overviewTab).toHaveAttribute("aria-selected", "true");
+  await overviewTab.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(liveTab).toBeFocused();
+  await expect(liveTab).toHaveAttribute("aria-selected", "true");
+
+  // The live layout stays within a phone viewport.
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect(panel).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+
+  // Completing the review removes the Live tab and stops polling.
+  running = false;
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByRole("button", { name: "Refresh reviews" }).click();
+  await expect(page.getByRole("tab", { name: "Live" })).toHaveCount(0);
+  await expect(page.locator("#live-panel-demo-1")).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "PR overview" })).toHaveAttribute("aria-selected", "true");
+  const hitsAfterCompletion = liveHits;
+  await page.waitForTimeout(1_500);
+  expect(liveHits).toBe(hitsAfterCompletion);
+});
+
+test("PR overview shows GitHub screenshots and pull request comments", async ({ page }) => {
+  const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+  const blockedRequests: string[] = [];
+  page.on("request", (request) => { if (request.url().includes("tracker.example")) blockedRequests.push(request.url()); });
+  await page.route("https://github.com/user-attachments/assets/**", (route) => route.fulfill({ status: 200, contentType: "image/png", body: pixel }));
+  await page.route("https://avatars.githubusercontent.com/**", (route) => route.fulfill({ status: 200, contentType: "image/png", body: pixel }));
+  await page.route("https://tracker.example/**", (route) => route.fulfill({ status: 200, contentType: "image/png", body: pixel }));
+  await page.route("**/api/merge-status/demo-1", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: {
+      ...await response.json(),
+      author: "octocat",
+      authorAvatarUrl: "https://avatars.githubusercontent.com/u/1",
+      description: [
+        "Fixes checkout navigation.",
+        "![Checkout screenshot](https://github.com/user-attachments/assets/shot.png)",
+        "![Tracker pixel](https://tracker.example/pixel.png)",
+        `<img alt="HTML screenshot" src="https://github.com/user-attachments/assets/html.png" onerror="window.__pwned='html'">`,
+        `<img alt="Credential screenshot" src="https://tracker.example@github.com/user-attachments/assets/cred.png">`,
+        `<img alt="Port screenshot" src="https://github.com:8443/user-attachments/assets/port.png">`,
+        `<table background="https://tracker.example/bg.png"><tr><td>background</td></tr></table>`,
+        `<track src="https://tracker.example/track.vtt">`,
+      ].join("\n\n"),
+      comments: [
+        {
+          id: "c1", kind: "comment", author: "reviewer", avatarUrl: "https://avatars.githubusercontent.com/u/2",
+          body: "Here is what I saw:\n\n![Comment screenshot](https://github.com/user-attachments/assets/comment.png)",
+          url: "https://github.com/northstar/web-console/pull/88#issuecomment-1", createdAt: 1_700_000_000_000,
+        },
+        {
+          id: "c2", kind: "review_comment", author: "maintainer", body: "Inline note on this line",
+          url: "https://github.com/northstar/web-console/pull/88#discussion_r5", createdAt: 1_700_000_060_000,
+          path: "src/orders/reconcile.ts", line: 74,
+        },
+      ],
+    } });
+  });
+  await page.goto("/?review=demo-1&tab=overview");
+  const overview = page.locator("#overview-panel-demo-1");
+  await expect(overview.getByRole("img", { name: "Checkout screenshot" })).toHaveAttribute("src", "https://github.com/user-attachments/assets/shot.png");
+  await expect(overview.getByRole("img", { name: "HTML screenshot" })).toHaveAttribute("src", "https://github.com/user-attachments/assets/html.png");
+  await expect(overview.getByRole("img", { name: "HTML screenshot" })).not.toHaveAttribute("onerror", /.*/);
+  await expect(overview.getByRole("img", { name: "Comment screenshot" })).toHaveAttribute("src", "https://github.com/user-attachments/assets/comment.png");
+  await expect(overview.locator('img[alt="Tracker pixel"]')).toHaveCount(0);
+  await expect(overview.locator('img[alt="Credential screenshot"], img[alt="Port screenshot"]')).toHaveCount(0);
+  await expect(overview.locator("track, [background]")).toHaveCount(0);
+  await page.waitForTimeout(250);
+  expect(blockedRequests).toEqual([]);
+  expect(await page.evaluate(() => (window as unknown as { __pwned?: string }).__pwned)).toBeUndefined();
+  const comments = overview.getByRole("list", { name: "Pull request comments" });
+  await expect(comments).toContainText("reviewer");
+  await expect(comments).toContainText("Here is what I saw");
+  await expect(comments).toContainText("maintainer");
+  await expect(comments).toContainText("src/orders/reconcile.ts:74");
+  await expect(comments).toContainText("Inline note on this line");
+  await expect(comments.getByRole("link", { name: "View on GitHub ↗" })).toHaveCount(2);
+  await expect(comments.getByRole("link", { name: "View on GitHub ↗" }).first())
+    .toHaveAttribute("href", "https://github.com/northstar/web-console/pull/88#issuecomment-1");
+});
+
+test("PR overview screenshots open an accessible zoomable viewer and return focus", async ({ page }) => {
+  const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+  await page.route("https://github.com/user-attachments/assets/**", (route) => route.fulfill({ status: 200, contentType: "image/png", body: pixel }));
+  await page.route("**/api/merge-status/demo-1", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: {
+      ...await response.json(),
+      description: "Fixes **checkout** navigation.\n\n![Checkout screenshot](https://github.com/user-attachments/assets/shot.png)",
+      comments: [{
+        id: "c1", kind: "comment", author: "reviewer",
+        body: "Here is what I saw:\n\n![Comment screenshot](https://github.com/user-attachments/assets/comment.png)",
+        url: "https://github.com/northstar/web-console/pull/88#issuecomment-1", createdAt: 1_700_000_000_000,
+      }],
+    } });
+  });
+  await page.goto("/?review=demo-1&tab=overview");
+  const overview = page.locator("#overview-panel-demo-1");
+  const descriptionShot = overview.getByRole("img", { name: "Checkout screenshot" });
+  await expect(descriptionShot).toHaveAttribute("tabindex", "0");
+  await expect(descriptionShot).toHaveAttribute("aria-haspopup", "dialog");
+
+  // Clicking opens the native dialog with the same trusted screenshot.
+  await descriptionShot.click();
+  const viewer = page.getByRole("dialog", { name: "Screenshot: Checkout screenshot" });
+  await expect(viewer).toBeVisible();
+  const enlarged = viewer.getByRole("img", { name: "Checkout screenshot" });
+  await expect(enlarged).toHaveAttribute("src", "https://github.com/user-attachments/assets/shot.png");
+  await viewer.getByLabel("Screenshot zoom").selectOption("200");
+  await expect(enlarged).toHaveAttribute("data-zoom", "200");
+  expect(await viewer.getByRole("region", { name: "Scrollable screenshot" }).evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(true);
+  await viewer.getByRole("button", { name: "Close" }).click();
+  await expect(viewer).toBeHidden();
+  await expect(descriptionShot).toBeFocused();
+
+  // Keyboard Enter opens a comment screenshot; Escape closes it and restores focus.
+  const commentShot = overview.getByRole("img", { name: "Comment screenshot" });
+  // The trigger is only focusable once its effect has run, so wait for that before focusing it.
+  await expect(commentShot).toHaveAttribute("tabindex", "0");
+  await commentShot.focus();
+  await expect(commentShot).toBeFocused();
+  await page.keyboard.press("Enter");
+  const commentViewer = page.getByRole("dialog", { name: "Screenshot: Comment screenshot" });
+  await expect(commentViewer).toBeVisible();
+  await expect(commentViewer.getByRole("img", { name: "Comment screenshot" }))
+    .toHaveAttribute("src", "https://github.com/user-attachments/assets/comment.png");
+  await page.keyboard.press("Escape");
+  await expect(commentViewer).toBeHidden();
+  await expect(commentShot).toBeFocused();
+
+  // Space opens it again; a backdrop click closes it and returns focus.
+  await page.keyboard.press("Space");
+  await expect(commentViewer).toBeVisible();
+  await page.mouse.click(2, 2);
+  await expect(commentViewer).toBeHidden();
+  await expect(commentShot).toBeFocused();
+
+  // At phone width the dialog stays inside the viewport and the page does not scroll sideways.
+  await page.setViewportSize({ width: 375, height: 800 });
+  await commentShot.focus();
+  await expect(commentShot).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(commentViewer).toBeVisible();
+  const box = (await commentViewer.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(375);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
+  await page.keyboard.press("Escape");
+  await expect(commentViewer).toBeHidden();
+  await expect(commentShot).toBeFocused();
+});
+
+test("PR overview does not claim there are no comments when they could not be loaded", async ({ page }) => {
+  await page.route("**/api/merge-status/demo-1", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: {
+      ...await response.json(),
+      description: "   ",
+      comments: [],
+      commentsUnavailable: true,
+    } });
+  });
+  await page.goto("/?review=demo-1&tab=overview");
+  const overview = page.locator("#overview-panel-demo-1");
+  await expect(overview.getByText("No description was provided.")).toBeVisible();
+  await expect(overview.getByText("Some GitHub comments could not be loaded. Open the PR on GitHub to see all of them.")).toBeVisible();
+  await expect(overview.getByText("No comments on this pull request yet.")).toHaveCount(0);
+  await expect(overview.getByRole("heading", { name: "Conversation" })).toBeVisible();
+});
+
+test("an incomplete review without verified findings shows the incomplete state, not the clean state", async ({ page }) => {
+  await page.route("**/api/reviews/demo-1", async (route) => {
+    const response = await route.fetch();
+    const review = await response.json();
+    await route.fulfill({ response, json: {
+      ...review,
+      summary: "Changed the value. 1 model finding(s) lacked verified source citations. 1 changed file(s) were outside the review limits.",
+      verdict: "incomplete",
+      confidence: 4,
+      findings: [],
+      outsideDiff: [],
+    } });
+  });
+  await page.goto("/?review=demo-1");
+  const panel = page.locator("#review-panel-demo-1");
+  await expect(panel.getByText("Review incomplete", { exact: true })).toBeVisible();
+  await expect(panel.getByText("No verified findings are available for this review, and coverage was incomplete. Review the summary notes above and rerun before merging.")).toBeVisible();
+  await expect(panel.locator(".findings-heading p")).toHaveText("No verified findings available");
+  await expect(panel.getByText("Nothing to fix from this review")).toHaveCount(0);
+  await expect(panel.getByText(/found no actionable regressions/)).toHaveCount(0);
 });
 
 test("asking about a finding opens chat with the finding context", async ({ page }) => {
@@ -316,4 +740,27 @@ test("settings show worker defaults and toggle the knowledge editor", async ({ p
   await page.getByRole("button", { name: "Reviews" }).click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Review inbox");
   await expect(page.getByRole("button", { name: "Refresh reviews" })).toBeVisible();
+});
+
+test("settings use two repository columns on desktop and stack on a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?page=settings");
+  const cards = page.locator(".repository-section");
+  await expect(cards.nth(1)).toBeVisible();
+
+  const positions = () => cards.evaluateAll((elements) => elements.slice(0, 2).map((element) => {
+    const { x, y } = element.getBoundingClientRect();
+    return { x, y };
+  }));
+  let [first, second] = await positions();
+  expect(second.y).toBe(first.y);
+  expect(second.x).toBeGreaterThan(first.x);
+  await page.getByRole("link", { name: "Go to rule tester" }).click();
+  await expect(page.getByRole("heading", { name: "Rule tester" })).toBeInViewport();
+
+  await page.setViewportSize({ width: 375, height: 800 });
+  [first, second] = await positions();
+  expect(second.x).toBe(first.x);
+  expect(second.y).toBeGreaterThan(first.y);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
 });

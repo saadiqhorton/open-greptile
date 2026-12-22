@@ -1,5 +1,12 @@
 export type Mode = 'preview' | 'automatic';
 export type ProviderName = 'ollama' | 'openai' | 'anthropic' | 'openai-compatible' | 'opencode' | 'codex-agent' | 'claude-code';
+export type ReviewStageName = 'fetch' | 'preflight' | 'index' | 'model' | 'save' | 'publish';
+
+export interface ReviewProgress {
+  stage: ReviewStageName;
+  completed: ReviewStageName[];
+  automatic: boolean;
+}
 
 export interface Job {
   id: string;
@@ -13,6 +20,7 @@ export interface Job {
   status: string;
   createdAt: number;
   updatedAt?: number;
+  attempts?: number;
   findingCount?: number;
   reviewId?: number;
   errorCode?: string;
@@ -50,6 +58,20 @@ export interface CheckEvidence {
   status: string;
   conclusion: string | null;
   url: string;
+}
+
+/** A comment from the pull request conversation, as the worker read it from GitHub. */
+export interface PullRequestComment {
+  id: string;
+  kind: 'comment' | 'review' | 'review_comment';
+  author: string;
+  avatarUrl?: string;
+  body: string;
+  url: string;
+  createdAt: number;
+  path?: string;
+  line?: number;
+  state?: string;
 }
 
 export type StoredReview = import('../review/index.ts').ReviewResult & {

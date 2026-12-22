@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 type Mermaid = (typeof import("mermaid"))["default"];
 
@@ -65,6 +65,9 @@ function toImageSource(svg: string) {
 
 export function MermaidDiagram({ source }: { source: string }) {
   const [state, setState] = useState<{ status: "loading" | "ready" | "failed" | "oversized"; src?: string }>({ status: "loading" });
+  const viewer = useRef<HTMLDialogElement>(null);
+  const [open, setOpen] = useState(false);
+  const [zoom, setZoom] = useState("100");
   const oversized = source.length > diagramSizeLimit;
 
   useEffect(() => {
@@ -88,7 +91,32 @@ export function MermaidDiagram({ source }: { source: string }) {
 
   return (
     <figure className="diagram" data-state={state.status}>
-      {state.status === "ready" && <img className="diagram-image" src={state.src} alt="Diagram of the change. The source is below." />}
+      <figcaption className="diagram-heading">
+        <h4>Change diagram</h4>
+        {state.status === "ready" && (
+          <button className="button secondary" type="button" aria-haspopup="dialog" aria-label="Enlarge diagram" onClick={() => { setOpen(true); viewer.current?.showModal(); }}>Enlarge</button>
+        )}
+      </figcaption>
+      {state.status === "ready" && <>
+        <img className="diagram-image" src={state.src} alt="Diagram of the change. The source is below." />
+        <dialog ref={viewer} className="diagram-viewer" aria-label="Change diagram" onKeyDown={(event) => event.stopPropagation()} onClose={() => { setOpen(false); setZoom("100"); }}>
+          {open && <>
+            <div className="diagram-heading">
+              <strong>Change diagram</strong>
+              <select aria-label="Diagram zoom" value={zoom} onChange={(event) => setZoom(event.target.value)}>
+                <option value="100">Fit width</option>
+                <option value="150">150%</option>
+                <option value="200">200%</option>
+                <option value="300">300%</option>
+              </select>
+              <button className="button secondary" type="button" onClick={() => viewer.current?.close()}>Close</button>
+            </div>
+            <div className="diagram-scroll" role="region" aria-label="Scrollable diagram" tabIndex={0}>
+              <img src={state.src} alt="Diagram of the change" data-zoom={zoom} />
+            </div>
+          </>}
+        </dialog>
+      </>}
       {state.status === "loading" && <p className="subtle">Rendering diagram…</p>}
       {state.status === "oversized" && <>
         <p className="subtle diagram-note">This diagram is too large to draw ({source.length} characters). Showing the start of its source.</p>

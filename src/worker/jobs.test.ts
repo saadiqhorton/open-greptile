@@ -59,7 +59,8 @@ vi.mock('../review/index.ts', () => ({
   ReviewEngineError: class extends Error {},
 }));
 
-import { processJob } from './jobs.ts';
+import { processJob, reviewProgress } from './jobs.ts';
+import { liveModelKey, liveModelSnapshot } from './live-model.ts';
 
 const job: Job = {
   id: 'job', lease: 'lease', generation: 1, owner: 'acme', repo: 'app', number: 42,
@@ -135,11 +136,22 @@ describe('worker and coordinator boundary', () => {
     mocks.settings.mockReturnValue({ provider: 'ollama', mode: 'automatic' });
     // The review engine reports its own stages through `record`; the worker wraps fetch and publish.
     mocks.review.mockImplementation(async (options: { record?: (stage: string, ms: number) => void }) => {
+      expect(reviewProgress(job)).toMatchObject({ stage: 'index', completed: ['fetch', 'preflight'], automatic: true });
       options.record?.('index', 4_200);
+      expect(reviewProgress(job)?.stage).toBe('model');
       options.record?.('model', 51_000);
+      expect(reviewProgress(job)?.stage).toBe('save');
       return { summary: 'Private summary', verdict: 'findings', findings: [finding], outsideDiff: [] };
     });
-    await processJob(job);
+    mocks.publish.mockImplementationOnce(async () => {
+      expect(reviewProgress(job)?.stage).toBe('publish');
+      return 12;
+    });
+    const attempt = processJob(job);
+    expect(reviewProgress(job)?.stage).toBe('fetch');
+    expect(reviewProgress({ ...job, attempts: 2 })).toBeUndefined();
+    await attempt;
+    expect(reviewProgress(job)).toBeUndefined();
     expect(mocks.timings).toHaveBeenCalledOnce();
     const [id, recordedJob, timings] = mocks.timings.mock.calls[0] as [string, Job, Record<string, number>];
     expect(id).toBe('job:1');
@@ -152,6 +164,31 @@ describe('worker and coordinator boundary', () => {
     expect(timings.publish ?? 0).toBeLessThan(1_000);
     // Percentiles are computed from these numbers; Convex still sees counts and codes only.
     expect(JSON.stringify(mocks.request.mock.calls)).not.toMatch(/index|model|publish/);
+  });
+
+  it('streams live model text through the in-memory state and clears it when the job ends', async () => {
+    mocks.review.mockImplementation(async (options: {
+      onModelText?: (text: string, reset?: boolean, channel?: 'reasoning' | 'content') => void;
+    }) => {
+      const key = liveModelKey(job);
+      options.onModelText?.('Inspecting the retry path.', false, 'reasoning');
+      options.onModelText?.('{"summary":"streamed', false, 'content');
+      expect(liveModelSnapshot(key)).toMatchObject({
+        active: true, reasoning: 'Inspecting the retry path.', content: '{"summary":"streamed', phase: 'content',
+      });
+      options.onModelText?.('"}', false, 'content');
+      expect(liveModelSnapshot(key)?.content).toBe('{"summary":"streamed"}');
+      options.onModelText?.('', true);
+      expect(liveModelSnapshot(key)).toMatchObject({ reasoning: '', content: '', repairAttempt: 1 });
+      options.onModelText?.('{"summary":"repaired"}', false, 'content');
+      expect(liveModelSnapshot(key)).toMatchObject({ content: '{"summary":"repaired"}', repairAttempt: 1 });
+      return { summary: 'Private summary', verdict: 'findings', findings: [finding], outsideDiff: [] };
+    });
+    await processJob(job);
+    expect(liveModelSnapshot(liveModelKey(job))).toBeUndefined();
+    // Live text never crosses to the coordinator.
+    expect(JSON.stringify(mocks.request.mock.calls)).not.toContain('streamed');
+    expect(JSON.stringify(mocks.request.mock.calls)).not.toContain('repaired');
   });
 
   it('reports a check run for a clean automatic review and closes it when the head is superseded', async () => {

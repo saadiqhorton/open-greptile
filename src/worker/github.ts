@@ -9,7 +9,7 @@ import { githubApiUrl } from './config-schema.ts';
 import { errorDetail, redact } from './redact.ts';
 import { beginPublication, cancelPublication, publication, recordPublication } from './store.ts';
 import { severityRank } from '../review/severity.ts';
-import type { Job, StoredReview } from './types.ts';
+import type { Job, PullRequestComment, StoredReview } from './types.ts';
 import { answerReviewQuestion, type Provider } from '../review/index.ts';
 import {
   defaultSummarySettings, githubText, mergeDescription, publicBadgeUrl, renderDescriptionBlock,
@@ -176,7 +176,7 @@ type PullData = {
   body?: string | null;
   url: string;
   title?: string;
-  user?: { login?: string } | null;
+  user?: { login?: string; avatar_url?: string } | null;
   labels?: Array<{ name?: string }>;
   additions?: number;
   deletions?: number;
@@ -330,19 +330,108 @@ export async function fetchRepository(job: Job, signal?: AbortSignal) {
   };
 }
 
-export async function pullMergeStatus(job: Job) {
-  const { octokit } = await connection(job);
-  const { data: pull } = await octokit.rest.pulls.get(params(job));
+type CommentData = {
+  id: number;
+  body?: string | null;
+  html_url?: string | null;
+  created_at?: string | null;
+  user?: { login?: string | null; avatar_url?: string | null } | null;
+};
+
+type ReviewData = CommentData & {
+  submitted_at?: string | null;
+  state?: string | null;
+};
+
+type ReviewCommentData = CommentData & {
+  path?: string | null;
+  line?: number | null;
+  original_line?: number | null;
+};
+
+/** The GitHub API surface needed to show the PR metadata, files, checks and conversation. */
+export interface MergeStatusClient {
+  getPull(query: object): Promise<{ data: PullData }>;
+  listCheckRuns(query: object): Promise<{ data: { check_runs: Array<{ name: string; status: string; conclusion: string | null; html_url?: string | null }> } }>;
+  listFiles(query: object): Promise<{ data: Array<{ filename: string; status: string; additions: number; deletions: number }> }>;
+  listComments(query: object): Promise<{ data: CommentData[] }>;
+  listReviews(query: object): Promise<{ data: ReviewData[] }>;
+  listReviewComments(query: object): Promise<{ data: ReviewCommentData[] }>;
+}
+
+function safeAvatarUrl(value: unknown) {
+  if (typeof value !== 'string') return undefined;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) return undefined;
+    const host = url.hostname.toLowerCase();
+    return host === 'github.com' || /^(?:[a-z0-9-]+\.)+githubusercontent\.com$/.test(host) ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function commentTimestamp(value: unknown) {
+  const parsed = typeof value === 'string' ? Date.parse(value) : Number.NaN;
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+async function pullComments(client: MergeStatusClient, job: Job) {
+  const [issueComments, reviews, reviewComments] = await Promise.all([
+    client.listComments({ owner: job.owner, repo: job.repo, issue_number: job.number, per_page: 100 }).then(({ data }) => data).catch(() => undefined),
+    client.listReviews({ ...params(job), per_page: 100 }).then(({ data }) => data).catch(() => undefined),
+    client.listReviewComments({ ...params(job), per_page: 100 }).then(({ data }) => data).catch(() => undefined),
+  ]);
+  const fallbackUrl = `https://github.com/${encodeURIComponent(job.owner)}/${encodeURIComponent(job.repo)}/pull/${job.number}`;
+  const map = (kind: PullRequestComment['kind'], item: CommentData | ReviewData | ReviewCommentData, extra: Partial<PullRequestComment> = {}): PullRequestComment => {
+    const avatarUrl = safeAvatarUrl(item.user?.avatar_url);
+    return {
+      id: String(item.id),
+      kind,
+      author: item.user?.login || 'ghost',
+      ...(avatarUrl ? { avatarUrl } : {}),
+      body: (item.body ?? '').slice(0, 20_000),
+      url: typeof item.html_url === 'string' && item.html_url.startsWith('https://github.com/') ? item.html_url : fallbackUrl,
+      createdAt: commentTimestamp('submitted_at' in item ? item.submitted_at ?? item.created_at : item.created_at),
+      ...extra,
+    };
+  };
+  const items: PullRequestComment[] = [
+    ...(issueComments ?? []).map((item) => map('comment', item)),
+    ...(reviews ?? [])
+      .filter((item) => item.body?.trim())
+      .map((item) => map('review', item, item.state ? { state: item.state } : {})),
+    ...(reviewComments ?? []).map((item) => {
+      const line = item.line ?? item.original_line;
+      return map('review_comment', item, {
+        ...(item.path ? { path: item.path } : {}),
+        ...(typeof line === 'number' ? { line } : {}),
+      });
+    }),
+  ].filter((comment) => comment.body.trim()).sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+  return { items, unavailable: issueComments === undefined || reviews === undefined || reviewComments === undefined };
+}
+
+export async function pullMergeStatusWith(client: MergeStatusClient, job: Job) {
+  const { data: pull } = await client.getPull(params(job));
   if (pull.head.sha !== job.head) throw new WorkerError('stale_revision');
-  const checks = await octokit.rest.checks.listForRef({ owner: job.owner, repo: job.repo, ref: pull.head.sha, per_page: 50 })
-    .then(({ data }) => data.check_runs.map((check) => ({
-      name: check.name.slice(0, 100), status: check.status, conclusion: check.conclusion,
-      url: check.html_url ?? '',
-    })).filter((check) => check.url.startsWith('https://github.com/')))
-    .catch(() => []);
+  const [checks, files, comments] = await Promise.all([
+    client.listCheckRuns({ owner: job.owner, repo: job.repo, ref: pull.head.sha, per_page: 50 })
+      .then(({ data }) => data.check_runs.map((check) => ({
+        name: check.name.slice(0, 100), status: check.status, conclusion: check.conclusion,
+        url: check.html_url ?? '',
+      })).filter((check) => check.url.startsWith('https://github.com/')))
+      .catch(() => []),
+    client.listFiles({ ...params(job), per_page: 30 })
+      .then(({ data }) => data.map(({ filename, status, additions, deletions }) => ({ filename, status, additions, deletions })))
+      .catch(() => undefined),
+    pullComments(client, job),
+  ]);
   return {
     title: pull.title,
+    description: pull.body ?? '',
     author: pull.user?.login,
+    authorAvatarUrl: safeAvatarUrl(pull.user?.avatar_url),
     state: pull.state,
     draft: pull.draft,
     mergeable: pull.mergeable,
@@ -353,9 +442,24 @@ export async function pullMergeStatus(job: Job) {
     additions: pull.additions,
     deletions: pull.deletions,
     changedFiles: pull.changed_files,
+    files,
     checks,
+    comments: comments.items,
+    ...(comments.unavailable ? { commentsUnavailable: true } : {}),
     checkedAt: Date.now(),
   };
+}
+
+export async function pullMergeStatus(job: Job) {
+  const { octokit } = await connection(job);
+  return pullMergeStatusWith({
+    getPull: (query) => octokit.rest.pulls.get(query as never) as unknown as Promise<{ data: PullData }>,
+    listCheckRuns: (query) => Promise.resolve(octokit.rest.checks.listForRef(query as never) as unknown as Awaited<ReturnType<MergeStatusClient['listCheckRuns']>>),
+    listFiles: (query) => Promise.resolve(octokit.rest.pulls.listFiles(query as never) as unknown as Awaited<ReturnType<MergeStatusClient['listFiles']>>),
+    listComments: (query) => Promise.resolve(octokit.rest.issues.listComments(query as never) as unknown as Awaited<ReturnType<MergeStatusClient['listComments']>>),
+    listReviews: (query) => Promise.resolve(octokit.rest.pulls.listReviews(query as never) as unknown as Awaited<ReturnType<MergeStatusClient['listReviews']>>),
+    listReviewComments: (query) => Promise.resolve(octokit.rest.pulls.listReviewComments(query as never) as unknown as Awaited<ReturnType<MergeStatusClient['listReviewComments']>>),
+  }, job);
 }
 
 const pullSummaryCache = new Map<string, { expiresAt: number; value: Pick<Job, 'title' | 'author' | 'changedFiles' | 'baseBranch'> }>();

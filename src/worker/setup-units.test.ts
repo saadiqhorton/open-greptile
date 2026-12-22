@@ -1,14 +1,19 @@
 import { generateKeyPairSync, verify } from 'node:crypto';
 import { mkdtempSync, rmSync, statSync, writeFileSync, chmodSync, mkdirSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EnvOverrideError, SettingsStore } from './settings-store.ts';
 import {
   appJwt, buildManifest, convertManifestCode, GithubSetupError, installUrl, listInstallations, manifestAction, PendingStates,
   validWebhookUrl, verifyInstallation,
 } from './github-setup.ts';
 import { ConvexSetupError, provisionWithTeamToken, pushFunctions, readCredential, setDeploymentEnv, siteUrlFor } from './convex-setup.ts';
+import * as convexSetup from './convex-setup.ts';
+import * as doctor from './doctor-run.ts';
+import { createSetup } from './setup-api.ts';
 import { startSetupMock, type SetupMock } from './testing/setup-mock.ts';
 
 let dir = '';
@@ -169,4 +174,35 @@ describe('Convex keys', () => {
     mkdirSync(join(dir, 'empty'));
     expect(await pushFunctions({}, 'prod:x|y', join(dir, 'empty'))).toEqual({ status: 'skipped', reason: expect.stringContaining('no convex/ folder') });
   });
+});
+
+it('repairs a missing worker route with the saved deploy key when Update Convex is submitted', async () => {
+  const env: Record<string, string | undefined> = {};
+  const settings = new SettingsStore(env, dir);
+  const deployKey = 'prod:happy-otter-123|deploy-key-for-tests';
+  settings.save({ CONVEX_DEPLOY_KEY: deployKey, CONVEX_DEPLOYMENT_URL: 'https://happy-otter-123.convex.cloud', CONVEX_SITE_URL: 'https://happy-otter-123.convex.site' });
+  const push = vi.spyOn(convexSetup, 'pushFunctions').mockResolvedValue({ status: 'pushed' });
+  const history = vi.spyOn(doctor, 'workerHistory').mockResolvedValue({ status: 200, body: [] }).mockResolvedValueOnce({ status: 404, body: null });
+  const sync = vi.spyOn(convexSetup, 'setDeploymentEnv').mockResolvedValue(undefined);
+  const setup = createSetup({ env, settings, demo: false, onChange() {}, async sendPage() {} });
+  const server = createServer((req, res) => void setup.api(req, res, new URL(req.url!, 'http://localhost')));
+  await new Promise<void>((ready) => server.listen(0, '127.0.0.1', ready));
+  try {
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/setup/convex`;
+    const update = async () => {
+      const reply = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      expect(reply.status).toBe(200);
+      return reply.json();
+    };
+    await expect(update()).resolves.toMatchObject({ ok: true, steps: expect.arrayContaining(['Pushed the worker functions to Convex.']) });
+    expect(push).toHaveBeenCalledExactlyOnceWith(env, deployKey);
+    expect(history).toHaveBeenCalledTimes(2);
+    await expect(update()).resolves.toMatchObject({ ok: true });
+    expect(push).toHaveBeenCalledTimes(1);
+  } finally {
+    await new Promise<void>((closed) => server.close(() => closed()));
+    push.mockRestore();
+    history.mockRestore();
+    sync.mockRestore();
+  }
 });

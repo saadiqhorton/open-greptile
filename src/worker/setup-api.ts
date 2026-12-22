@@ -162,29 +162,34 @@ export function createSetup(ctx: SetupContext) {
     return true;
   }
 
-  /** Pushes the functions (once per credential) and writes WORKER_TOKEN and GITHUB_INSTALLATION_ID to Convex, then proves it. */
-  async function syncConvex(options: { push: boolean }) {
+  /** Syncs the deployment settings, then verifies that the worker route accepts them. */
+  async function syncConvex(push: 'always' | 'if-missing' | 'never') {
     const deployKey = env.CONVEX_DEPLOY_KEY;
     const deploymentUrl = env.CONVEX_DEPLOYMENT_URL;
     const siteUrl = env.CONVEX_SITE_URL;
     if (!deployKey || !deploymentUrl || !siteUrl) throw new ConvexSetupError('Convex is not connected yet. Paste a Convex key first.');
     const steps: string[] = [];
-    if (options.push) {
+    const deploy = async () => {
       const pushed = await pushFunctions(env, deployKey);
       steps.push(pushed.status === 'pushed' ? 'Pushed the worker functions to Convex.' : `Did not push functions: ${pushed.reason}`);
-    }
-    const values: Record<string, string> = { WORKER_TOKEN: env.WORKER_TOKEN! };
+      return pushed.status === 'pushed';
+    };
+    if (push === 'always') await deploy();
+    const token = env.WORKER_TOKEN!;
+    const values: Record<string, string> = { WORKER_TOKEN: token };
     if (env.GITHUB_INSTALLATION_ID) values.GITHUB_INSTALLATION_ID = env.GITHUB_INSTALLATION_ID;
     await setDeploymentEnv(deploymentUrl, deployKey, values);
     steps.push(`Set ${Object.keys(values).join(' and ')} on Convex.`);
-    const history = await workerHistory(siteUrl, env.WORKER_TOKEN!).catch((error: unknown) => ({ status: 0, body: errorDetail(error) }));
+    const probe = () => workerHistory(siteUrl, token).catch((error: unknown) => ({ status: 0, body: errorDetail(error) }));
+    let history = await probe();
+    if (history.status === 404 && push === 'if-missing' && await deploy()) history = await probe();
     const ok = history.status === 200;
     steps.push(ok
       ? 'Convex accepts this worker\'s token.'
       : history.status === 401
-        ? 'Convex does not accept the token yet; it can take a few seconds after setting it. Press Set up Convex again.'
+        ? 'Convex does not accept the token yet. Wait a few seconds and try again.'
         : history.status === 404
-          ? 'Convex has no worker routes: its functions are not deployed. Press Set up Convex again, or deploy convex/ yourself.'
+          ? 'Convex returned HTTP 404 for the worker route. Check the deployment address and any deployment message above.'
           : `Convex did not answer the worker check (${history.status || 'no connection'}).`);
     return { ok, steps, missingInstallation: !env.GITHUB_INSTALLATION_ID };
   }
@@ -192,7 +197,7 @@ export function createSetup(ctx: SetupContext) {
   async function bestEffortConvexSync() {
     if (!env.CONVEX_DEPLOY_KEY || !env.WORKER_TOKEN) return;
     try {
-      await syncConvex({ push: false });
+      await syncConvex('never');
     } catch (error) {
       console.warn(`Could not update Convex after the GitHub installation: ${redact(errorDetail(error), env)}`);
     }
@@ -357,7 +362,6 @@ export function createSetup(ctx: SetupContext) {
       if (method === 'POST' && path === '/api/setup/convex') {
         const body = await parseBody(req, convexSchema);
         const steps: string[] = [];
-        let push = false;
         if (body.credential) {
           for (const key of ['CONVEX_SITE_URL', 'CONVEX_DEPLOY_KEY'] as const) {
             if (settings.source(key) === 'env') throw new EnvOverrideError(key);
@@ -378,10 +382,10 @@ export function createSetup(ctx: SetupContext) {
           if (!/^https?:\/\/[^\s/]+$/.test(deploymentUrl.replace(/\/+$/, ''))) throw new SetupInputError('The Convex deployment address must look like https://happy-animal-123.convex.cloud.');
           // The team token is used once and not kept; the deploy key is stored 0600.
           save({ CONVEX_DEPLOY_KEY: deployKey, CONVEX_DEPLOYMENT_URL: deploymentUrl.replace(/\/+$/, ''), CONVEX_SITE_URL: siteUrlFor(deploymentUrl) });
-          push = true;
         }
         if (ensureWorkerToken()) steps.push('Generated a worker token.');
-        const synced = await syncConvex({ push });
+        const push = body.credential ? 'always' : settings.source('CONVEX_DEPLOY_KEY') === 'setup' ? 'if-missing' : 'never';
+        const synced = await syncConvex(push);
         return respond(res, 200, { ok: synced.ok, steps: [...steps, ...synced.steps], missingInstallation: synced.missingInstallation, status: status() }), true;
       }
 

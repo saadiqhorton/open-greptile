@@ -12,7 +12,8 @@ import { badgeFacts } from './badge.ts';
 import { keywordIndexPath, semanticRetriever, snapshotKey, updateSemanticIndex } from './semantic.ts';
 import { ReviewEngineError, reviewPreflight, runReview } from '../review/index.ts';
 import { severityCounts as countSeverities } from '../review/severity.ts';
-import { repoKey, type Job, type StoredReview } from './types.ts';
+import { repoKey, type Job, type ReviewProgress, type ReviewStageName, type StoredReview } from './types.ts';
+import { appendLiveModelText, clearLiveModel, setLiveModelStage, startLiveModel } from './live-model.ts';
 
 const relatedSchema = z.record(z.string(), z.array(z.object({ label: z.string(), repositoryPath: z.string(), ref: z.string().optional() })).max(4));
 const relatedRepositories = relatedSchema.parse(JSON.parse(process.env.REVIEW_RELATED_REPOS_JSON ?? '{}'));
@@ -43,14 +44,31 @@ function coordinatorCode(code: string) {
   return coordinatorCodes.has(mapped) ? mapped : 'review_failed';
 }
 
-/** The stages a review passes through, in order, so a failure can name one. */
-type ReviewStageName = 'fetch' | 'preflight' | 'index' | 'model' | 'publish' | 'save';
+// Live progress belongs to the worker running this attempt. It never goes to Convex.
+const activeReviews = new Map<string, { attempt: Job['attempts']; progress: ReviewProgress }>();
+
+export function reviewProgress(job: Job) {
+  const active = activeReviews.get(runKey(job));
+  return job.status === 'running' && active && active.attempt === job.attempts ? active.progress : undefined;
+}
 
 export async function processJob(job: Job) {
   const controller = new AbortController();
   const lease = { id: job.id, lease: job.lease };
   const label = `${job.owner}/${job.repo}#${job.number}`;
-  let stage: ReviewStageName = 'fetch';
+  const key = runKey(job);
+  const progress: ReviewProgress = { stage: 'fetch', completed: [], automatic: false };
+  const active = { attempt: job.attempts, progress };
+  if (!job.commentId) {
+    activeReviews.set(key, active);
+    startLiveModel(key, job.attempts);
+  }
+  function beginStage(stage: ReviewStageName) {
+    if (stage === progress.stage) return;
+    progress.completed.push(progress.stage);
+    progress.stage = stage;
+    setLiveModelStage(key, stage);
+  }
   const renew = async () => {
     if (controller.signal.aborted) throw new WorkerError('job_changed');
     await request('renew', lease);
@@ -60,8 +78,9 @@ export async function processJob(job: Job) {
     const settings = settingsFor(job.owner, job.repo);
     const provider = getProvider(settings.provider ?? defaultProvider);
     const publicationMode = settings.mode ?? mode;
+    progress.automatic = publicationMode === 'automatic';
     if (job.commentId) {
-      stage = 'model';
+      beginStage('model');
       if (publicationMode === 'automatic') await answerThread(job, provider, controller.signal, renew);
       await request('finish', { ...lease, status: 'completed' });
       clearFailureReason(job.id);
@@ -70,7 +89,7 @@ export async function processJob(job: Job) {
     const timer = stageTimer();
     const { previousDiscussion, checks, facts, ...snapshot } = await fetchRepository(job, controller.signal);
     timer.lap('fetch');
-    stage = 'preflight';
+    beginStage('preflight');
     // Per-PR filters and the draft opt-in are decided here, before any index or
     // model work and before anything is published (P2-03, P2-04). A skipped pull
     // request finishes with the `filtered` outcome and the rule that matched.
@@ -98,14 +117,13 @@ export async function processJob(job: Job) {
     // A rerun that no longer matches its filters must not keep the old reason.
     clearFilterReason(job.id);
     const indexPath = keywordIndexPath(job.owner, job.repo);
-    stage = 'index';
+    beginStage('index');
     // Optional and worker-local. Failures are logged and leave FTS5 as the only retrieval.
     await updateSemanticIndex(job.owner, job.repo, snapshot, { signal: controller.signal });
     const notes = getKnowledge(job.owner, job.repo);
     const feedback = reviewFeedback(job.owner, job.repo, previousDiscussion.feedback);
     const knowledge = notes ? [{ title: 'Maintainer notes', content: notes }] : [];
     if (feedback.length) knowledge.push({ title: 'Prior review feedback (up/down counts)', content: JSON.stringify(feedback) });
-    stage = 'model';
     const result = await runReview({
       ...snapshot, provider, signal: controller.signal,
       indexPath,
@@ -114,22 +132,23 @@ export async function processJob(job: Job) {
       knowledge,
       relatedRepositories: relatedRepositories[repoKey(job.owner, job.repo)] ?? [],
       extras: process.env.REVIEW_EXTRAS === 'true',
+      onModelText: (text, reset, channel) => appendLiveModelText(key, text, reset === true, job.attempts, channel),
       record: (name, ms) => {
         timer.record(name, ms);
         // The engine reports index before the model request and model before the
         // worker publishes, so this keeps the failure stage accurate.
-        if (name === 'index') stage = 'model';
-        if (name === 'model') stage = 'publish';
+        if (name === 'index') beginStage('model');
+        if (name === 'model') beginStage('save');
       },
     });
-    stage = 'save';
+    beginStage('save');
     const seen = new Set(previousDiscussion.unresolved.map((entry) => `${entry.path}:${entry.title.toLowerCase()}`));
     result.findings = result.findings.filter((entry) => !seen.has(`${entry.path}:${entry.title.toLowerCase()}`));
     const finalReview: StoredReview = {
       ...result, unresolved: previousDiscussion.unresolved.map(({ path, title, url }) => ({ path, title, url })), checks,
     };
     await renew();
-    saveReview(runKey(job), finalReview);
+    saveReview(key, finalReview);
     // Badge facts stay local and PR-scoped, so the badge does not depend on the
     // 100-job coordinator history window (P1-10).
     saveBadge(job.owner, job.repo, job.number, badgeFacts(finalReview));
@@ -140,7 +159,7 @@ export async function processJob(job: Job) {
     // The publish stage starts after the engine reported index and model, so the
     // boundary is reset before it is measured (P2-01).
     timer.mark();
-    stage = 'publish';
+    if (progress.automatic) beginStage('publish');
     const reviewId = publicationMode === 'automatic' && findingCount
       ? await publishReview(job, finalReview, renew)
       : undefined;
@@ -167,7 +186,7 @@ export async function processJob(job: Job) {
     // The operator-facing reason: which stage, which code, and the provider's or
     // API's own message. Secrets are stripped; the coordinator only gets the code.
     const detail = redact(disposition.detail ?? '');
-    const reason = `failed at ${stage}: ${disposition.code}${detail && detail !== disposition.code ? ` — ${detail}` : ''}`;
+    const reason = `failed at ${progress.stage}: ${disposition.code}${detail && detail !== disposition.code ? ` — ${detail}` : ''}`;
     saveFailureReason(job.id, reason);
     console.error(
       `Review of ${label} ${reason}. ` +
@@ -188,6 +207,8 @@ export async function processJob(job: Job) {
     }
   } finally {
     clearInterval(heartbeat);
+    if (activeReviews.get(key) === active) activeReviews.delete(key);
+    clearLiveModel(key);
   }
 }
 

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { runSubscriptionAgent } from "./subscription-agents.ts";
 import type { ContextSnippet } from "./context.ts";
-import { ReviewEngineError, type Provider } from "./types.ts";
+import { ReviewEngineError, type ModelTextCallback, type Provider } from "./types.ts";
 import { redact } from "../worker/redact.ts";
 
 const finding = z.strictObject({
@@ -55,7 +55,7 @@ export function modelReview(
   provider: Provider,
   input: string,
   signal?: AbortSignal,
-  options: { repair?: boolean; timeoutMs?: number } = {},
+  options: { repair?: boolean; timeoutMs?: number; onModelText?: ModelTextCallback } = {},
 ): Promise<ModelResponse> {
   return modelRequest(provider, input, REVIEW_INSTRUCTIONS, reviewFormat, responseSchema, signal, options);
 }
@@ -118,12 +118,14 @@ async function modelRequest<T>(
   format: ReturnType<typeof structuredFormat>,
   schema: z.ZodType<T>,
   signal?: AbortSignal,
-  options: { repair?: boolean; timeoutMs?: number } = {},
+  options: { repair?: boolean; timeoutMs?: number; onModelText?: ModelTextCallback } = {},
 ): Promise<T> {
   const timeoutMs = options.timeoutMs ?? defaultTimeoutMs;
-  const ask = async (prompt: string) => {
+  const onModelText = options.onModelText;
+  const ask = async (prompt: string, reset = false) => {
+    if (reset && onModelText) onModelText("", true);
     try {
-      return await rawModelRequest(provider, prompt, instructions, format, signal, timeoutMs);
+      return await rawModelRequest(provider, prompt, instructions, format, signal, timeoutMs, onModelText);
     } catch (error) {
       // Envelope failures are transport protocol errors, not model answers to
       // repair. Keep them out of the worker's retryable generic-error path.
@@ -140,7 +142,7 @@ async function modelRequest<T>(
     if (options.repair === false) throw new ReviewEngineError("provider_response", error.detail);
     // One repair attempt: the model is shown what it produced and exactly which
     // field the schema rejected, then asked for the complete object again.
-    const repaired = await ask(repairInput(input, first, error.detail));
+    const repaired = await ask(repairInput(input, first, error.detail), true);
     try {
       return parseModelResponse(repaired, schema);
     } catch (second) {
@@ -195,6 +197,288 @@ function stripFence(text: string) {
   return fenced ? fenced[1] : trimmed;
 }
 
+/** Existing non-stream envelope checks and text extraction. */
+function extractResponseText(provider: Provider, data: unknown): string {
+  if (!isRecord(data)) throw new InvalidModelResponse(`the ${provider.kind} response had an invalid envelope`);
+  if (provider.kind === "openai" && data.status && data.status !== "completed") {
+    throw new ReviewEngineError(
+      "provider_response",
+      `the OpenAI response did not complete (status ${String(data.status)}${incompleteReason(data)})`,
+    );
+  }
+  if (provider.kind === "anthropic" && data.stop_reason && data.stop_reason !== "end_turn") {
+    throw new ReviewEngineError(
+      "provider_response",
+      `the Anthropic response stopped early (stop_reason ${String(data.stop_reason)}); raise max_tokens or lower the diff size`,
+    );
+  }
+  const choice = provider.kind === "openai-compatible" && Array.isArray(data.choices) && isRecord(data.choices[0]) ? data.choices[0] : undefined;
+  if (choice?.finish_reason === "length") {
+    throw new ReviewEngineError("provider_response", "the response was cut off at the server's token limit (finish_reason length); raise the context or output limit, or lower the diff size");
+  }
+  if (provider.kind === "ollama" && data.done === false) {
+    throw new ReviewEngineError("provider_response", "the Ollama response was truncated (done: false)");
+  }
+  const raw = provider.kind === "openai-compatible"
+    ? isRecord(choice?.message) ? choice.message.content : undefined
+    : provider.kind === "ollama"
+    ? isRecord(data.message) ? data.message.content : undefined
+    : provider.kind === "anthropic"
+      ? Array.isArray(data.content) ? data.content.find((item) => isRecord(item) && item.type === "text") && (data.content.find((item) => isRecord(item) && item.type === "text") as Record<string, unknown>).text : undefined
+      : extractOpenAiText(data);
+  if (typeof raw !== "string") throw new InvalidModelResponse(`the ${provider.kind} response had no message text`);
+  if (raw.length > 64 * 1024) throw new InvalidModelResponse("the model response was larger than 64 KB");
+  return raw;
+}
+
+function streamError(provider: Provider, value: unknown) {
+  const message = isRecord(value) && typeof value.message === "string"
+    ? value.message
+    : typeof value === "string" ? value : "stream error";
+  return new ReviewEngineError("provider_response", `${provider.kind} returned a stream error: ${redact(message, process.env, 300)}`);
+}
+
+async function readSseEvents(body: ReadableStream<Uint8Array>, onData: (data: string) => void) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let dataLines: string[] = [];
+  const dispatch = () => {
+    if (!dataLines.length) return;
+    const payload = dataLines.join("\n");
+    dataLines = [];
+    onData(payload);
+  };
+  const line = (raw: string) => {
+    const text = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    if (!text) { dispatch(); return; }
+    if (text.startsWith(":")) return;
+    const colon = text.indexOf(":");
+    const field = colon < 0 ? text : text.slice(0, colon);
+    let value = colon < 0 ? "" : text.slice(colon + 1);
+    if (value.startsWith(" ")) value = value.slice(1);
+    if (field === "data") dataLines.push(value);
+  };
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let newline: number;
+      while ((newline = buffer.indexOf("\n")) >= 0) {
+        const raw = buffer.slice(0, newline);
+        buffer = buffer.slice(newline + 1);
+        line(raw);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer) line(buffer);
+    dispatch();
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function readNdjsonEvents(body: ReadableStream<Uint8Array>, onObject: (value: unknown) => void) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const line = (raw: string) => {
+    const text = raw.trim();
+    if (!text) return;
+    let value: unknown;
+    try {
+      value = JSON.parse(text);
+    } catch {
+      throw new InvalidModelResponse("the ollama response was not JSON");
+    }
+    onObject(value);
+  };
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let newline: number;
+      while ((newline = buffer.indexOf("\n")) >= 0) {
+        const raw = buffer.slice(0, newline);
+        buffer = buffer.slice(newline + 1);
+        line(raw);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer) line(buffer);
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function checkStreamResponseLength(provider: Provider, text: string) {
+  if (text.length > 64 * 1024) throw new InvalidModelResponse("the model response was larger than 64 KB");
+  return text;
+}
+
+async function readModelStream(provider: Provider, result: Response, onModelText: ModelTextCallback): Promise<string> {
+  const body = result.body;
+  if (!body) throw new InvalidModelResponse(`the ${provider.kind} response had no message text`);
+  let text = "";
+  let seen = false;
+  const emit = (chunk: string) => {
+    if (!chunk) return;
+    text += chunk;
+    onModelText(chunk, false, "content");
+  };
+
+  if (provider.kind === "ollama") {
+    let lastDone: unknown;
+    await readNdjsonEvents(body, (value) => {
+      if (!isRecord(value)) throw new InvalidModelResponse("the ollama response had an invalid envelope");
+      if (value.error !== undefined) throw streamError(provider, value.error);
+      if (value.done !== undefined) lastDone = value.done;
+      const message = isRecord(value.message) ? value.message : undefined;
+      if (message && typeof message.thinking === "string" && message.thinking) onModelText(message.thinking, false, "reasoning");
+      if (message && typeof message.content === "string") {
+        seen = true;
+        emit(message.content);
+      }
+    });
+    if (lastDone === false) throw new ReviewEngineError("provider_response", "the Ollama response was truncated (done: false)");
+    if (!seen) throw new InvalidModelResponse("the ollama response had no message text");
+    return checkStreamResponseLength(provider, text);
+  }
+
+  if (provider.kind === "openai-compatible") {
+    let finishReason: unknown;
+    await readSseEvents(body, (data) => {
+      if (!data.trim() || data === "[DONE]") return;
+      let event: unknown;
+      try {
+        event = JSON.parse(data);
+      } catch {
+        throw new InvalidModelResponse(`the ${provider.kind} response was not JSON`);
+      }
+      if (!isRecord(event)) throw new InvalidModelResponse(`the ${provider.kind} response had an invalid envelope`);
+      if (event.error !== undefined) throw streamError(provider, event.error);
+      const choices = Array.isArray(event.choices) ? event.choices : [];
+      const choice = isRecord(choices[0]) ? choices[0] : undefined;
+      if (typeof choice?.finish_reason === "string") finishReason = choice.finish_reason;
+      const delta = isRecord(choice?.delta) ? choice.delta : undefined;
+      const reasoning = typeof delta?.reasoning_content === "string" ? delta.reasoning_content
+        : typeof delta?.reasoning === "string" ? delta.reasoning : undefined;
+      if (reasoning) onModelText(reasoning, false, "reasoning");
+      let content: string | undefined;
+      if (typeof delta?.content === "string") content = delta.content;
+      else if (Array.isArray(delta?.content)) content = delta.content.map((part) => isRecord(part) && typeof part.text === "string" ? part.text : "").join("");
+      else if (!seen && isRecord(choice?.message) && typeof choice.message.content === "string") content = choice.message.content;
+      if (content !== undefined) {
+        seen = true;
+        emit(content);
+      }
+    });
+    if (finishReason === "length") {
+      throw new ReviewEngineError("provider_response", "the response was cut off at the server's token limit (finish_reason length); raise the context or output limit, or lower the diff size");
+    }
+    if (!seen) throw new InvalidModelResponse(`the ${provider.kind} response had no message text`);
+    return checkStreamResponseLength(provider, text);
+  }
+
+  if (provider.kind === "openai") {
+    await readSseEvents(body, (data) => {
+      if (!data.trim() || data === "[DONE]") return;
+      let event: unknown;
+      try {
+        event = JSON.parse(data);
+      } catch {
+        throw new InvalidModelResponse("the openai response was not JSON");
+      }
+      if (!isRecord(event)) throw new InvalidModelResponse("the openai response had an invalid envelope");
+      if (event.error !== undefined) throw streamError(provider, event.error);
+      const type = typeof event.type === "string" ? event.type : "";
+      if (type === "response.reasoning_summary_text.delta" && typeof event.delta === "string") {
+        onModelText(event.delta, false, "reasoning");
+        return;
+      }
+      if ((type === "response.reasoning_text.delta" || type === "response.reasoning.delta") && typeof event.delta === "string") {
+        onModelText(event.delta, false, "reasoning");
+        return;
+      }
+      if (type === "response.output_text.delta" && typeof event.delta === "string") {
+        seen = true;
+        emit(event.delta);
+        return;
+      }
+      if (type === "response.output_text.done" && typeof event.text === "string" && !seen) {
+        seen = true;
+        emit(event.text);
+        return;
+      }
+      if (event.response !== undefined || type === "response.completed" || type === "response.incomplete" || type === "response.failed") {
+        const response = isRecord(event.response) ? event.response : undefined;
+        if (!response) {
+          if (type === "response.failed") throw new ReviewEngineError("provider_response", "the OpenAI response failed");
+          return;
+        }
+        if (response.status && response.status !== "completed") {
+          throw new ReviewEngineError(
+            "provider_response",
+            `the OpenAI response did not complete (status ${String(response.status)}${incompleteReason(response)})`,
+          );
+        }
+        if (!seen || !text) {
+          const full = extractOpenAiText(response);
+          if (typeof full === "string" && full) {
+            seen = true;
+            emit(full);
+          }
+        }
+      }
+    });
+    if (!seen) throw new InvalidModelResponse("the openai response had no message text");
+    return checkStreamResponseLength(provider, text);
+  }
+
+  if (provider.kind === "anthropic") {
+    let stopReason: unknown;
+    await readSseEvents(body, (data) => {
+      if (!data.trim()) return;
+      let event: unknown;
+      try {
+        event = JSON.parse(data);
+      } catch {
+        throw new InvalidModelResponse("the anthropic response was not JSON");
+      }
+      if (!isRecord(event)) throw new InvalidModelResponse("the anthropic response had an invalid envelope");
+      if (event.type === "error" || event.error !== undefined) throw streamError(provider, event.error ?? event);
+      if (event.type === "content_block_start" && isRecord(event.content_block) && event.content_block.type === "text" && typeof event.content_block.text === "string") {
+        seen = true;
+        emit(event.content_block.text);
+        return;
+      }
+      if (event.type === "content_block_delta" && isRecord(event.delta) && event.delta.type === "thinking_delta" && typeof event.delta.thinking === "string") {
+        onModelText(event.delta.thinking, false, "reasoning");
+        return;
+      }
+      if (event.type === "content_block_delta" && isRecord(event.delta) && event.delta.type === "text_delta" && typeof event.delta.text === "string") {
+        seen = true;
+        emit(event.delta.text);
+        return;
+      }
+      if (event.type === "message_delta" && isRecord(event.delta) && typeof event.delta.stop_reason === "string") stopReason = event.delta.stop_reason;
+      if (event.type === "message_start" && isRecord(event.message) && typeof event.message.stop_reason === "string") stopReason = event.message.stop_reason;
+    });
+    if (stopReason && stopReason !== "end_turn") {
+      throw new ReviewEngineError(
+        "provider_response",
+        `the Anthropic response stopped early (stop_reason ${String(stopReason)}); raise max_tokens or lower the diff size`,
+      );
+    }
+    if (!seen) throw new InvalidModelResponse("the anthropic response had no message text");
+    return checkStreamResponseLength(provider, text);
+  }
+
+  throw new InvalidModelResponse(`the ${provider.kind} response had no message text`);
+}
+
 /**
  * One provider call, returning the model's text. Credentials, quota and
  * availability failures name themselves: each carries the provider's own
@@ -207,10 +491,13 @@ async function rawModelRequest(
   format: ReturnType<typeof structuredFormat>,
   signal: AbortSignal | undefined,
   timeoutMs: number,
+  onModelText?: ModelTextCallback,
 ): Promise<string> {
   if (provider.kind === "codex-agent" || provider.kind === "claude-code") {
     const response = await runSubscriptionAgent(provider.kind, input, instructions, format.schema, signal);
-    return typeof response === "string" ? response : JSON.stringify(response);
+    const raw = typeof response === "string" ? response : JSON.stringify(response);
+    if (onModelText) onModelText(raw);
+    return raw;
   }
   const defaultUrls = {
     "openai-compatible": "",
@@ -221,6 +508,7 @@ async function rawModelRequest(
   const override = "baseUrl" in provider ? provider.baseUrl : undefined;
   const baseUrl = (override || defaultUrls[provider.kind]).replace(/\/+$/, "");
   const headers: Record<string, string> = { "content-type": "application/json" };
+  const streaming = Boolean(onModelText);
   let url: string;
   let payload: object;
 
@@ -237,7 +525,7 @@ async function rawModelRequest(
       model: provider.model,
       messages: [{ role: "system", content: instructions }, { role: "user", content: input }],
       temperature: 0,
-      stream: false,
+      stream: streaming,
       response_format: { type: "json_schema", json_schema: { name: format.name, strict: true, schema: format.schema } },
     };
   } else if (provider.kind === "ollama") {
@@ -246,7 +534,7 @@ async function rawModelRequest(
     payload = {
       model: provider.model,
       messages: [{ role: "system", content: instructions }, { role: "user", content: input }],
-      stream: false,
+      stream: streaming,
       format: format.schema,
       options: { temperature: 0, num_ctx: 16384 },
     };
@@ -257,7 +545,7 @@ async function rawModelRequest(
     if (provider.kind === "openai") {
       url = baseUrl + "/responses";
       headers.authorization = "Bearer " + provider.apiKey;
-      payload = { model: provider.model, instructions, input, store: false, text: { format } };
+      payload = { model: provider.model, instructions, input, store: false, text: { format }, ...(streaming ? { stream: true } : {}) };
     } else {
       url = baseUrl + "/messages";
       headers["x-api-key"] = provider.apiKey;
@@ -268,6 +556,7 @@ async function rawModelRequest(
         system: instructions,
         messages: [{ role: "user", content: input }],
         output_config: { format: { type: "json_schema", schema: format.schema } },
+        ...(streaming ? { stream: true } : {}),
       };
     }
   }
@@ -304,42 +593,30 @@ async function rawModelRequest(
     throw new ReviewEngineError("provider_response", message);
   }
 
+  if (onModelText) {
+    const contentType = result.headers.get("content-type")?.toLowerCase() ?? "";
+    if (contentType.includes("application/json") && !contentType.includes("ndjson")) {
+      // A server or proxy ignored stream:true and returned one JSON response.
+      let data: unknown;
+      try {
+        data = await result.json() as unknown;
+      } catch {
+        throw new InvalidModelResponse(`the ${provider.kind} response was not JSON`);
+      }
+      const raw = extractResponseText(provider, data);
+      onModelText(raw);
+      return raw;
+    }
+    return await readModelStream(provider, result, onModelText);
+  }
+
   let data: unknown;
   try {
     data = await result.json() as unknown;
   } catch {
     throw new InvalidModelResponse(`the ${provider.kind} response was not JSON`);
   }
-  if (!isRecord(data)) throw new InvalidModelResponse(`the ${provider.kind} response had an invalid envelope`);
-  if (provider.kind === "openai" && data.status && data.status !== "completed") {
-    throw new ReviewEngineError(
-      "provider_response",
-      `the OpenAI response did not complete (status ${String(data.status)}${incompleteReason(data)})`,
-    );
-  }
-  if (provider.kind === "anthropic" && data.stop_reason && data.stop_reason !== "end_turn") {
-    throw new ReviewEngineError(
-      "provider_response",
-      `the Anthropic response stopped early (stop_reason ${String(data.stop_reason)}); raise max_tokens or lower the diff size`,
-    );
-  }
-  const choice = provider.kind === "openai-compatible" && Array.isArray(data.choices) && isRecord(data.choices[0]) ? data.choices[0] : undefined;
-  if (choice?.finish_reason === "length") {
-    throw new ReviewEngineError("provider_response", "the response was cut off at the server's token limit (finish_reason length); raise the context or output limit, or lower the diff size");
-  }
-  if (provider.kind === "ollama" && data.done === false) {
-    throw new ReviewEngineError("provider_response", "the Ollama response was truncated (done: false)");
-  }
-  const raw = provider.kind === "openai-compatible"
-    ? isRecord(choice?.message) ? choice.message.content : undefined
-    : provider.kind === "ollama"
-    ? isRecord(data.message) ? data.message.content : undefined
-    : provider.kind === "anthropic"
-      ? Array.isArray(data.content) ? data.content.find((item) => isRecord(item) && item.type === "text") && (data.content.find((item) => isRecord(item) && item.type === "text") as Record<string, unknown>).text : undefined
-      : extractOpenAiText(data);
-  if (typeof raw !== "string") throw new InvalidModelResponse(`the ${provider.kind} response had no message text`);
-  if (raw.length > 64 * 1024) throw new InvalidModelResponse("the model response was larger than 64 KB");
-  return raw;
+  return extractResponseText(provider, data);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

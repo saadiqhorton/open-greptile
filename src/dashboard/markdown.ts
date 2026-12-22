@@ -81,9 +81,42 @@ function getPurifier() {
       node.setAttribute("target", "_blank");
       node.setAttribute("rel", "noopener noreferrer");
     }
+    // Only GitHub-hosted screenshots are allowed in PR descriptions and comments;
+    // any other image is removed, so untrusted text cannot beacon to another host.
+    if (node.tagName === "IMG") {
+      const src = safeGithubImageUrl(node.getAttribute("src") ?? "");
+      if (!src) {
+        node.remove();
+        return;
+      }
+      node.setAttribute("src", src);
+      node.setAttribute("loading", "lazy");
+      node.setAttribute("decoding", "async");
+      node.setAttribute("referrerpolicy", "no-referrer");
+    }
   });
   return purifier;
 }
+
+/** Accepts only HTTPS images hosted by GitHub, including pasted screenshot attachments. */
+export function safeGithubImageUrl(value: string): string | undefined {
+  try {
+    const url = new URL(value, "https://github.com");
+    if (url.protocol !== "https:" || url.username || url.password || url.port) return undefined;
+    const host = url.hostname.toLowerCase();
+    const githubPage = host === "github.com" || host === "www.github.com";
+    if (githubPage) {
+      const attachment = /^\/(?:user-attachments\/assets\/[^/]+|[^/]+\/[^/]+\/assets\/[^/]+)(?:\/|$)/.test(url.pathname);
+      return attachment ? url.href : undefined;
+    }
+    return /^(?:[a-z0-9-]+\.)+githubusercontent\.com$/.test(host) ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const forbiddenTags = ["style", "picture", "video", "audio", "source", "track", "iframe", "object", "embed", "form", "input", "button", "textarea", "select", "svg", "math", "template", "marquee", "blink", "canvas", "dialog", "slot", "noscript"];
+const forbiddenAttrs = ["style", "id", "name", "srcset", "background"];
 
 /**
  * Model output is untrusted. Scripts, event handlers, styles, forms, embeds and
@@ -93,8 +126,18 @@ function getPurifier() {
 export function sanitizeHtml(html: string) {
   return getPurifier().sanitize(html, {
     USE_PROFILES: { html: true },
-    FORBID_TAGS: ["style", "img", "picture", "video", "audio", "source", "iframe", "object", "embed", "form", "input", "button", "textarea", "select", "svg", "math", "template", "marquee", "blink", "canvas", "dialog", "slot", "noscript"],
-    FORBID_ATTR: ["style", "id", "name", "srcset"],
+    FORBID_TAGS: [...forbiddenTags, "img"],
+    FORBID_ATTR: forbiddenAttrs,
+    ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|#)/i,
+  });
+}
+
+/** PR descriptions and GitHub comments may show screenshots hosted by GitHub itself. */
+export function sanitizeGithubHtml(html: string) {
+  return getPurifier().sanitize(html, {
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: forbiddenTags,
+    FORBID_ATTR: forbiddenAttrs,
     ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|#)/i,
   });
 }
@@ -105,6 +148,14 @@ export function renderMarkdown(source: string) {
   } catch {
     // Pathological input (for example thousands of nested quotes) can exhaust the stack in the parser.
     // Show it as plain text instead of letting a render error unmount the whole dashboard.
+    return `<pre class="code-block">${escapeHtml(source)}</pre>`;
+  }
+}
+
+export function renderGithubMarkdown(source: string) {
+  try {
+    return sanitizeGithubHtml(marked.parse(source, { async: false }));
+  } catch {
     return `<pre class="code-block">${escapeHtml(source)}</pre>`;
   }
 }

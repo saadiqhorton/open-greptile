@@ -1,3 +1,22 @@
+import type { PullRequestComment, ReviewProgress, ReviewStageName } from "../worker/types";
+export type { PullRequestComment };
+
+export type LiveModelPhase = "waiting" | "reasoning" | "content" | "repairing";
+
+export interface LiveModelSnapshot {
+  stage: ReviewStageName;
+  phase: LiveModelPhase;
+  reasoning: string;
+  content: string;
+  updatedAt: number;
+  startedAt: number;
+  stageStartedAt: number;
+  attempt?: number;
+  repairAttempt: number;
+  active: boolean;
+  truncated: boolean;
+}
+
 export interface Job {
   id: string;
   owner: string;
@@ -5,8 +24,10 @@ export interface Job {
   number: number;
   head: string;
   status: string;
+  attempts?: number;
   createdAt: number;
   updatedAt?: number;
+  progress?: ReviewProgress;
   findingCount?: number;
   reviewId?: number;
   errorCode?: string;
@@ -22,11 +43,14 @@ export interface Job {
   failureReason?: string;
 }
 
+export type PublicationMode = "preview" | "automatic";
+
 export interface Worker {
-  mode: string;
+  mode: PublicationMode;
   provider: string;
   active: boolean;
   configured: boolean;
+  coordinatorUnavailable?: boolean;
   demo?: boolean;
   /** The signed-in username, present only when the worker requires sign-in. */
   signedIn?: string;
@@ -81,6 +105,7 @@ export interface CheckEvidence {
   url: string;
 }
 
+
 export interface Review {
   summary: string;
   findings: Finding[];
@@ -123,7 +148,7 @@ export interface RepositorySettings {
   owner: string;
   repo: string;
   provider?: string;
-  mode?: "preview" | "automatic";
+  mode?: PublicationMode;
 }
 
 export interface Settings {
@@ -169,8 +194,9 @@ export function update<T>(path: string, body: object, method = "POST"): Promise<
   });
 }
 
-export function githubUrl(job: Job): string {
+export function githubUrl(job: Job, view?: "files"): string {
   const base = `https://github.com/${encodeURIComponent(job.owner)}/${encodeURIComponent(job.repo)}/pull/${job.number}`;
+  if (view === "files") return `${base}/files`;
   return job.reviewId ? `${base}#pullrequestreview-${job.reviewId}` : base;
 }
 

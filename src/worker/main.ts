@@ -8,7 +8,8 @@ import { demoJobs, demoPolicy, demoReview, demoTimings } from './demo.ts';
 import { badgeFacts, BadgeCache, renderBadge, reviewJobFor } from './badge.ts';
 import { defaultBranchHead, forgetInstalledRepositories, installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, WorkerError } from './github.ts';
 import { repositoryPolicy as policyForRepository } from './policy-source.ts';
-import { runKey, runWorker } from './jobs.ts';
+import { reviewProgress, runKey, runWorker } from './jobs.ts';
+import { liveModelSnapshotForJob } from './live-model.ts';
 import { listJobs, request } from './remote.ts';
 import { errorDetail, redact } from './redact.ts';
 import { answerForReview } from './chat.ts';
@@ -139,15 +140,26 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   if (await setup.api(req, res, url)) return;
   if (method === 'GET' && path === '/api/history') {
     const limit = historyLimit(url.searchParams.get('limit'));
-    const jobs = await history();
+    let coordinatorUnavailable = false;
+    const jobs = await history().catch((error: unknown) => {
+      if (!(error instanceof WorkerError) || error.code !== 'convex_request_failed') throw error;
+      coordinatorUnavailable = true;
+      return [];
+    });
     const page = jobs.slice(0, limit);
     // Older pages change rarely, so their PR summaries are cached longer to bound GitHub API use while polling.
     const enriched = demo ? page : await Promise.all(page.map(async (job, index) => {
-      try { return { ...job, ...await pullRequestSummary(job, index < historyPageSize ? 60_000 : 600_000) }; } catch { return job; }
+      const summary = await pullRequestSummary(job, index < historyPageSize ? 60_000 : 600_000).catch(() => undefined);
+      const progress = reviewProgress(job);
+      return { ...job, ...summary, ...(progress ? { progress } : {}) };
     }));
     return respond(res, 200, {
       jobs: enriched, hasMore: jobs.length > limit,
-      worker: { mode: defaultMode, provider: defaultProvider, active: demo || isConfigured(), configured: isConfigured(), demo, ...(auth.kind === 'password' ? { signedIn: auth.username } : {}) },
+      worker: {
+        mode: defaultMode, provider: defaultProvider, active: (demo || isConfigured()) && !coordinatorUnavailable,
+        configured: isConfigured(), demo, ...(coordinatorUnavailable ? { coordinatorUnavailable } : {}),
+        ...(auth.kind === 'password' ? { signedIn: auth.username } : {}),
+      },
     });
   }
   if (method === 'GET' && path === '/api/stats') {
@@ -203,6 +215,12 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     const result = demo && job.status === 'completed' ? demoReview(job) : loadReview(runKey(job));
     if (!result) return respond(res, 404, { error: 'review_not_found' });
     return respond(res, 200, reviewFiles(result));
+  }
+  if (method === 'GET' && /^\/api\/reviews\/[\w-]{1,100}\/live$/.test(path)) {
+    const id = path.slice('/api/reviews/'.length, -'/live'.length);
+    const job = (await history()).find((item) => item.id === id);
+    if (!job) return respond(res, 404, { error: 'job_not_found' });
+    return respond(res, 200, liveModelSnapshotForJob(job));
   }
   if (method === 'GET' && path.startsWith('/api/reviews/')) {
     const job = (await history()).find(({ id }) => path === '/api/reviews/' + id);
@@ -667,10 +685,15 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (asset !== dist && !asset.startsWith(dist + sep)) return respond(res, 404, { error: 'route_not_found' });
   const info = await stat(asset).catch(() => null);
   if (openAsset && !info?.isFile()) return respond(res, 404, { error: 'route_not_found' });
-  const file = info?.isFile() ? asset : resolve(dist, 'index.html');
+  if (url.pathname.startsWith('/assets/') && !info?.isFile()) return respond(res, 404, { error: 'route_not_found' });
+  const indexFile = resolve(dist, 'index.html');
+  const file = info?.isFile() ? asset : indexFile;
   const body = await readFile(file).catch(() => null);
   if (!body) return respond(res, 503, { error: 'dashboard_build_missing' });
-  res.writeHead(200, { 'content-type': contentTypes[extname(file)] ?? 'application/octet-stream' });
+  res.writeHead(200, {
+    'content-type': contentTypes[extname(file)] ?? 'application/octet-stream',
+    'cache-control': file === indexFile ? 'no-store' : 'private, max-age=31536000, immutable',
+  });
   res.end(body);
 }
 

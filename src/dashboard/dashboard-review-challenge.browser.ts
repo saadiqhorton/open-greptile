@@ -75,7 +75,7 @@ test.describe("hostile URL params", () => {
       if (finalParams.page) expect(finalParams.page).toBe("settings");
       // Garbage ids never reach the review API.
       const reviewCalls = requested.filter((path) => path.startsWith("/api/reviews/"));
-      for (const path of reviewCalls) expect(path).toMatch(/^\/api\/reviews\/[\w-]{1,100}(\/(tour|chat|files))?$/);
+      for (const path of reviewCalls) expect(path).toMatch(/^\/api\/reviews\/[\w-]{1,100}(\/(tour|chat|files|live))?$/);
       expect(await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined();
       expect(errors).toEqual([]);
       // A reload of the normalized URL is stable.
@@ -96,14 +96,17 @@ test.describe("hostile URL params", () => {
     expect(params(page)).toEqual({ review: "demo-1", tab: "chat" });
   });
 
-  test("a tab param on a review that has no tabs is harmless", async ({ page }) => {
+  test("a tab param on a review with only PR overview falls back to it", async ({ page }) => {
     const history = await (await page.request.get("/api/history")).json() as { jobs: Array<{ id: string; status: string }> };
     const queued = history.jobs.find((job) => job.status === "queued")!;
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(`/?review=${queued.id}&tab=chat`);
     await expect(selectedRow(page)).toContainText("web-console#91");
-    await expect(page.getByRole("tab")).toHaveCount(0);
+    await expect(page.getByRole("tab")).toHaveCount(1);
+    await expect(page.getByRole("tab", { name: "PR overview" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("tab", { name: "Findings" })).toHaveCount(0);
+    await expect(page.getByRole("tab", { name: "Chat" })).toHaveCount(0);
     // Reload keeps it, and selecting a completed review works afterwards.
     await page.reload();
     await expect(selectedRow(page)).toContainText("web-console#91");

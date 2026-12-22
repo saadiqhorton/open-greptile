@@ -12,6 +12,8 @@ export default defineConfig({
   snapshotPathTemplate: "{testDir}/__screenshots__/{arg}{ext}",
   use: {
     baseURL: demoUrl,
+    // Keep a trace for failing tests so CI failures can be read step by step.
+    trace: "retain-on-failure",
     launchOptions: {
       executablePath: process.env.DASHBOARD_CHROMIUM_PATH,
     },
