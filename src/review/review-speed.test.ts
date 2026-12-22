@@ -255,6 +255,19 @@ describe("the default ignore list in a repository's policy", () => {
     }
   });
 
+  it("skips the skill packs the base skills-lock.json lists, and the lock file, but not a repository's own skills", async () => {
+    const lock = JSON.stringify({ version: 1, skills: { convex: { source: "x" }, "make-it-better": { source: "y" }, "../../src": { source: "crafted" } } });
+    const policy = await policyFor({ "skills-lock.json": lock });
+    for (const path of [".agents/skills/convex/SKILL.md", ".agents/skills/make-it-better/references/a.md", ".claude/skills/convex", ".claude/skills/convex/SKILL.md", "skills-lock.json"]) {
+      expect(policy.allowed(path), path).toBe(false);
+    }
+    for (const path of [".agents/skills/our-own/SKILL.md", ".claude/skills/our-own/SKILL.md", "src/index.ts", "docs/convex/SKILL.md"]) {
+      expect(policy.allowed(path), path).toBe(true);
+    }
+    const off = await policyFor({ "skills-lock.json": lock, "greptile.json": JSON.stringify({ defaultIgnores: false }) });
+    expect(off.allowed(".agents/skills/convex/SKILL.md")).toBe(true);
+  });
+
   it("lets a repository re-include one file with !pattern, or turn the list off", async () => {
     const reinclude = await policyFor({ "greptile.json": JSON.stringify({ ignorePatterns: "!package-lock.json\nscripts/**" }) });
     expect(reinclude.allowed("package-lock.json")).toBe(true);
