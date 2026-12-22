@@ -9,10 +9,9 @@ import {
 const go = { OPENCODE_PLAN: 'go', OPENCODE_GO_API_KEY: 'go-key', OPENCODE_GO_MODEL: 'deepseek-v4.1-flash' };
 
 describe('OpenCode review calls', () => {
-  it('think at low effort with a 90 s stall limit and no output cap by default', () => {
-    expect(providerFromEnv('opencode', go)).toMatchObject({ reasoningEffort: 'low', stallMs: 90_000 });
-    // A cap that a long-thinking call runs past fails the whole review, so it is opt-in.
-    expect(providerFromEnv('opencode', go)).not.toHaveProperty('maxOutputTokens');
+  it('think at low effort with a 24,000-token cap and a 90 s stall limit by default', () => {
+    // A call that reaches the cap is resent without thinking, so the cap bounds the slowest call.
+    expect(providerFromEnv('opencode', go)).toMatchObject({ reasoningEffort: 'low', maxOutputTokens: 24_000, stallMs: 90_000 });
   });
 
   it('follow REVIEW_REASONING_EFFORT and REVIEW_MAX_OUTPUT_TOKENS, and send no effort for "default"', () => {

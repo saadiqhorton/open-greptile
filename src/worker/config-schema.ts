@@ -235,9 +235,10 @@ export function providerFromEnv(
       return {
         kind: 'openai-compatible', model, baseUrl: opencodeBaseUrl(env), apiKey: key,
         headers: { 'user-agent': 'open-greptile', 'x-opencode-session': opencodeSession },
-        // No output cap by default: thinking varies a lot between calls, and a call that runs past a
-        // cap fails the whole review (finish_reason length). The 8-minute budget still bounds it.
-        ...limits(parseReasoningEffort(env.REVIEW_REASONING_EFFORT, 'low'), parseMaxOutputTokens(env.REVIEW_MAX_OUTPUT_TOKENS), hostedStallMs),
+        // Thinking length varies widely between calls (2,780 to 6,446 tokens for the same input), and a
+        // review waits for its slowest call. A call that thinks to the provider's 64K ceiling took about
+        // 5.5 minutes; this cap ends it after about 2, and modelRequest resends it without thinking.
+        ...limits(parseReasoningEffort(env.REVIEW_REASONING_EFFORT, 'low'), parseMaxOutputTokens(env.REVIEW_MAX_OUTPUT_TOKENS, 24_000), hostedStallMs),
       };
     }
     case 'codex-agent':
