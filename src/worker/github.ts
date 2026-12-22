@@ -172,6 +172,8 @@ type PullData = {
   head: { sha: string; ref?: string };
   base: { sha: string; ref?: string };
   state: string;
+  merged_at?: string | null;
+  updated_at?: string | null;
   draft?: boolean;
   body?: string | null;
   url: string;
@@ -433,6 +435,8 @@ export async function pullMergeStatusWith(client: MergeStatusClient, job: Job) {
     author: pull.user?.login,
     authorAvatarUrl: safeAvatarUrl(pull.user?.avatar_url),
     state: pull.state,
+    mergedAt: pull.merged_at ?? null,
+    updatedAt: pull.updated_at ?? null,
     draft: pull.draft,
     mergeable: pull.mergeable,
     mergeState: pull.mergeable_state,
@@ -462,17 +466,62 @@ export async function pullMergeStatus(job: Job) {
   }, job);
 }
 
-const pullSummaryCache = new Map<string, { expiresAt: number; value: Pick<Job, 'title' | 'author' | 'changedFiles' | 'baseBranch'> }>();
+type PullSummary = {
+  title?: string;
+  author?: string;
+  changedFiles?: number;
+  baseBranch?: string;
+  lifecycle: { state: string; pullState: 'open' | 'closed' | 'merged'; headSha: string; updatedAt?: string | null; mergedAt?: string | null; draft?: boolean };
+};
 
-export async function pullRequestSummary(job: Job, ttlMs = 60_000) {
-  const key = `${job.owner}/${job.repo}#${job.number}:${job.head}`.toLowerCase();
+const pullSummaryCache = new Map<string, { expiresAt: number; value: PullSummary }>();
+const pullSummaryInFlight = new Map<string, Promise<PullSummary>>();
+
+export function invalidatePullRequestSummary(owner: string, repo: string, number: number) {
+  const key = `${owner}/${repo}#${number}`.toLowerCase();
+  pullSummaryCache.delete(key);
+  pullSummaryInFlight.delete(key);
+}
+
+/** Verify lifecycle state from GitHub after an equal-timestamp webhook was rejected as ambiguous. */
+export async function currentPullLifecycle(installationId: number, owner: string, repo: string, number: number) {
+  const { octokit } = await installationClient(installationId);
+  const { data: pull } = await octokit.rest.pulls.get({ owner, repo, pull_number: number });
+  return {
+    state: pull.state,
+    headSha: pull.head.sha,
+    updatedAt: pull.updated_at ?? null,
+    mergedAt: pull.merged_at ?? null,
+  };
+}
+
+export async function pullRequestSummary(job: Job, ttlMs = 60_000, forceFresh = false) {
+  const key = `${job.owner}/${job.repo}#${job.number}`.toLowerCase();
   const cached = pullSummaryCache.get(key);
-  if (cached && cached.expiresAt > Date.now()) return cached.value;
-  const { octokit } = await connection(job);
-  const { data: pull } = await octokit.rest.pulls.get(params(job));
-  const value = { title: pull.title, author: pull.user?.login, changedFiles: pull.changed_files, baseBranch: pull.base.ref };
-  pullSummaryCache.set(key, { expiresAt: Date.now() + ttlMs, value });
-  return value;
+  if (!forceFresh && cached && cached.expiresAt > Date.now()) return cached.value;
+  const existing = pullSummaryInFlight.get(key);
+  if (!forceFresh && existing) return existing;
+  let pending!: Promise<PullSummary>;
+  pending = (async () => {
+    const { octokit } = await connection(job);
+    const { data: pull } = await octokit.rest.pulls.get(params(job));
+    const value: PullSummary = {
+      title: pull.title, author: pull.user?.login, changedFiles: pull.changed_files, baseBranch: pull.base.ref,
+      lifecycle: {
+        state: pull.state,
+        pullState: pull.state === 'closed' ? (pull.merged_at ? 'merged' : 'closed') : 'open',
+        headSha: pull.head.sha, updatedAt: pull.updated_at ?? null, mergedAt: pull.merged_at ?? null, draft: pull.draft,
+      },
+    };
+    if (pullSummaryInFlight.get(key) === pending) pullSummaryCache.set(key, { expiresAt: Date.now() + ttlMs, value });
+    return value;
+  })();
+  pullSummaryInFlight.set(key, pending);
+  try {
+    return await pending;
+  } finally {
+    if (pullSummaryInFlight.get(key) === pending) pullSummaryInFlight.delete(key);
+  }
 }
 
 type PriorComment = { url: string; title: string; path: string; down: number; up: number };

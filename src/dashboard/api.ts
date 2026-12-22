@@ -24,6 +24,8 @@ export interface Job {
   number: number;
   head: string;
   status: string;
+  pullState?: "open" | "closed" | "merged";
+  mergedAt?: string | null;
   attempts?: number;
   createdAt: number;
   updatedAt?: number;

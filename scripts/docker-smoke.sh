@@ -126,7 +126,7 @@ case "$first_visit" in
   "303 "*/setup) ;;
   *) fail "the live override did not ask for first-run setup (still in demo mode?): $first_visit" ;;
 esac
-"${compose_live[@]}" logs worker 2>&1 | grep -q 'Dashboard setup code: ' \
+"${compose_live[@]}" logs worker 2>&1 | grep 'Dashboard setup code: ' >/dev/null \
   || fail "the live worker printed no dashboard setup code in its log"
 pass "the live override drops demo mode and asks for first-run setup with a code from the log"
 

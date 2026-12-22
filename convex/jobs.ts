@@ -1,5 +1,6 @@
 import { v } from "convex/values";
-import { internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
+import { internal } from "./_generated/api";
+import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Doc } from "./_generated/dataModel";
 import { errorCodeValidator, finishStatus, normalizeSeverityCounts, pullIdentity, severityCounts } from "./schema";
 
@@ -9,15 +10,18 @@ const leaseDuration = 90_000;
 const maxAttempts = 5;
 const leaseArgs = { id: v.string(), lease: v.string() };
 
-function jobView(job: Job, leased = false) {
+async function jobView(ctx: QueryCtx | MutationCtx, job: Job, leased = false) {
   const {
     _id, owner, repo, number, head, installationId, status, createdAt, updatedAt,
     attempts, generation, findingCount, severityCounts, reviewId, errorCode, lease, repositoryId,
     commentId, parentCommentId, draft,
   } = job;
+  const pull = await ctx.db.query("pullRequests")
+    .withIndex("by_repositoryId_and_number", (q) => q.eq("repositoryId", repositoryId).eq("number", number))
+    .unique();
   return {
     id: _id, owner, repo, number, head, installationId, status, createdAt, updatedAt,
-    attempts, generation, repositoryId,
+    attempts, generation, repositoryId, sourceAt: job.sourceAt, pullState: pull?.state ?? "open",
     ...(draft === true ? { draft: true } : {}),
     ...(findingCount === undefined ? {} : { findingCount }),
     ...(severityCounts === undefined ? {} : { severityCounts: normalizeSeverityCounts(severityCounts) }),
@@ -32,6 +36,25 @@ function pullState(ctx: MutationCtx, repositoryId: number, number: number) {
   return ctx.db.query("pullRequests")
     .withIndex("by_repositoryId_and_number", (q) => q.eq("repositoryId", repositoryId).eq("number", number))
     .unique();
+}
+
+async function cancelPullJobsBatch(
+  ctx: MutationCtx, repositoryId: number, number: number, status: "queued" | "running",
+  expectedSourceAt: number, expectedState: "closed" | "merged", now: number,
+) {
+  const pull = await pullState(ctx, repositoryId, number);
+  if (pull?.sourceAt !== expectedSourceAt || pull.state !== expectedState) return;
+  const batch = await ctx.db.query("reviewJobs").withIndex("by_repositoryId_and_number_and_status", (q) =>
+    q.eq("repositoryId", repositoryId).eq("number", number).eq("status", status),
+  ).take(100);
+  for (const job of batch) {
+    await ctx.db.patch("reviewJobs", job._id, {
+      status: "cancelled", lease: undefined, updatedAt: now,
+    });
+  }
+  if (batch.length === 100) {
+    await ctx.scheduler.runAfter(0, internal.jobs.cancelPullJobs, { repositoryId, number, status, expectedSourceAt, expectedState });
+  }
 }
 
 async function isOlderRevision(ctx: MutationCtx, job: Job) {
@@ -55,18 +78,28 @@ export const enqueue = internalMutation({
     head: v.string(),
     sourceAt: v.number(),
     draft: v.optional(v.boolean()),
+    reopened: v.optional(v.boolean()),
     commentId: v.optional(v.number()),
     parentCommentId: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
+    const { reopened: _reopened, ...jobArgs } = args;
     const { repositoryId, number, head, sourceAt } = args;
     const repositoryKey = (args.owner + "/" + args.repo).toLowerCase();
     const current = await pullState(ctx, repositoryId, number);
-    if (current && current.sourceAt > sourceAt) return;
+    const reopenedAtSameTimestamp = args.reopened === true && current?.sourceAt === sourceAt;
+    if (current && (current.sourceAt > sourceAt ||
+      (current.sourceAt === sourceAt && current.state !== undefined && current.state !== "open" && !reopenedAtSameTimestamp))) return false;
     if (!current) {
-      await ctx.db.insert("pullRequests", { repositoryId, number, head, sourceAt });
-    } else if (head === current.head || sourceAt > current.sourceAt) {
-      await ctx.db.patch("pullRequests", current._id, { head, sourceAt });
+      await ctx.db.insert("pullRequests", {
+        repositoryId, number, head, sourceAt, state: "open",
+        ...(args.reopened === true ? { reopenedAt: sourceAt } : {}),
+      });
+    } else if (head === current.head || sourceAt > current.sourceAt || reopenedAtSameTimestamp) {
+      await ctx.db.patch("pullRequests", current._id, {
+        head, sourceAt, state: "open", mergedAt: undefined,
+        reopenedAt: args.reopened === true ? sourceAt : sourceAt > current.sourceAt ? undefined : current.reopenedAt,
+      });
     }
 
     const existing = await ctx.db.query("reviewJobs")
@@ -96,13 +129,14 @@ export const enqueue = internalMutation({
           // Running or completed: only the flag changes.
           await ctx.db.patch("reviewJobs", existing._id, { draft: false, updatedAt: Date.now() });
         }
-        return;
+        return true;
       }
       // A PR can return to a previously superseded commit after a force push.
       // Require a newer upstream event before reactivating it.
-      if (existing.status === "superseded" && existing.sourceAt < sourceAt) {
+      if ((existing.status === "superseded" || existing.status === "cancelled") &&
+        (existing.sourceAt < sourceAt || (existing.status === "cancelled" && args.reopened === true && existing.sourceAt === sourceAt))) {
         await ctx.db.patch("reviewJobs", existing._id, {
-          ...args,
+          ...jobArgs,
           repositoryKey,
           status: "queued",
           availableAt: now,
@@ -115,10 +149,10 @@ export const enqueue = internalMutation({
           errorCode: undefined,
         });
       }
-      return;
+      return true;
     }
     await ctx.db.insert("reviewJobs", {
-      ...args,
+      ...jobArgs,
       repositoryKey,
       status: "queued",
       createdAt: now,
@@ -127,6 +161,7 @@ export const enqueue = internalMutation({
       attempts: 0,
       generation: 1,
     });
+    return true;
   },
 });
 
@@ -142,6 +177,11 @@ export const claim = internalMutation({
     ).take(12);
 
     for (const job of [...expired, ...queued]) {
+      const pull = await pullState(ctx, job.repositoryId, job.number);
+      if (pull?.state !== undefined && pull.state !== "open") {
+        await ctx.db.patch("reviewJobs", job._id, { status: "cancelled", lease: undefined, updatedAt: now });
+        continue;
+      }
       if (await invalidateOlderRevision(ctx, job, now)) continue;
       if (job.attempts >= maxAttempts) {
         await ctx.db.patch("reviewJobs", job._id, {
@@ -157,7 +197,7 @@ export const claim = internalMutation({
         attempts: job.attempts + 1,
       };
       await ctx.db.patch("reviewJobs", job._id, changes);
-      return jobView({ ...job, ...changes }, true);
+      return await jobView(ctx, { ...job, ...changes }, true);
     }
     return null;
   },
@@ -174,8 +214,50 @@ async function activeLease(ctx: MutationCtx, { id, lease }: {
 }, now: number) {
   const job = await getJob(ctx, id);
   if (job?.status !== "running" || job.lease !== lease || job.availableAt <= now) return null;
+  const pull = await pullState(ctx, job.repositoryId, job.number);
+  if (pull && pull.state !== undefined && pull.state !== "open") {
+    await ctx.db.patch("reviewJobs", job._id, { status: "cancelled", lease: undefined, updatedAt: now });
+    return null;
+  }
   return (await invalidateOlderRevision(ctx, job, now)) ? null : job;
 }
+
+export const cancelPullJobs = internalMutation({
+  args: {
+    repositoryId: v.number(),
+    number: v.number(),
+    status: v.union(v.literal("queued"), v.literal("running")),
+    expectedSourceAt: v.number(),
+    expectedState: v.union(v.literal("closed"), v.literal("merged")),
+  },
+  handler: async (ctx, { repositoryId, number, status, expectedSourceAt, expectedState }) => {
+    await cancelPullJobsBatch(ctx, repositoryId, number, status, expectedSourceAt, expectedState, Date.now());
+  },
+});
+
+export const closePull = internalMutation({
+  args: {
+    ...pullIdentity,
+    head: v.string(),
+    sourceAt: v.number(),
+    mergedAt: v.optional(v.number()),
+    authoritative: v.optional(v.boolean()),
+  },
+  handler: async (ctx, { repositoryId, number, head, sourceAt, mergedAt, authoritative }) => {
+    const current = await pullState(ctx, repositoryId, number);
+    if (current && (current.sourceAt > sourceAt || (current.reopenedAt === sourceAt && authoritative !== true))) return false;
+    const now = Date.now();
+    const state = mergedAt === undefined ? "closed" : "merged";
+    if (!current) {
+      await ctx.db.insert("pullRequests", { repositoryId, number, head, sourceAt, state, mergedAt });
+    } else {
+      await ctx.db.patch("pullRequests", current._id, { head, sourceAt, state, mergedAt, reopenedAt: undefined });
+    }
+    await cancelPullJobsBatch(ctx, repositoryId, number, "queued", sourceAt, state, now);
+    await cancelPullJobsBatch(ctx, repositoryId, number, "running", sourceAt, state, now);
+    return true;
+  },
+});
 
 export const renew = internalMutation({
   args: leaseArgs,
@@ -231,8 +313,8 @@ export const finish = internalMutation({
 
 export const history = internalQuery({
   args: {},
-  handler: async (ctx) => (await ctx.db.query("reviewJobs").order("desc").take(100))
-    .map((job) => jobView(job)),
+  handler: async (ctx) => Promise.all((await ctx.db.query("reviewJobs").order("desc").take(100))
+    .map((job) => jobView(ctx, job))),
 });
 
 export const rerun = internalMutation({
@@ -240,6 +322,8 @@ export const rerun = internalMutation({
   handler: async (ctx, { id }) => {
     const job = await getJob(ctx, id);
     if (!job || !["completed", "failed", "filtered"].includes(job.status)) return false;
+    const pull = await pullState(ctx, job.repositoryId, job.number);
+    if (pull?.state !== undefined && pull.state !== "open") return false;
     if (await isOlderRevision(ctx, job)) return false;
 
     const now = Date.now();

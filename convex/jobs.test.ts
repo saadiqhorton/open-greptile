@@ -49,6 +49,7 @@ function setup() {
         head: head?.sha,
         sourceAt: Date.parse(String(pull?.updated_at)),
         ...(pull?.draft === true ? { draft: true } : {}),
+        ...(data.action === "reopened" ? { reopened: true } : {}),
         ...(event === "pull_request_review_comment" ? { commentId: comment?.id, parentCommentId: comment?.in_reply_to_id } : {}),
       });
       return t.fetch("/worker/enqueue", {
@@ -175,6 +176,82 @@ describe("GitHub delivery and worker leases", () => {
     const job = await (await worker("claim")).json();
     expect(job.head).toBe(newestHead);
     expect(await (await worker("claim")).json()).toBe(null);
+  });
+
+  test("marks merged pull requests and cancels every queued or running review idempotently", async () => {
+    const { deliver, worker } = setup();
+    await deliver();
+    const running = await (await worker("claim")).json();
+    const comment = {
+      ...payload,
+      action: "created",
+      number: undefined,
+      pull_request: { ...payload.pull_request, number: 17 },
+      comment: { id: 22, in_reply_to_id: 21, author_association: "OWNER", user: { type: "User" }, body: "review" },
+    };
+    await deliver(comment, true, "pull_request_review_comment");
+
+    const close = {
+      installationId: 44, repositoryId: 20, owner: "example", repo: "repo", number: 17,
+      head: oldestHead, sourceAt: Date.parse("2026-11-28T12:00:01Z"),
+      mergedAt: Date.parse("2026-11-28T12:00:01Z"),
+    };
+    expect((await worker("close", close, "incorrect")).status).toBe(401);
+    expect((await worker("close", { ...close, installationId: 45 })).status).toBe(400);
+    expect((await worker("close", close)).status).toBe(200);
+
+    const history = await (await worker("history")).json();
+    expect(history).toHaveLength(2);
+    expect(history.every((job: { status: string; pullState: string }) => job.status === "cancelled" && job.pullState === "merged")).toBe(true);
+    expect((await worker("renew", { id: running.id, lease: running.lease })).status).toBe(409);
+    expect((await worker("finish", { id: running.id, lease: running.lease, status: "completed" })).status).toBe(409);
+
+    // GitHub retries webhook deliveries. Replaying the same close event must not
+    // create work or change the cancelled jobs' generation.
+    expect((await worker("close", close)).status).toBe(200);
+    const duplicateHistory = await (await worker("history")).json();
+    expect(duplicateHistory).toHaveLength(2);
+    expect(duplicateHistory.every((job: { status: string; generation: number }) => job.status === "cancelled" && job.generation === 1)).toBe(true);
+
+    // Reopening is a newer lifecycle event and makes the original PR reviewable again.
+    expect((await deliver({
+      ...payload,
+      action: "reopened",
+      // GitHub's updated_at has second precision; close/reopen can share a timestamp.
+      pull_request: { ...payload.pull_request, updated_at: "2026-11-28T12:00:01Z" },
+    })).status).toBe(200);
+    const reopened = await (await worker("history")).json();
+    expect(reopened.find((job: { commentId?: number }) => job.commentId === undefined)).toMatchObject({
+      status: "queued", generation: 2, pullState: "open",
+    });
+    expect(reopened.find((job: { commentId?: number }) => job.commentId !== undefined)).toMatchObject({
+      status: "cancelled", pullState: "open",
+    });
+
+    // A delayed duplicate close with the same second-precision timestamp must
+    // not undo the explicit reopen or cancel its fresh generation.
+    expect((await worker("close", close)).status).toBe(200);
+    const afterDelayedClose = await (await worker("history")).json();
+    expect(afterDelayedClose.find((job: { commentId?: number }) => job.commentId === undefined)).toMatchObject({
+      status: "queued", generation: 2, pullState: "open",
+    });
+  });
+
+  test("does not rerun a completed review after its pull request merges", async () => {
+    const { deliver, worker } = setup();
+    await deliver();
+    const running = await (await worker("claim")).json();
+    expect((await worker("finish", {
+      id: running.id, lease: running.lease, status: "completed", findingCount: 0,
+    })).status).toBe(200);
+
+    expect((await worker("close", {
+      installationId: 44, repositoryId: 20, number: 17, head: oldestHead,
+      sourceAt: Date.parse("2026-11-28T12:00:01Z"),
+      mergedAt: Date.parse("2026-11-28T12:00:01Z"),
+    })).status).toBe(200);
+    expect((await (await worker("history")).json())[0]).toMatchObject({ status: "completed", pullState: "merged" });
+    expect((await worker("rerun", { id: running.id })).status).toBe(409);
   });
 
   test("queues projected thread reply IDs without retaining comment text", async () => {

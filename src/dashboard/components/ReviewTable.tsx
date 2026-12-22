@@ -50,6 +50,7 @@ export function BoardSkeleton() {
 export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSelect, onTabChange, onOpenFinding, resolving, hasMore, loadingMore, onLoadMore, windowLimit, onConnect }: ReviewTableProps) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "attention" | "active" | "clean">("all");
+  const [pullFilter, setPullFilter] = useState<"open" | "closed">("open");
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -59,10 +60,15 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSele
   const paneRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const focusRowAt = useRef<number>(undefined);
-  const attention = jobs.filter((job) => job.status === "failed" || (job.status === "completed" && (job.findingCount ?? 0) > 0)).length;
-  const active = jobs.filter((job) => ["queued", "running", "leased", "retry"].includes(job.status)).length;
-  const clean = jobs.filter((job) => job.status === "completed" && (job.findingCount ?? 0) === 0).length;
-  const matching = jobs.filter((job) => {
+  const pullJobs = jobs.filter((job) => pullFilter === "open"
+    ? (job.pullState ?? "open") === "open"
+    : job.pullState === "closed" || job.pullState === "merged");
+  const openCount = jobs.filter((job) => (job.pullState ?? "open") === "open").length;
+  const closedCount = jobs.length - openCount;
+  const attention = pullJobs.filter((job) => job.status === "failed" || (job.status === "completed" && (job.findingCount ?? 0) > 0)).length;
+  const active = pullJobs.filter((job) => ["queued", "running", "leased", "retry"].includes(job.status)).length;
+  const clean = pullJobs.filter((job) => job.status === "completed" && (job.findingCount ?? 0) === 0).length;
+  const matching = pullJobs.filter((job) => {
     const searchable = `${job.owner}/${job.repo} #${job.number} ${job.head}`.toLowerCase();
     const matchesFilter = filter === "all" ||
       (filter === "attention" && (job.status === "failed" || (job.status === "completed" && (job.findingCount ?? 0) > 0))) ||
@@ -119,9 +125,10 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSele
   const atWindow = jobs.length >= windowLimit;
   const selectedJobs = matching.filter((job) => checked.has(job.id));
   const shownChecked = selectedJobs.length;
-  const publishableJobs = selectedJobs.filter((job) => job.status === "completed" && (job.findingCount ?? 0) > 0 && !job.reviewId);
+  const rerunnableJobs = selectedJobs.filter((job) => job.pullState !== "closed" && job.pullState !== "merged" && ["completed", "failed", "filtered"].includes(job.status));
+  const publishableJobs = selectedJobs.filter((job) => job.status === "completed" && (job.findingCount ?? 0) > 0 && !job.reviewId && job.pullState !== "closed" && job.pullState !== "merged");
   const filters = [
-    { id: "all" as const, label: "All", count: jobs.length },
+    { id: "all" as const, label: "All", count: pullJobs.length },
     { id: "attention" as const, label: "Needs attention", count: attention },
     { id: "active" as const, label: "In progress", count: active },
     { id: "clean" as const, label: "Clean", count: clean },
@@ -134,7 +141,7 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSele
 
   async function runBulk(action: "rerun" | "publish") {
     if (busy) return;
-    const targets = action === "rerun" ? selectedJobs : publishableJobs;
+    const targets = action === "rerun" ? rerunnableJobs : publishableJobs;
     if (!targets.length) return;
     setBusy(true);
     setNotice("");
@@ -190,15 +197,15 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSele
           </div>
           <div className="inbox-heading">
             <div className="segmented" role="group" aria-label="Pull request state">
-              <button type="button" aria-pressed="true">Open<span>{jobs.length}</span></button>
-              <button type="button" aria-pressed="false" aria-disabled="true" disabled title="The worker does not track closed pull requests yet">Closed</button>
+              <button type="button" aria-pressed={pullFilter === "open"} onClick={() => setPullFilter("open")}>Open<span>{openCount}</span></button>
+              <button type="button" aria-pressed={pullFilter === "closed"} onClick={() => setPullFilter("closed")}>Closed<span>{closedCount}</span></button>
             </div>
             <p className="sr-only" aria-live="polite">{matching.length} of {jobs.length} reviews</p>
             <span className="selected-count">{shownChecked} selected</span>
           </div>
           {shownChecked > 0 && (
             <div className="inbox-bulk" role="region" aria-label="Bulk actions" aria-busy={busy}>
-              <button className="button" type="button" disabled={busy} onClick={() => void runBulk("rerun")}>Rerun selected reviews</button>
+              <button className="button" type="button" disabled={busy || !rerunnableJobs.length} title={rerunnableJobs.length ? "Rerun selected reviews for open pull requests" : "No selected open pull requests can be rerun"} onClick={() => void runBulk("rerun")}>Rerun selected reviews</button>
               <button
                 className="button"
                 type="button"
@@ -218,25 +225,27 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSele
             else matching.forEach((job) => next.add(job.id));
             return next;
           })} />
-          <div><span>Pull request</span><span>Merge status</span></div>
+          <div><span>Pull request</span><span>Review · PR state</span></div>
         </div>
         <div className="inbox-list" role="list" aria-label="Pull request reviews" ref={listRef}>
           {matching.map((job) => {
             const isSelected = selectedId === job.id;
             const outcome = jobOutcome(job);
+            const pullState = job.pullState ?? "open";
+            const pullStateLabel = pullState === "merged" ? "Merged" : pullState === "closed" ? "Closed" : "Open";
             // The filter that skipped a pull request belongs on its row (P2-03).
             const byline = [job.author, job.changedFiles === undefined ? "" : `${job.changedFiles} ${job.changedFiles === 1 ? "file" : "files"}`, job.reviewId ? "Published" : "", job.filterReason ? `reason: ${job.filterReason}` : ""].filter(Boolean).join(" · ");
             return <article className="inbox-row" data-selected={isSelected} key={job.id} role="listitem">
               <input className="row-check" type="checkbox" disabled={busy} aria-label={`Select ${job.owner}/${job.repo} #${job.number}`} checked={checked.has(job.id)} onChange={() => toggleChecked(job.id)} />
-              <button className="inbox-row-main" type="button" aria-pressed={isSelected} aria-label={`${job.title ?? job.head.slice(0, 7)}, ${job.owner}/${job.repo} #${job.number}${job.author ? `, ${job.author}` : ""}, ${outcome.label}${job.filterReason ? `, ${job.filterReason}` : ""}`} onClick={() => { if (!isSelected) choose(job.id); else setListOpen(false); }}>
+              <button className="inbox-row-main" type="button" aria-pressed={isSelected} aria-label={`${job.title ?? job.head.slice(0, 7)}, ${job.owner}/${job.repo} #${job.number}${job.author ? `, ${job.author}` : ""}, ${pullStateLabel}, ${outcome.label}${job.filterReason ? `, ${job.filterReason}` : ""}`} onClick={() => { if (!isSelected) choose(job.id); else setListOpen(false); }}>
                 <span className="inbox-row-title">{job.title ?? job.head.slice(0, 7)}</span>
                 <span className="inbox-row-meta"><span className="inbox-row-top"><strong title={`${job.owner}/${job.repo}`}><span className="sr-only">{job.owner}/</span>{job.repo}</strong><span className="inbox-pr-number">#{job.number}</span></span>{byline && <span className="inbox-row-byline">· {byline}</span>}</span>
-                <span className="inbox-status" data-tone={outcome.tone}>{outcome.label}<small><time dateTime={new Date(job.createdAt).toISOString()}>{shortTime(job.createdAt)}</time></small></span>
+                <span className="inbox-status" data-tone={outcome.tone}>{outcome.label}<small><span className="inbox-pr-state" data-state={pullState}>{pullStateLabel}</span><time dateTime={new Date(job.createdAt).toISOString()}>{shortTime(job.createdAt)}</time></small></span>
               </button>
               <a className="inbox-open-github" href={githubUrl(job)} target="_blank" rel="noreferrer" aria-label={`Open ${job.owner}/${job.repo} pull request ${job.number} on GitHub`}><ExternalIcon /></a>
             </article>;
           })}
-          {!matching.length && <div className="inbox-empty"><strong>No matching pull requests</strong><p>None of the {jobs.length} loaded reviews match{query.trim() ? ` “${query.trim()}”` : " this filter"}.</p><div className="empty-actions"><button className="button" type="button" onClick={() => { setQuery(""); setFilter("all"); }}>Clear search and filters</button>{hasMore && <button className="text-action" type="button" onClick={onLoadMore}>Search older reviews</button>}</div></div>}
+          {!matching.length && <div className="inbox-empty"><strong>No matching pull requests</strong><p>None of the {pullJobs.length} {pullFilter} pull requests match{query.trim() ? ` “${query.trim()}”` : " this filter"}.</p><div className="empty-actions"><button className="button" type="button" onClick={() => { setQuery(""); setFilter("all"); setPullFilter("open"); }}>Clear search and filters</button>{hasMore && <button className="text-action" type="button" onClick={onLoadMore}>Search older reviews</button>}</div></div>}
         </div>
         {hasMore && !(filtered && !matching.length) && <div className="inbox-load-more"><button className="button" type="button" aria-disabled={loadingMore} onClick={() => { if (loadingMore) return; focusRowAt.current = matching.length; onLoadMore(); }}>{loadingMore ? "Loading reviews…" : "Load more reviews"}</button></div>}
         {atWindow && <p className="inbox-window-note">Only the newest {windowLimit} reviews are shown. This inbox is limited to the {windowLimit} newest jobs Convex keeps, so older reviews are not listed here.</p>}
