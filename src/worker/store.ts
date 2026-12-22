@@ -145,7 +145,7 @@ export function clearFilterReason(id: string) {
  * the fixed error code, and `GET /api/history` merges this in for the dashboard.
  */
 export function saveFailureReason(id: string, reason: string) {
-  db().prepare('INSERT OR REPLACE INTO failure_reasons VALUES (?, ?)').run(id, reason.slice(0, 700));
+  db().prepare('INSERT OR REPLACE INTO failure_reasons (id, reason) VALUES (?, ?)').run(id, reason.slice(0, 700));
 }
 
 export function loadFailureReason(id: string) {

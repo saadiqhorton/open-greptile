@@ -11,7 +11,7 @@ vi.mock("./config.ts", async () => {
   return { dataDir: state.dataDir };
 });
 
-const { initializeStore, loadBadge, loadReview, saveBadge } = await import("./store.ts");
+const { initializeStore, loadBadge, loadFailureReason, loadReview, saveBadge, saveFailureReason } = await import("./store.ts");
 const { DatabaseSync } = await import("node:sqlite");
 
 afterAll(async () => {
@@ -52,5 +52,14 @@ describe("stored review migration (P1-05)", () => {
     saveBadge("acme", "app", 7, { verdict: "findings", findings: 2, highest: "P1" });
     expect(loadBadge("ACME", "App", 7)).toEqual({ verdict: "findings", findings: 2, highest: "P1" });
     expect(loadBadge("acme", "app", 8)).toBeUndefined();
+  });
+
+  it("saves failure reasons when an existing database has an additional nullable column", () => {
+    const db = new DatabaseSync(join(state.dataDir, "worker.sqlite"));
+    db.exec("ALTER TABLE failure_reasons ADD COLUMN repo TEXT");
+    db.close();
+
+    saveFailureReason("legacy-job", "provider request timed out");
+    expect(loadFailureReason("legacy-job")).toBe("provider request timed out");
   });
 });
