@@ -358,7 +358,7 @@ test("PR overview shows GitHub details and real review stages before findings ar
   await expect(progress).toHaveCount(0);
 });
 
-test("a running review Live tab streams worker-local model output and stops when done", async ({ page }) => {
+test("a running review Live tab shows reviewer activity and stops when done", async ({ page }) => {
   let running = true;
   let liveHits = 0;
   let livePayload = {
@@ -389,31 +389,16 @@ test("a running review Live tab streams worker-local model output and stops when
   await expect(liveTab).toHaveAttribute("aria-selected", "true");
   const panel = page.locator("#live-panel-demo-1");
   await expect(panel).toBeVisible();
-  await expect(panel.getByRole("heading", { name: "Live model output" })).toBeVisible();
-  await expect(panel.getByText(/worker-local/i).first()).toBeVisible();
+  await expect(panel.getByRole("heading", { name: "Reviewer activity" })).toBeVisible();
   await expect(panel.locator(".live-model-status")).toHaveText("Waiting");
-  await expect(panel.locator(".live-now")).toContainText("stage 4 of 6 · run the ai review");
-  await expect(panel.locator(".live-model-state")).toHaveText("Waiting for the model");
+  await expect(panel.locator(".live-model-state")).toHaveText("Waiting for the reviewer to start");
   await expect(panel.locator(".live-model-state")).toHaveAttribute("role", "status");
 
-  // The default view waits for stable structured draft fields instead of showing raw JSON fragments.
-  livePayload = { ...livePayload, phase: "content", content: '{"summary":"Hel' };
-  await expect(panel.locator(".live-model-state")).toHaveText("Writing the review", { timeout: 3_000 });
-  await expect(panel.locator(".live-model-status")).toHaveText("Drafting");
-  await expect(panel.locator(".live-draft")).toHaveCount(0);
-  await expect(panel.locator(".live-now")).not.toContainText('{"summary"');
-
-  livePayload = { ...livePayload, content: '{"summary":"Retried orders can be charged twice."}' };
+  livePayload = { ...livePayload, phase: "content", content: '{"summary":"Retried orders can be charged twice."}' };
   await expect(panel.locator(".live-draft-summary-text")).toHaveText("Retried orders can be charged twice.", { timeout: 3_000 });
   await expect(panel.locator(".live-model-status")).toHaveText("Drafting");
-  await expect(panel.locator(".live-model-state")).toContainText("Writing the review");
-
-  // Full raw output stays behind a disclosure and is escaped.
-  await expect(panel.locator(".live-raw-body")).toBeHidden();
-  await panel.locator(".live-raw summary").click();
-  await expect(panel.locator(".live-raw-body")).toBeVisible();
-  await expect(panel.locator(".live-raw-text")).toContainText('{"summary":"Retried orders can be charged twice."}');
-  await expect(panel.locator(".live-model-entry")).toHaveCount(0);
+  await expect(panel.locator(".live-model-state")).toContainText("Drafting the review");
+  await expect(panel.locator(".live-raw, .live-raw-text")).toHaveCount(0);
 
   // Keyboard tab navigation includes the Live tab while running.
   const overviewTab = page.getByRole("tab", { name: "PR overview" });

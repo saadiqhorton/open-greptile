@@ -57,6 +57,40 @@ export type ModelTextChannel = "reasoning" | "content";
 
 /** Receives incremental model text. `reset` marks a new attempt (e.g. a schema repair). */
 export type ModelTextCallback = (text: string, reset?: boolean, channel?: ModelTextChannel) => void;
+export type ModelActivityCallback = () => void;
+
+/** Worker-local lifecycle and stream activity for model batches; carries no model text. */
+export interface ModelBatchProgress {
+  total: number;
+  completed: number;
+  active: number;
+}
+
+export type ModelBatchProgressCallback = (progress: ModelBatchProgress) => void;
+
+/** Worker-local, text-free model activity plus structured review artifacts. */
+export interface ReviewerDraftFinding {
+  path: string;
+  line: number;
+  severity: Severity;
+  title: string;
+  body: string;
+  suggestion?: string;
+}
+
+export interface ReviewerProgress {
+  totalFiles: number;
+  /** Changed source paths submitted for review, capped before reaching the dashboard. */
+  files: string[];
+  activeFiles: string[];
+  reviewedFiles: string[];
+  /** Parsed model proposals. They remain unverified until the final review is saved. */
+  draftFindings: ReviewerDraftFinding[];
+  /** Current changed-file patches only, bounded before leaving the review engine. */
+  activeDiffs: Array<{ path: string; diff: string }>;
+}
+
+export type ReviewerProgressCallback = (progress: ReviewerProgress) => void;
 
 export interface ReviewOptions {
   repositoryPath: string;
@@ -69,10 +103,18 @@ export interface ReviewOptions {
   knowledge?: Array<{ title: string; content: string }>;
   ciEvidence?: string;
   extras?: boolean;
+  /** Concurrent bounded model batches. Defaults to two independent review calls. */
+  batchConcurrency?: number;
   /** Optional semantic search, fused with keyword search for review context. */
   semantic?: import("./context.ts").SemanticSearch;
-  /** Receives raw incremental model text from the active review request. */
+  /** Receives raw incremental model text only when this review has one model batch. */
   onModelText?: ModelTextCallback;
+  /** Receives provider stream activity without text for multi-batch reviews. */
+  onModelActivity?: ModelActivityCallback;
+  /** Receives local batch counters and stream activity without model text. */
+  onModelBatchProgress?: ModelBatchProgressCallback;
+  /** Receives file-level activity and parsed draft findings for the worker-local dashboard. */
+  onReviewerProgress?: ReviewerProgressCallback;
   /** Reports how long the engine's own stages took, in milliseconds. */
   record?: (stage: ReviewStage, ms: number) => void;
   signal?: AbortSignal;

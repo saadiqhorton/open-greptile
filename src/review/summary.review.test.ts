@@ -112,4 +112,31 @@ describe("sequence diagram and P-levels on a multi-file review (P1-05, P1-08)", 
     // Extras were not requested, so the model's diagram is not stored either.
     expect(result.diagram).toBeUndefined();
   });
+
+  it("uses the readiness assessment for a complete review with no findings", async () => {
+    const changes = fixture();
+    const model = await ollama({
+      summary: "The changes follow the existing retry pattern.",
+      findings: [], reviewReadiness: 4, diagram: null, draftTests: null,
+    });
+    const result = await runReview({ ...changes, provider: model.provider });
+
+    expect(result).toMatchObject({ verdict: "clean", confidence: 4, findings: [], outsideDiff: [] });
+  });
+
+  it("caps confidence when a model finding cannot be verified", async () => {
+    const changes = fixture();
+    const model = await ollama({
+      summary: "The changes look ready.",
+      findings: [{
+        path: "src/charge.ts", line: 2, side: "RIGHT", severity: "P2", title: "Bad citation",
+        body: "This citation must not be accepted.", evidence: "return key;", category: "logic", nitpick: false,
+        suggestion: null, suggestionIsReplacement: null,
+      }],
+      reviewReadiness: 5, diagram: null, draftTests: null,
+    });
+    const result = await runReview({ ...changes, provider: model.provider });
+
+    expect(result).toMatchObject({ verdict: "incomplete", confidence: 3, findings: [], outsideDiff: [] });
+  });
 });

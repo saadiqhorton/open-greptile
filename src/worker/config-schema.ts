@@ -46,6 +46,15 @@ export function parseReviewMode(value: string | undefined): ReviewMode {
   return value === 'automatic' ? 'automatic' : 'preview';
 }
 
+export function parseReviewBatchWorkers(value: string | undefined): number {
+  const raw = value?.trim() || '2';
+  const workers = Number(raw);
+  if (!Number.isSafeInteger(workers) || workers < 1 || workers > 8) {
+    throw new Error('REVIEW_BATCH_WORKERS must be an integer from 1 to 8.');
+  }
+  return workers;
+}
+
 export const coordinatorSchema = z.object({
   url: z.url(),
   token: z.string().min(32),

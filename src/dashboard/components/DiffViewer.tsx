@@ -179,7 +179,7 @@ export function DiffViewer({ diff, findings, inlineCount, visible, target, onOpe
     <div className="diff-viewer" ref={container}>
       <p className="diff-note">
         {diff.files.length} {diff.files.length === 1 ? "file" : "files"} in this diff
-        {diff.skipped > 0 ? `, ${diff.skipped} changed ${diff.skipped === 1 ? "file" : "files"} outside the review limits` : ""}.
+        {diff.skipped > 0 ? `, ${diff.skipped} changed ${diff.skipped === 1 ? "file" : "files"} outside the review limits of this diff view (reviewed; not shown here)` : ""}.
         {" "}Use the arrow keys to move between files, Enter to jump, and the file header to collapse it.
       </p>
       <div className="diff-layout" style={filePanel.width ? { "--files-width": `${filePanel.width}px` } as CSSProperties : undefined}>

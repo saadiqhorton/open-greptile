@@ -1,20 +1,36 @@
 import type { PullRequestComment, ReviewProgress, ReviewStageName } from "../worker/types";
 export type { PullRequestComment };
 
-export type LiveModelPhase = "waiting" | "reasoning" | "content" | "repairing";
-
 export interface LiveModelSnapshot {
   stage: ReviewStageName;
-  phase: LiveModelPhase;
-  reasoning: string;
+  phase: "waiting" | "content" | "repairing";
   content: string;
   updatedAt: number;
   startedAt: number;
   stageStartedAt: number;
+  lastActivityAt: number;
   attempt?: number;
   repairAttempt: number;
   active: boolean;
   truncated: boolean;
+  /** Legacy internal batch counters. The Live dashboard does not display them. */
+  modelProgress?: { total: number; completed: number; active: number };
+  /** Worker-local file coverage and structured draft output for the active review. */
+  reviewerProgress?: {
+    totalFiles: number;
+    files: string[];
+    activeFiles: string[];
+    reviewedFiles: string[];
+    draftFindings: Array<{
+      path: string;
+      line: number;
+      severity: string;
+      title: string;
+      body: string;
+      suggestion?: string;
+    }>;
+    activeDiffs: Array<{ path: string; diff: string }>;
+  };
 }
 
 export interface Job {
