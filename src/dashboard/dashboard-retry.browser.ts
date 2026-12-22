@@ -24,3 +24,20 @@ test("a review that stopped still shows why it could not complete", async ({ pag
   await page.goto(`/?review=${failed!.id}`);
   await expect(page.getByRole("alert").filter({ hasText: "Review could not complete · provider unavailable" })).toBeVisible();
 });
+
+test("a job whose lease belongs to a stopped worker says Waiting, not Reviewing", async ({ page }) => {
+  await page.route("**/api/history?*", async (route) => {
+    const response = await route.fetch();
+    const history = await response.json();
+    // The inbox shows one row per pull request, from its newest job, so mark every job of demo-1's PR.
+    const target = history.jobs.find((job: { id: string }) => job.id === "demo-1");
+    for (const job of history.jobs) {
+      if (job.repo === target.repo && job.number === target.number) Object.assign(job, { status: "running", attempts: 4, idle: true, reviewId: undefined });
+    }
+    await route.fulfill({ response, json: history });
+  });
+  await page.goto("/?review=demo-1&tab=live");
+  await expect(page.locator("#live-panel-demo-1 .badge").first()).toHaveText("Waiting");
+  await expect(page.locator(".inbox-status").filter({ hasText: "Waiting" })).toHaveCount(1);
+  await expect(page.locator(".inbox-status").filter({ hasText: "Reviewing" })).toHaveCount(0);
+});
