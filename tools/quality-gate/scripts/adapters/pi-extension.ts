@@ -74,7 +74,9 @@ export default function agentVerification(pi: PiApi) {
     }
     const cwd = (ctx && ctx.cwd) || process.cwd()
     const target = path.isAbsolute(input.path) ? input.path : path.resolve(cwd, input.path)
-    const r = runScript(cwd, "protect-tests.sh", ["--", target])
+    // From the repository root, like the gate below: from a subfolder the scripts are not found
+    // (every edit would be blocked) and protect-tests.sh would get the wrong GATE_ROOT.
+    const r = runScript(repoRoot(cwd), "protect-tests.sh", ["--", target])
     if (r.code === 0) return
     if (r.code === 2) return { block: true, reason: r.stderr || "Blocked: protected path" }
     return { block: true, reason: `Blocked: protect-tests.sh could not check this edit (${r.stderr || "exit " + r.code})` }
