@@ -22,7 +22,11 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 project="${SMOKE_PROJECT:-open-greptile-smoke}"
 secret_path=/run/secrets/github_app_key
-url=http://127.0.0.1:4311
+host_port="${DASHBOARD_HOST_PORT:-4311}"
+url="http://127.0.0.1:${host_port}"
+# The worker accepts the in-container dashboard host. The alternate host port
+# is only a local mapping, so preserve that Host header while testing forwarding.
+request_host=127.0.0.1:4311
 
 work="$(mktemp -d)"
 key="$work/github-app.pem"
@@ -41,7 +45,7 @@ pass() { echo "ok: $*"; }
 
 wait_for_dashboard() {
   for _ in $(seq 1 60); do
-    if curl -fsS -o /dev/null "$url/" 2>/dev/null; then return 0; fi
+    if curl -fsS -o /dev/null -H "Host: $request_host" "$url/" 2>/dev/null; then return 0; fi
     sleep 1
   done
   return 1
@@ -88,7 +92,7 @@ trap 'exit 143' TERM
 # The published port is fixed, so a running worker would make this test answer
 # from the wrong process (or fail with EADDRINUSE inside the container).
 if curl -fsS -o /dev/null --max-time 2 "$url/" 2>/dev/null; then
-  fail "something already answers on $url: stop it first (docker compose down, or the demo/local worker on DASHBOARD_PORT 4311)"
+  fail "something already answers on $url: stop it first or set DASHBOARD_HOST_PORT to a free host port"
 fi
 
 # 1. The clean-checkout run: no .env, no key, demo fixtures.
@@ -96,11 +100,11 @@ echo "1/2 dashboard-only demo run: compose.yaml, no .env and no credentials (com
 "${compose_demo[@]}" up -d --build worker
 
 wait_for_dashboard || fail "the demo dashboard did not answer on $url"
-curl -fsS -o "$work/index.html" "$url/" || fail "dashboard did not answer on $url"
+curl -fsS -o "$work/index.html" -H "Host: $request_host" "$url/" || fail "dashboard did not answer on $url"
 grep -qi '<html' "$work/index.html" || fail "dashboard at $url did not serve HTML"
 pass "dashboard answers on $url with no .env and no credentials"
 
-history="$(curl -fsS "$url/api/history")" || fail "/api/history did not answer"
+history="$(curl -fsS -H "Host: $request_host" "$url/api/history")" || fail "/api/history did not answer"
 grep -q '"demo":true' <<<"$history" || fail "worker is not in demo mode: $history"
 pass "worker reports demo mode"
 
@@ -121,7 +125,7 @@ echo "2/2 live override: compose.yaml + compose.live.yaml with a dummy key"
 wait_for_dashboard || fail "the live worker did not answer on $url"
 # A live worker with no dashboard account sends every visit to first-run setup and
 # prints a one-time setup code in its log; the demo would answer the dashboard instead.
-first_visit="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' "$url/")" || fail "the live worker did not answer on $url"
+first_visit="$(curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' -H "Host: $request_host" "$url/")" || fail "the live worker did not answer on $url"
 case "$first_visit" in
   "303 "*/setup) ;;
   *) fail "the live override did not ask for first-run setup (still in demo mode?): $first_visit" ;;

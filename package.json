@@ -19,10 +19,14 @@
     "mcp:worker": "node --env-file-if-exists=.env --experimental-strip-types src/worker/mcp.ts",
     "dev:dashboard": "vite",
     "test:browser": "playwright test --config src/dashboard/playwright.config.ts",
-    "test:docker": "bash scripts/docker-smoke.sh"
+    "test:docker": "bash scripts/docker-smoke.sh",
+    "lint": "oxlint -c .oxlintrc.json src"
   },
   "dependencies": {
     "@convex-dev/mcp": "^0.1.0-alpha.7",
+    "@earendil-works/chord": "1.11.0",
+    "@earendil-works/pi-ai": "1.11.0",
+    "@earendil-works/pi-durable": "1.11.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@octokit/auth-app": "^8.3.1",
     "@octokit/rest": "^22.0.1",
@@ -46,6 +50,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
     "convex-test": "^0.0.75",
+    "oxlint": "^1.99.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.0",
     "vitest": "^5.1.2"

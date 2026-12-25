@@ -199,6 +199,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
           </p>
           {job.errorCode && <p className="message error-message" role="alert">Review could not complete · {job.errorCode.replaceAll("_", " ")}</p>}
           {job.status === "failed" && job.failureReason && <p className="message error-message" role="alert">{job.failureReason}. Fix the configuration and rerun; <code>npm run doctor</code> checks every setting this worker needs.</p>}
+          {review?.durablePreview && <p className="message" role="status">Pi Durable preview. Publishing is disabled for this review.</p>}
           {job.status === "filtered" && <p className="message" role="status"><span className="badge" data-tone="neutral">Filtered</span>{" "}Not reviewed · {job.filterReason ?? "a review filter matched"}. Change <code>.greptile/config.json</code> and rerun to review this pull request.</p>}
         </div>
         <div className="detail-actions">
@@ -207,7 +208,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
           {["completed", "failed", "superseded", "filtered"].includes(job.status) && (
             <button className="button" type="button" onClick={() => void act("rerun")} disabled={pending}>{pending ? "Queuing…" : "Rerun review"}</button>
           )}
-          {job.status === "completed" && !job.reviewId && (job.findingCount ?? 0) > 0 && review && (
+          {job.status === "completed" && !job.reviewId && (job.findingCount ?? 0) > 0 && review && !review.durablePreview && (
             <button className="button primary" type="button" onClick={() => void act("publish")} disabled={pending}>{pending ? "Publishing…" : "Publish review"}</button>
           )}
         </div>

@@ -77,6 +77,12 @@ No TODO or FIXME comments were found in `src/` or `convex/`. The items below are
 - The rule tester reads the policy from the newest reviewed job's head, and fetches the default branch head into the worker's bare clone when the repository has never been reviewed. It still answers `409 preview_unavailable`, now with a worker-side reason, when the default branch cannot be fetched (App not installed, no Contents read).
 - Convex `pullRequests` does not track the current head's draft flag; the draft→ready promotion is a field on the job row, and the promotion-during-preflight race is closed in `finish` rather than by a second lookup.
 
+### Pi Durable review-engine preview (2026-12-22)
+
+Status: opt-in preview only; the existing engine remains the default and nothing here claims Pi is faster or adopted. Worker switch: `REVIEW_ENGINE=pi-durable-preview` together with `MODEL_PROVIDER=opencode` and `OPENCODE_PLAN=go`, which forces `preview` publication, skips semantic indexing and stores `durablePreview: true` on non-comment jobs (`src/worker/jobs.ts`). CLI switch: `npm run review -- --base <sha> --head <sha> --durable-preview [--durable-generation N]`, honoured only for an `opencode`/Go provider (`src/worker/cli.ts`). Sessions and their sqlite call/token ledger live under `DATA_DIR/durable-reviews` and are swept after 30 days (`src/review/durable-retention.ts`).
+
+Publishing a preview review is refused with `409 preview_not_publishable` (`src/worker/main.ts`, `src/worker/store.ts`) and the dashboard disables the action. Limitation: the tool budget is 180000 bytes (`src/review/durable-review.ts`), while the measured replay needs at least 1878071 and 2242732 served diff bytes for PRs #23 and #24, so the large snapshots cannot be covered yet and the rollout decision is undecided.
+
 ## First-run doctor and diagnostics (2026-12-21)
 
 - Status: implemented and independently reviewed 2026-12-18 by Astra 6.3; all six findings were fixed and verified in follow-up commits.

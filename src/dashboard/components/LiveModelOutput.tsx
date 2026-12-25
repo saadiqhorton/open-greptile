@@ -6,6 +6,7 @@ import { buildLiveDraft, formatElapsed, type LiveDraftFinding } from "../live-tr
 
 const POLL_MS = 600;
 const LIVE_DIFF_LIMIT = 12_000;
+const NO_FILES: string[] = [];
 
 function useNow(active: boolean) {
   const [now, setNow] = useState(() => Date.now());
@@ -125,8 +126,8 @@ export function LiveModelOutput({ job, active = true, compact = false }: { job: 
 
   // Only this attempt's start time belongs to the current live snapshot.
   const startedAt = snapshot?.active && snapshot.startedAt > 0 ? snapshot.startedAt : job.updatedAt ?? job.createdAt;
-  const activeFiles = reviewerProgress?.activeFiles ?? [];
-  const reviewedFiles = reviewerProgress?.reviewedFiles ?? [];
+  const activeFiles = reviewerProgress?.activeFiles ?? NO_FILES;
+  const reviewedFiles = reviewerProgress?.reviewedFiles ?? NO_FILES;
   const totalFiles = reviewerProgress?.totalFiles ?? 0;
   const coveredCount = Math.min(totalFiles, new Set(reviewedFiles).size);
   const activeDiff = reviewerProgress?.activeDiffs.find((diff) => activeFiles.includes(diff.path)) ?? reviewerProgress?.activeDiffs[0];

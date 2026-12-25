@@ -46,6 +46,7 @@ export interface Job {
   progress?: ReviewProgress;
   findingCount?: number;
   reviewId?: number;
+  durablePreview?: boolean;
   errorCode?: string;
   title?: string;
   author?: string;
@@ -129,6 +130,7 @@ export interface Review {
   verdict?: string;
   confidence?: number;
   filesReviewed?: number;
+  durablePreview?: boolean;
   unresolved?: ReviewLink[];
   checks?: CheckEvidence[];
   diagram?: string;

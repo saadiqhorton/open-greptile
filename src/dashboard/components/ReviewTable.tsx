@@ -119,7 +119,7 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSele
   const atWindow = jobs.length >= windowLimit;
   const selectedJobs = matching.filter((job) => checked.has(job.id));
   const shownChecked = selectedJobs.length;
-  const publishableJobs = selectedJobs.filter((job) => job.status === "completed" && (job.findingCount ?? 0) > 0 && !job.reviewId);
+  const publishableJobs = selectedJobs.filter((job) => job.status === "completed" && (job.findingCount ?? 0) > 0 && !job.reviewId && !job.durablePreview);
   const filters = [
     { id: "all" as const, label: "All", count: jobs.length },
     { id: "attention" as const, label: "Needs attention", count: attention },

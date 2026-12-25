@@ -14,7 +14,7 @@ import { listJobs, request } from './remote.ts';
 import { errorDetail, redact } from './redact.ts';
 import { answerForReview } from './chat.ts';
 import {
-  clearFailureReason, getKnowledge, getOverview, loadBadge, loadFailureReason, loadFilterReason, loadReview, saveSettings,
+  clearFailureReason, getKnowledge, getOverview, loadBadge, loadFailureReason, loadFilterReason, isDurablePreview, loadReview, saveSettings,
   setKnowledge, settingsFor,
 } from './store.ts';
 import { reviewFiles } from './review-files.ts';
@@ -151,7 +151,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     const enriched = demo ? page : await Promise.all(page.map(async (job, index) => {
       const summary = await pullRequestSummary(job, index < historyPageSize ? 60_000 : 600_000).catch(() => undefined);
       const progress = reviewProgress(job);
-      return { ...job, ...summary, ...(progress ? { progress } : {}) };
+      const durablePreview = job.status === 'completed' && !job.reviewId && (job.findingCount ?? 0) > 0 && isDurablePreview(runKey(job));
+      return { ...job, ...summary, ...(progress ? { progress } : {}), ...(durablePreview ? { durablePreview } : {}) };
     }));
     return respond(res, 200, {
       jobs: enriched, hasMore: jobs.length > limit,
@@ -341,6 +342,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     } else {
       const result = loadReview(runKey(job));
       if (!result) return respond(res, 404, { error: 'review_not_found' });
+      if (result.durablePreview) return respond(res, 409, { error: 'preview_not_publishable' });
       const reviewId = await publishReview(job, result, async () => {
         const fresh = (await history()).find((item) => item.id === id);
         if (!fresh || fresh.generation !== job.generation || fresh.status !== 'completed') throw new WorkerError('job_changed');
