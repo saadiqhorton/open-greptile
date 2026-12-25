@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { errorMessage, githubUrl, request, update } from "../api";
-import type { Finding, Job, Review, ReviewDiff } from "../api";
+import type { Finding, FindingState, Job, MemoryFinding, Review, ReviewDiff } from "../api";
 import { dateFormat } from "../format";
 import { snippetRows, languageForPath } from "../diff";
 import { useHotkeys } from "../hotkeys";
@@ -65,6 +65,8 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
   const [focusedFinding, setFocusedFinding] = useState<number>();
   const [chatPrompt, setChatPrompt] = useState("");
   const [reviewLoadAttempt, setReviewLoadAttempt] = useState(0);
+  /** Finding states by `path:title` lowercased, from the worker's reconciled history. */
+  const [memoryStates, setMemoryStates] = useState<Partial<Record<string, FindingState>>>({});
   const diffRequested = useRef<string | undefined>(undefined);
 
   useEffect(() => {
@@ -111,6 +113,41 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
       if (diffRequested.current === job.id) diffRequested.current = undefined;
     };
   }, [needsDiff, diff, job.id]);
+
+  // Finding states come from the worker's reconciled history. The gate is on findings rather than unresolved
+  // threads because a review whose threads are all resolved is exactly when `Addressed` matters, and the worker
+  // only fills `findingStates` while it is reconciling threads: with nothing unresolved it leaves the map empty,
+  // so the memory list is the only source of the state. A review with no findings has nothing to label and makes
+  // no request; a failed request leaves the cards as they were.
+  const findingCount = (review?.findings.length ?? 0) + (review?.outsideDiff?.length ?? 0);
+  useEffect(() => {
+    if (!findingCount) return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({ owner: job.owner, repo: job.repo });
+    request<{ findings?: MemoryFinding[] }>(`/api/memory?${params}`, { signal: controller.signal })
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        const next: Partial<Record<string, FindingState>> = {};
+        // The worker answers newest first, so the first row for a key is this pull request's
+        // latest state. Keeping it stops an older pull request's `open` row from overwriting a
+        // newer `addressed` one for the same path and title.
+        for (const finding of result.findings ?? []) {
+          const key = `${finding.path}:${finding.title}`.toLowerCase();
+          if (next[key] === undefined) next[key] = finding.state;
+        }
+        setMemoryStates(next);
+      })
+      // The state is an annotation, never a gate: an unavailable memory route leaves the cards unlabelled.
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [findingCount, job.owner, job.repo]);
+
+  // A finding's state is keyed by `path:title` lowercased, the same key the worker uses in `findingStates`.
+  // The review's own map is scoped to this pull request, so it wins over the repository-wide memory list.
+  function stateFor(finding: Finding) {
+    const key = `${finding.path}:${finding.title}`.toLowerCase();
+    return review?.findingStates?.[key] ?? memoryStates[key];
+  }
 
   async function act(action: "publish" | "rerun") {
     setPending(true);
@@ -276,6 +313,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
                 <FindingCard
                   key={`${finding.path}:${finding.line}:${index}`}
                   finding={finding}
+                  state={stateFor(finding)}
                   snippet={(() => { const file = diff?.files.find((entry) => entry.path === finding.path); return file ? snippetRows(file, finding) : undefined; })()}
                   language={languageForPath(finding.path)}
                   onActive={(active) => { if (active) activeCard.current = index; else if (activeCard.current === index) activeCard.current = undefined; }}

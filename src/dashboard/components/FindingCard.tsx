@@ -1,16 +1,26 @@
-import type { Finding } from "../api";
+import type { Finding, FindingState } from "../api";
 import type { DiffRow } from "../diff";
 import { severityLabel } from "../format";
 import { DiffLine } from "./DiffLine";
+
+const stateLabels = {
+  open: "Open",
+  addressed: "Addressed",
+  dismissed: "Dismissed",
+  outdated: "Outdated",
+} satisfies Record<FindingState, string>;
 
 /**
  * One finding, rendered the same way in the findings list and inside its file's diff (P1-03). In the list it
  * carries its own mini diff (`snippet`); anchored under a line of the full diff it does not repeat the code.
  * The actions are optional so an anchored card can offer only what makes sense there. Severity is text, coloured
- * by the `data-severity` attribute; the card is focusable so the F, ⇧C and ⇧S shortcuts can act on it.
+ * by the `data-severity` attribute; the card is focusable so the F, ⇧C and ⇧S shortcuts can act on it. When the
+ * worker reconciled this finding against an earlier revision, `state` adds its state next to the severity.
  */
-export function FindingCard({ finding, outside, id, targeted, snippet, language = "text", onAsk, onCopy, onViewInDiff, onActive }: {
+export function FindingCard({ finding, outside, state, id, targeted, snippet, language = "text", onAsk, onCopy, onViewInDiff, onActive }: {
   finding: Finding;
+  /** How this finding ended up on the pull request: open, addressed, dismissed or outdated. */
+  state?: FindingState;
   /** The finding cites a line the persisted diff does not contain. */
   outside?: boolean;
   id?: string;
@@ -39,6 +49,7 @@ export function FindingCard({ finding, outside, id, targeted, snippet, language 
     >
       <div className="finding-head">
         <span className="sev" data-severity={sev.code}>{sev.code ? `${sev.code} ${sev.word}` : sev.word}</span>
+        {state && <span className="memory-state" data-state={state}>{stateLabels[state]}</span>}
         {outside && <span className="finding-outside">Outside diff</span>}
         <code className="finding-location">{finding.path}:{finding.line}</code>
       </div>

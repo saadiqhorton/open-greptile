@@ -99,6 +99,28 @@ export interface Finding {
   side?: "RIGHT" | "LEFT" | "OUTSIDE";
 }
 
+/** How a finding the bot posted on an earlier revision ended up, as the worker reconciled it. */
+export type FindingState = "open" | "addressed" | "dismissed" | "outdated";
+
+/** One reconciled finding, as `GET /api/memory` reports it, newest first. */
+export interface MemoryFinding {
+  url: string;
+  path: string;
+  title: string;
+  state: FindingState;
+  observedAt: number;
+  severity?: string;
+  category?: string;
+}
+
+/** One statement learned from reactions and finding history, as `GET /api/memory` reports it. */
+export interface LearnedPreference {
+  key: string;
+  statement: string;
+  evidence: number;
+  updatedAt: number;
+}
+
 export interface ReviewDiffFile {
   path: string;
   /** Only set when the file was renamed or copied. */
@@ -135,6 +157,11 @@ export interface Review {
   summary: string;
   findings: Finding[];
   outsideDiff?: Finding[];
+  /**
+   * How earlier revisions' findings ended up, keyed by `${path}:${title}` lowercased. The worker fills it when it
+   * reconciles the bot's posted comments against the current revision; absent when nothing was reconciled.
+   */
+  findingStates?: Record<string, FindingState>;
   verdict?: string;
   confidence?: number;
   filesReviewed?: number;

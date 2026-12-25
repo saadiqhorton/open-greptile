@@ -78,6 +78,54 @@ export interface PullRequestComment {
   state?: string;
 }
 
+/** How a finding the bot posted on an earlier revision ended up (T01). */
+export type FindingState = 'open' | 'addressed' | 'dismissed' | 'outdated';
+
+/** A finding the bot posted before, as reconciled against the current revision. */
+export interface PriorFinding {
+  url: string;
+  path: string;
+  title: string;
+  severity?: string;
+  category?: string;
+  /** GitHub thread `isResolved`. */
+  resolved: boolean;
+  /** The anchored line no longer matches at this head, so the finding moved or went away. */
+  lineChanged: boolean;
+}
+
+/** A finding from an earlier revision joined with the state the worker gave it. */
+export interface FindingStateRow extends PriorFinding {
+  state: FindingState;
+  observedAt: number;
+}
+
+/** One statement learned from reactions and finding history (T03). Worker-only data. */
+export interface LearnedPreference {
+  key: string;
+  statement: string;
+  evidence: number;
+  /** A maintainer wrote or edited this statement, so a review never rewrites it. */
+  manual: boolean;
+  updatedAt: number;
+}
+
+/** A prior finding thread, with the reactions maintainers left on it. */
+export type PriorDiscussionComment = { url: string; title: string; path: string; down: number; up: number };
+
+/** What the worker knows about the bot's earlier findings on a pull request. */
+export interface PriorDiscussion {
+  unresolved: PriorDiscussionComment[];
+  feedback: PriorDiscussionComment[];
+  findings: PriorFinding[];
+  /**
+   * The read from GitHub threw, so the three lists above are empty because they
+   * are unknown, not because the pull request has no earlier findings. The worker
+   * keeps the memory it already has when this is set.
+   */
+  readFailed: boolean;
+}
+
 export type StoredReview = import('../review/index.ts').ReviewResult & {
   /** Prevents the dashboard from publishing an experimental Pi preview run. */
   durablePreview?: true;
