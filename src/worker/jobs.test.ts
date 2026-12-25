@@ -131,6 +131,14 @@ afterEach(() => {
   else process.env.OPENCODE_PLAN = savedEnv.plan;
 });
 
+afterEach(() => {
+  // Leave the durable gate exactly as this file found it for the other suites.
+  if (savedEnv.engine === undefined) delete process.env.REVIEW_ENGINE;
+  else process.env.REVIEW_ENGINE = savedEnv.engine;
+  if (savedEnv.plan === undefined) delete process.env.OPENCODE_PLAN;
+  else process.env.OPENCODE_PLAN = savedEnv.plan;
+});
+
 describe('worker and coordinator boundary', () => {
   it('stores review content on the worker and reports only counts to Convex', async () => {
     await processJob(job);

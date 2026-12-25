@@ -21,7 +21,13 @@ export type { ReviewDiff, ReviewDiffFile } from "./diff.ts";
 export type { SemanticSearch } from "./context.ts";
 
 const MAX_CONTEXT_CHARS = 12000;
-const MAX_REVIEW_BATCH_CHARS = 8000;
+/**
+ * Changed-line characters per model call when the caller sets no batchChars. A
+ * reasoning model's thinking grows faster than its input: measured on DeepSeek V4.1
+ * Flash at low effort, 8,000 characters took 17 s, 24,000 took 66 s and 48,000 took
+ * 197 s. Small batches run in parallel finish sooner than a few large ones.
+ */
+const DEFAULT_REVIEW_BATCH_CHARS = 8_000;
 const MAX_LIVE_ACTIVE_DIFF_BYTES = 12 * 1024;
 // A single source line larger than one request cannot be safely split because
 // model citations must match the complete original line exactly.
@@ -135,7 +141,8 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
     patches.push(patch);
   }
 
-  const { batches, oversizedLines } = reviewBatches(patches);
+  const batchChars = options.batchChars ?? DEFAULT_REVIEW_BATCH_CHARS;
+  const { batches, oversizedLines } = reviewBatches(patches, batchChars);
   const skippedLines = oversizedLines.length;
   skipped += new Set(oversizedLines.map(({ path }) => path)).size;
 
@@ -247,6 +254,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
       totalFiles: changedPaths.length,
       files: changedPaths.slice(0, 300).map((path) => truncateUtf8(path, 512)),
       activeFiles: [...activePaths].map((path) => truncateUtf8(path, 512)),
+      reviewedFileCount: reviewedFiles.length,
       reviewedFiles: reviewedFiles.map((path) => truncateUtf8(path, 512)),
       draftFindings: [...draftFindings.values()]
         .sort((first, second) => severityRank[first.severity] - severityRank[second.severity])
@@ -266,7 +274,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
     try {
       const response = await modelReview(options.provider, JSON.stringify({
       changedLines: batch,
-      patches: batchPatches.filter(({ text }) => text.length <= MAX_REVIEW_BATCH_CHARS)
+      patches: batchPatches.filter(({ text }) => text.length <= batchChars)
         .map(({ file, text }) => ({ path: file.path, diff: text })),
       context: batchContexts[index] ?? [],
       related,
@@ -279,7 +287,9 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
         onModelText: (text, reset, channel) => options.onModelText?.(text, reset, channel),
       } : batches.length > 1 && options.onModelActivity ? {
         onModelText: () => options.onModelActivity?.(),
-      } : {});
+        // Always stream: a streamed call that goes silent is caught as stalled and resent
+        // within 90 s, where a buffered one can only time out after the whole budget.
+      } : { onModelText: () => {} });
       succeeded = true;
       for (const finding of response.findings) {
         const title = finding.title.trim().slice(0, 180);
@@ -319,11 +329,11 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
   };
 }
 
-function reviewBatches(patches: Patch[]): { batches: ChangedLine[][]; oversizedLines: ChangedLine[] } {
+function reviewBatches(patches: Patch[], batchChars: number): { batches: ChangedLine[][]; oversizedLines: ChangedLine[] } {
   const batches: ChangedLine[][] = [];
   const oversizedLines: ChangedLine[] = [];
   let batch: ChangedLine[] = [];
-  let batchChars = 0;
+  let used = 0;
 
   for (const patch of patches) {
     const changed: ChangedLine[] = [
@@ -336,13 +346,13 @@ function reviewBatches(patches: Patch[]): { batches: ChangedLine[][]; oversizedL
         oversizedLines.push(change);
         continue;
       }
-      if (batch.length && batchChars + size > MAX_REVIEW_BATCH_CHARS) {
+      if (batch.length && used + size > batchChars) {
         batches.push(batch);
         batch = [];
-        batchChars = 0;
+        used = 0;
       }
       batch.push(change);
-      batchChars += size;
+      used += size;
     }
   }
   if (batch.length) batches.push(batch);

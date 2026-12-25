@@ -123,10 +123,12 @@ export function updateLiveModelReviewerProgress(key: string, progress: ReviewerP
     activeDiffs.push({ path, diff });
     activeDiffBudget -= pathBytes + diffBytes;
   }
+  const totalFiles = Math.max(0, Math.floor(progress.totalFiles));
   const reviewerProgress: ReviewerProgress = {
-    totalFiles: Math.max(0, Math.floor(progress.totalFiles)),
+    totalFiles,
     files: progress.files.slice(0, 300).map((path) => truncateUtf8(scrubSecrets(path), 512)),
     activeFiles: progress.activeFiles.slice(0, 300).map((path) => truncateUtf8(scrubSecrets(path), 512)),
+    reviewedFileCount: Math.min(totalFiles, Math.max(0, Math.floor(progress.reviewedFileCount))),
     reviewedFiles: progress.reviewedFiles.slice(0, 300).map((path) => truncateUtf8(scrubSecrets(path), 512)),
     draftFindings: progress.draftFindings.slice(0, 5).map((finding) => ({
       path: truncateUtf8(scrubSecrets(finding.path), 512),

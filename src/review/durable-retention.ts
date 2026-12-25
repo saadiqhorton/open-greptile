@@ -27,6 +27,7 @@ export function retentionDays(value: string | undefined): number {
 }
 
 export async function expireDurableReviews(root: string, now = Date.now(), days = defaultRetentionDays) {
+  // A window of 0 keeps every session: the sweep is off, not fast.
   if (days <= 0) return;
   if (now - (lastSweep.get(root) ?? 0) < dayMs) return;
   lastSweep.set(root, now);

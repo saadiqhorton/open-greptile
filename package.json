@@ -9,18 +9,20 @@
   "scripts": {
     "build": "vite build",
     "check": "tsc --noEmit",
+    "lint": "oxlint -c .oxlintrc.json src",
     "test": "vitest run",
     "start": "node --env-file-if-exists=.env --experimental-strip-types src/worker/main.ts",
     "demo:free": "npm run build && node --experimental-strip-types src/worker/main.ts --demo",
     "doctor": "node --env-file-if-exists=.env --experimental-strip-types src/worker/doctor.ts",
+    "status": "node --env-file-if-exists=.env --experimental-strip-types src/worker/status.ts",
     "dashboard:password": "node --experimental-strip-types src/worker/dashboard-password.ts",
     "review": "node --env-file-if-exists=.env --experimental-strip-types src/worker/cli.ts",
     "convex:dev": "convex dev",
     "mcp:worker": "node --env-file-if-exists=.env --experimental-strip-types src/worker/mcp.ts",
     "dev:dashboard": "vite",
     "test:browser": "playwright test --config src/dashboard/playwright.config.ts",
-    "test:docker": "bash scripts/docker-smoke.sh",
-    "lint": "oxlint -c .oxlintrc.json src"
+    "shot": "node --experimental-strip-types src/dashboard/shot.ts",
+    "test:docker": "bash scripts/docker-smoke.sh"
   },
   "dependencies": {
     "@convex-dev/mcp": "^0.1.0-alpha.7",

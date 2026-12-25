@@ -55,7 +55,7 @@ Each ticket is one vertical slice. Backend and frontend are separate tickets.
 
 ### T01 — Track addressed state for past findings (worker)
 
-- Status: todo
+- Status: implemented 2026-12-25, awaiting review
 - Blockers: none
 - Specs to read: spec/00-overview.md; `src/worker/github.ts` (`previousDiscussion`); `src/worker/jobs.ts` (unresolved-thread reconciliation)
 - Layer: backend
@@ -68,7 +68,7 @@ Each ticket is one vertical slice. Backend and frontend are separate tickets.
 
 ### T02 — Show addressed state on findings and inbox (dashboard)
 
-- Status: todo
+- Status: partly implemented 2026-12-25 (finding cards only), awaiting review
 - Blockers: T01
 - Specs to read: spec/00-overview.md; `.agentic/spec/06-ui-design.md`
 - Layer: frontend. Use `.agentic/spec/06-ui-design.md` and the existing finding card styles.
@@ -78,7 +78,7 @@ Each ticket is one vertical slice. Backend and frontend are separate tickets.
 
 ### T03 — Learn per-repo preferences from feedback and addressed history (worker)
 
-- Status: todo
+- Status: implemented 2026-12-25, awaiting review
 - Blockers: T01
 - Specs to read: spec/00-overview.md; `src/worker/store.ts` (`reviewFeedback`); `src/review/policy.ts`
 - Layer: backend
@@ -89,7 +89,7 @@ Each ticket is one vertical slice. Backend and frontend are separate tickets.
 
 ### T04 — Learned memory view, edit, and delete (dashboard)
 
-- Status: todo
+- Status: implemented 2026-12-25, awaiting review
 - Blockers: T03
 - Specs to read: spec/00-overview.md; `.agentic/spec/06-ui-design.md`
 - Layer: frontend
@@ -306,7 +306,7 @@ Each ticket is one vertical slice. Backend and frontend are separate tickets.
 
 ### T25 — Data deletion and retention controls (worker)
 
-- Status: todo
+- Status: implemented 2026-12-25, awaiting review
 - Blockers: none
 - Specs to read: spec/00-overview.md; `src/worker/store.ts`; `src/worker/settings-store.ts`
 - Layer: backend
@@ -337,3 +337,17 @@ What remains:
 Implementation checks: `npm run check`, `npm run lint`, `npm run build` pass; 602 vitest tests pass; `dashboard-memory`, `dashboard-diff` and `dashboard-rendering` pass 27/27. The three screenshot baselines (inbox 375, findings 1440, code 1440) fail with and without this change, so they are not caused by it.
 
 Review status: none. Run `/review-code` before starting the next ticket.
+
+### Earlier handoff
+
+Last agent: planning session (2026-12-21). Wrote the spec, this ledger, and set Active phase to this folder. No ticket implemented yet.
+
+Date: 2026-12-21
+
+What landed: spec/00-overview.md, state.md for this phase.
+
+What remains: all tickets. Start with the first `todo` ticket with no blockers (T08, T10, T17, T19, T22 are unblocked; T01, T03, T04 and T25 closed in the memory pass above). Confirm the five open decisions before starting any blocked ticket.
+
+Implementation checks: none run.
+
+Review status: none.

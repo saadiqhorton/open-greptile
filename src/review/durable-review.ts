@@ -118,6 +118,7 @@ export async function investigateChanges(input: {
     totalFiles: paths.length,
     files: paths.slice(0, 300),
     activeFiles: active ? [active] : [],
+    reviewedFileCount: reviewed.length,
     reviewedFiles: reviewed.slice(0, 300),
     draftFindings: [],
     activeDiffs: [],

@@ -20,6 +20,7 @@ export interface LiveModelSnapshot {
     totalFiles: number;
     files: string[];
     activeFiles: string[];
+    reviewedFileCount: number;
     reviewedFiles: string[];
     draftFindings: Array<{
       path: string;
@@ -46,6 +47,11 @@ export interface Job {
   createdAt: number;
   updatedAt?: number;
   progress?: ReviewProgress;
+  /**
+   * Convex still lists the job as running, but this worker is not reviewing it: the
+   * lease belongs to a worker that stopped, and the job waits to be claimed again.
+   */
+  idle?: boolean;
   findingCount?: number;
   reviewId?: number;
   durablePreview?: boolean;

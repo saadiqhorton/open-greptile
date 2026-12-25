@@ -188,7 +188,8 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
 .inbox-head-row, .inbox-row { display: grid; grid-template-columns: 20px minmax(0, 1fr); column-gap: 10px; padding: 0 12px; align-items: center; }
 .inbox-head-row { height: 28px; flex: none; border-block: 1px solid var(--line); color: var(--text-3); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; }
 .inbox-head-row div { display: grid; grid-template-columns: minmax(0, 1fr) 104px; column-gap: 10px; }
-.inbox-head-row div span:last-child { text-align: right; }
+.inbox-head-row div span { white-space: nowrap; }
+.inbox-head-row div span:last-child { font-size: 10px; letter-spacing: .03em; text-align: right; }
 .inbox-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; background: var(--canvas); }
 .row-check { appearance: none; width: 14px; height: 14px; min-height: 0; margin: 0; padding: 0; border: 1px solid var(--line-strong); border-radius: 3px; background: transparent; cursor: pointer; }
 .row-check:checked { border-color: var(--text-2); background: var(--text-2) center / 10px no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' fill='none' stroke='%230a0a0b' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 5.2l2 2L8 3'/%3E%3C/svg%3E"); }

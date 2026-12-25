@@ -18,7 +18,8 @@ import { repoKey, type FindingState, type Job, type LearnedPreference, type Prio
 import { derivePreferences, type DerivedPreference } from '../review/preferences.ts';
 import { retentionDays } from '../review/durable-retention.ts';
 import { appendLiveModelText, clearLiveModel, recordLiveModelActivity, setLiveModelStage, startLiveModel, updateLiveModelBatchProgress, updateLiveModelReviewerProgress } from './live-model.ts';
-import { parseReviewBatchWorkers } from './config-schema.ts';
+import { parseReviewBatchChars, parseReviewBatchWorkers } from './config-schema.ts';
+import { leaseHeartbeat } from './lease-heartbeat.ts';
 
 const relatedSchema = z.record(z.string(), z.array(z.object({ label: z.string(), repositoryPath: z.string(), ref: z.string().optional() })).max(4));
 const relatedRepositories = relatedSchema.parse(JSON.parse(process.env.REVIEW_RELATED_REPOS_JSON ?? '{}'));
@@ -144,7 +145,10 @@ export async function processJob(job: Job) {
     if (controller.signal.aborted) throw new WorkerError('job_changed');
     await request('renew', lease);
   };
-  const heartbeat = setInterval(() => void renew().catch(() => controller.abort()), 25_000);
+  const stopHeartbeat = leaseHeartbeat(renew, (code) => {
+    console.error(`Review of ${label} stopped: its coordinator lease could not be renewed (${code}). Another claim will run it again.`);
+    controller.abort();
+  });
   try {
     const settings = settingsFor(job.owner, job.repo);
     const providerName = settings.provider ?? defaultProvider;
@@ -228,6 +232,11 @@ export async function processJob(job: Job) {
       if (learningsAt >= 0) knowledge.splice(learningsAt, 1);
       else knowledge.pop();
     }
+    // `leaseHeartbeat` renews on an interval, but a heartbeat that has not fired
+    // yet is not proof the lease is still ours: a fetched snapshot only shows the
+    // coordinator accepted a claim at some earlier moment. Renew explicitly before
+    // committing to the model run so a lease lost mid-review is caught here rather
+    // than after the work.
     if (durablePreview) await renew();
     const result = await runReview({
       ...snapshot, provider, signal: controller.signal,
@@ -245,6 +254,7 @@ export async function processJob(job: Job) {
       relatedRepositories: relatedRepositories[repoKey(job.owner, job.repo)] ?? [],
       extras: process.env.REVIEW_EXTRAS === 'true',
       batchConcurrency: parseReviewBatchWorkers(process.env.REVIEW_BATCH_WORKERS),
+      batchChars: parseReviewBatchChars(process.env.REVIEW_BATCH_CHARS),
       onModelText: (text, reset, channel) => appendLiveModelText(key, text, reset === true, job.attempts, channel),
       onModelActivity: () => recordLiveModelActivity(key),
       onModelBatchProgress: (batchProgress) => updateLiveModelBatchProgress(key, batchProgress),
@@ -264,6 +274,8 @@ export async function processJob(job: Job) {
       ...result, ...(durablePreview ? { durablePreview: true } : {}),
       unresolved: previousDiscussion.unresolved.map(({ path, title, url }) => ({ path, title, url })), checks,
     };
+    // As above: the interval heartbeat may not have fired since the review began,
+    // so renew immediately before the save rather than trusting a stale lease.
     await renew();
     saveReview(key, finalReview);
     // After the save the review's own findings are what this run posts. Their
@@ -336,7 +348,7 @@ export async function processJob(job: Job) {
       console.error(`Worker could not report the failed review of ${label}. Check the coordinator connection.`);
     }
   } finally {
-    clearInterval(heartbeat);
+    stopHeartbeat();
     if (activeReviews.get(key) === active) activeReviews.delete(key);
     activeForPull.delete(controller);
     if (!activeForPull.size) activeReviewControllers.delete(pullKey(job));

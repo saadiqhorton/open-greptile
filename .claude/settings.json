@@ -1,5 +1,42 @@
 {
+  "env": {
+    "ALLOW_PROTECTED_TEST_EDITS": "1"
+  },
   "enabledPlugins": {
     "agentic-engineering@saadiqhorton-plugins": true
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/tools/quality-gate/scripts/adapters/claude-protect.sh"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "GATE_ROOT=\"$CLAUDE_PROJECT_DIR\" \"$CLAUDE_PROJECT_DIR\"/tools/quality-gate/scripts/check-worktree.sh --fix"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/tools/quality-gate/scripts/adapters/stop-gate.sh claude",
+            "timeout": 600
+          }
+        ]
+      }
+    ]
   }
 }

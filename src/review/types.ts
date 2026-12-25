@@ -2,12 +2,32 @@ import type { ReviewDiff } from "./diff.ts";
 import type { Severity } from "./severity.ts";
 import type { SummarySettings } from "./summary.ts";
 
+/**
+ * How hard a reasoning model thinks before it answers. Sent only where the provider
+ * accepts it; `undefined` sends nothing and leaves the provider's default (often high).
+ */
+export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high" | "max";
+
+/** Output limits shared by the HTTP providers that accept them. */
+interface ModelLimits {
+  /** Sent as reasoning_effort (Chat Completions) or reasoning.effort (Responses). */
+  reasoningEffort?: ReasoningEffort;
+  /** Caps reasoning plus answer tokens, so a runaway answer stops instead of running for minutes. */
+  maxOutputTokens?: number;
+  /**
+   * How long a streamed call may send nothing before it is abandoned and sent once more.
+   * Only for hosted APIs, whose streams start within seconds; local servers can be
+   * silent for minutes while they load a model or read a long prompt.
+   */
+  stallMs?: number;
+}
+
 export type Provider =
   | { kind: "codex-agent" | "claude-code"; model?: string }
   | { kind: "ollama"; model: string; baseUrl?: string; apiKey?: string }
-  | { kind: "openai" | "anthropic"; model: string; baseUrl?: string; apiKey?: string }
+  | ({ kind: "openai" | "anthropic"; model: string; baseUrl?: string; apiKey?: string } & ModelLimits)
   /** Any server with OpenAI's Chat Completions API (LM Studio, llama.cpp, vLLM): its base URL ends in /v1, and the key is optional. */
-  | { kind: "openai-compatible"; model: string; baseUrl: string; apiKey?: string; headers?: Record<string, string> };
+  | ({ kind: "openai-compatible"; model: string; baseUrl: string; apiKey?: string; headers?: Record<string, string> } & ModelLimits);
 
 export interface SourceLocation {
   path: string;
@@ -88,6 +108,8 @@ export interface ReviewerProgress {
   /** Changed source paths submitted for review, capped before reaching the dashboard. */
   files: string[];
   activeFiles: string[];
+  /** Exact count, independent of the bounded list of reviewed paths. */
+  reviewedFileCount: number;
   reviewedFiles: string[];
   /** Parsed model proposals. They remain unverified until the final review is saved. */
   draftFindings: ReviewerDraftFinding[];
@@ -123,6 +145,12 @@ export interface ReviewOptions {
   extras?: boolean;
   /** Concurrent bounded model batches. Defaults to two independent review calls. */
   batchConcurrency?: number;
+  /**
+   * Most changed-line characters in one model call. Defaults to 8,000: a reasoning
+   * model thinks disproportionately longer on larger inputs, so more batches in
+   * parallel beat fewer large ones.
+   */
+  batchChars?: number;
   /** Optional semantic search, fused with keyword search for review context. */
   semantic?: import("./context.ts").SemanticSearch;
   /** Receives raw incremental model text only when this review has one model batch. */

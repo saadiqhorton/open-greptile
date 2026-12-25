@@ -27,6 +27,8 @@ export type NitpickLevel = "off" | "low" | "high";
 
 const settings = z.object({
   ignorePatterns: z.string().max(10_000).optional(),
+  /** Open Greptile only: false reviews lockfiles, snapshots and generated files too. */
+  defaultIgnores: z.boolean().optional(),
   strictness: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
   instructions: z.string().max(4000).optional(),
   disabledRules: z.array(z.string()).max(64).optional(),
@@ -64,6 +66,20 @@ const references = z.object({
 });
 
 type Settings = z.infer<typeof settings>;
+
+/**
+ * Files no reviewer reads line by line: lockfiles, snapshots, minified bundles, source
+ * maps and vendored or built output. Other PR reviewers skip these by default, and on
+ * this project's own PRs they were sent to the model chunk by chunk. A repository can
+ * re-include one with `!pattern` in ignorePatterns, or turn the list off with
+ * `"defaultIgnores": false`.
+ */
+export const DEFAULT_IGNORE_PATTERNS = [
+  "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb",
+  "Cargo.lock", "Gemfile.lock", "poetry.lock", "uv.lock", "Pipfile.lock", "composer.lock", "go.sum", "flake.lock", "skills-lock.json",
+  "*.snap", "__snapshots__/", "*.min.js", "*.min.css", "*.map", "*.generated.*",
+  "node_modules/", "vendor/", "dist/",
+].join("\n");
 type ScopedConfig = {
   source: string;
   settings: Settings;
@@ -82,6 +98,31 @@ async function readJSON<T>(repository: Repository, entry: BlobEntry, schema: z.Z
   }
 }
 
+/** Root-anchored .agents/skills and .claude/skills patterns for each skill a skills-lock.json lists. */
+export function installedSkillPatterns(text: string): string {
+  let names: string[] = [];
+  try {
+    const parsed = JSON.parse(text) as { skills?: Record<string, unknown> };
+    names = parsed && typeof parsed.skills === "object" && parsed.skills ? Object.keys(parsed.skills) : [];
+  } catch {
+    return "";
+  }
+  // Only plain names become patterns, so a crafted key cannot widen the match.
+  return names.filter((name) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name))
+    .flatMap((name) => [`/.agents/skills/${name}`, `/.claude/skills/${name}`]).join("\n");
+}
+
+/** Patterns from .gitattributes lines that set linguist-generated (not -linguist-generated or =false). */
+export function generatedPatterns(text: string): string {
+  const patterns: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const [pattern, ...attributes] = line.trim().split(/\s+/);
+    if (!pattern || pattern.startsWith("#")) continue;
+    if (attributes.some((attribute) => attribute === "linguist-generated" || attribute === "linguist-generated=true")) patterns.push(pattern);
+  }
+  return patterns.join("\n");
+}
+
 function directories(path: string): string[] {
   const result = [posix.dirname(path)];
   while (result.at(-1) !== ".") result.push(posix.dirname(result.at(-1)!));
@@ -95,6 +136,15 @@ function matches(path: string, scope: string[] | undefined): boolean {
 export class ReviewPolicy {
   private readonly configs = new Map<string, ScopedConfig>();
   private readonly files = new Map<string, z.infer<typeof references>["files"]>();
+  private readonly defaults = ignore().add(DEFAULT_IGNORE_PATTERNS);
+  /** Paths the repository marks `linguist-generated` in its root .gitattributes. */
+  private generated = ignore();
+  /**
+   * Agent skill packs a skills CLI installed, as listed in the base revision's
+   * skills-lock.json: upstream copies, like vendor/. On this project they were 84% of
+   * one PR's changed lines. Read from the base so a PR cannot hide its own code here.
+   */
+  private installedSkills = ignore();
 
   async load(repository: Repository, tree: Map<string, BlobEntry>): Promise<void> {
     const folderScopes = new Set<string>();
@@ -113,9 +163,15 @@ export class ReviewPolicy {
           this.configs.set(scope, {
             source: path,
             settings: parsed,
-            matcher: parsed.ignorePatterns === undefined ? undefined : ignore().add(parsed.ignorePatterns),
+            // The defaults go first in the same matcher, so `!pattern` can re-include one.
+            matcher: parsed.ignorePatterns === undefined ? undefined
+              : ignore().add(parsed.defaultIgnores === false ? "" : DEFAULT_IGNORE_PATTERNS).add(parsed.ignorePatterns),
           });
         }
+      } else if (path === "skills-lock.json" && entry.size <= 256 * 1024) {
+        this.installedSkills = ignore().add(installedSkillPatterns(await repository.blob(entry) ?? ""));
+      } else if (path === ".gitattributes" && entry.size <= 64 * 1024) {
+        this.generated = ignore().add(generatedPatterns(await repository.blob(entry) ?? ""));
       } else if (/(?:^|\/)\.greptile\/files\.json$/.test(path)) {
         const parsed = await readJSON(repository, entry, references);
         if (parsed) this.files.set(posix.dirname(posix.dirname(path)), parsed.files);
@@ -124,11 +180,16 @@ export class ReviewPolicy {
   }
 
   allowed(path: string): boolean {
-    for (const dir of directories(path).reverse()) {
+    const scopes = directories(path).reverse();
+    // The nearest config that says anything about the defaults decides whether they apply.
+    const explicit = scopes.map((dir) => this.configs.get(dir)?.settings.defaultIgnores).find((value) => value !== undefined);
+    const useDefaults = explicit !== false;
+    if (useDefaults && (this.generated.ignores(path) || this.installedSkills.ignores(path))) return false;
+    for (const dir of scopes) {
       const matcher = this.configs.get(dir)?.matcher;
       if (matcher) return !matcher.ignores(posix.relative(dir, path));
     }
-    return true;
+    return !(useDefaults && this.defaults.ignores(path));
   }
 
   /**

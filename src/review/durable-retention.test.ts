@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { expireDurableReviews, retentionDays } from "./durable-retention.ts";
+import { defaultRetentionDays, expireDurableReviews, retentionDays } from "./durable-retention.ts";
 
 const dayMs = 86_400_000;
 const roots: string[] = [];
@@ -120,6 +120,18 @@ describe("expireDurableReviews", () => {
 
     expect(await exists(join(directory, "session.sqlite"))).toBe(true);
     expect((await stat(join(directory, "session.budget.sqlite"))).isFile()).toBe(true);
+  });
+
+  it("reclaims a session older than the default window but keeps one inside it", async () => {
+    const parent = await root();
+    const now = Date.now();
+    const stale = await session(parent, sessionName("c1"), (defaultRetentionDays + 1) * dayMs);
+    const fresh = await session(parent, sessionName("c2"), (defaultRetentionDays - 1) * dayMs);
+
+    await expireDurableReviews(parent, now);
+
+    expect(await exists(stale)).toBe(false);
+    expect(await exists(join(fresh, "session.sqlite"))).toBe(true);
   });
 
   it("removes nothing when retention is disabled", async () => {
