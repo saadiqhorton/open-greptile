@@ -28,7 +28,7 @@ Each ticket is one vertical slice. Backend and frontend are separate tickets.
 | ID | Title | Status | Blockers | Specs to read | Layer |
 | --- | --- | --- | --- | --- | --- |
 | T01 | Track addressed state for past findings (worker) | implemented 2026-12-25, awaiting review | — | spec/00-overview.md | backend |
-| T02 | Show addressed state on findings and inbox (dashboard) | partly implemented 2026-12-25 (finding cards only; inbox count deferred), awaiting review | T01 | spec/00-overview.md | frontend |
+| T02 | Show addressed state on findings and inbox (dashboard) | implemented 2026-12-25 (finding cards); inbox count still deferred | T01 | spec/00-overview.md | frontend |
 | T03 | Learn per-repo preferences from feedback and addressed history (worker) | implemented 2026-12-25, awaiting review | T01 | spec/00-overview.md | backend |
 | T04 | Learned memory view, edit, and delete (dashboard) | implemented 2026-12-25, awaiting review | T03 | spec/00-overview.md | frontend |
 | T05 | Suggest rules from recurring human PR comments (worker) | todo | T03 | spec/00-overview.md | backend |
@@ -68,13 +68,13 @@ Each ticket is one vertical slice. Backend and frontend are separate tickets.
 
 ### T02 — Show addressed state on findings and inbox (dashboard)
 
-- Status: partly implemented 2026-12-25 (finding cards only), awaiting review
+- Status: implemented 2026-12-25 for finding cards; the inbox count is still deferred
 - Blockers: T01
 - Specs to read: spec/00-overview.md; `.agentic/spec/06-ui-design.md`
 - Layer: frontend. Use `.agentic/spec/06-ui-design.md` and the existing finding card styles.
 - Acceptance criteria:
   - [x] Finding cards show open, addressed, dismissed, or outdated.
-  - [ ] Browser test covers each state. (Deferred: the memory panel test covers `Addressed`; a per-state card test is still missing.)
+  - [x] Browser test covers each state. `dashboard-memory.browser.ts` renders all four chips and asserts the label and `data-state` of each; the case fails when the chip is removed.
 
 ### T03 — Learn per-repo preferences from feedback and addressed history (worker)
 
@@ -334,9 +334,9 @@ What remains:
 - T02's inbox-level "N addressed" indicator was deferred: the inbox has no `/api/memory` fetch, and adding one would cost a request on every inbox load.
 - No per-state card browser test yet; the memory panel test asserts `Addressed` only.
 
-Implementation checks: `npm run check`, `npm run lint`, `npm run build` pass; 602 vitest tests pass; `dashboard-memory`, `dashboard-diff` and `dashboard-rendering` pass 27/27. The three screenshot baselines (inbox 375, findings 1440, code 1440) fail with and without this change, so they are not caused by it.
+Implementation checks after the review fixes: `npm run check`, `npm run lint` and `npm run build` pass; 1068 vitest tests pass; the memory browser suite passes 11/11. The three screenshot baselines (inbox 375, findings 1440, code 1440) fail with and without this change, so they are not caused by it.
 
-Review status: none. Run `/review-code` before starting the next ticket.
+Review status: reviewed by Greptile across three passes on PR #27 (0/5 → 5/5) and one on PR #29 (5/5). Nine code findings were fixed: sticky manual preferences with deletion tombstones, `pending:` rows replaced by their real discussion URL, the memory fetch gated on findings rather than unresolved threads, the keyword index and its WAL sidecars removed with repository data, the retention read honouring `REVIEW_RETENTION_DAYS`, non-ASCII preference keys editable, memory kept when the GitHub thread read fails, and a finding's state read from its own pull request's newest row. One claim was rejected with evidence: `npm run lint` exists on both sides of the merge.
 
 ### Earlier handoff
 

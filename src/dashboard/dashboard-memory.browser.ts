@@ -268,6 +268,51 @@ test("a finding re-flagged by a later review shows the newer state", async ({ pa
   await expect(card.locator(".memory-state")).toHaveText("Open");
 });
 
+test("each finding state has its own chip", async ({ page, request }) => {
+  // T02: open, addressed, dismissed and outdated must each render, with the state carried
+  // for the stylesheet. The demo review has one finding, so the stub expands it to four.
+  const base = await (await request.get("/api/reviews/demo-1")).json() as { findings: Array<Record<string, unknown>> };
+  const sample = base.findings[0];
+  expect(sample, "the demo review has a finding to copy").toBeTruthy();
+  const states = ["open", "addressed", "dismissed", "outdated"] as const;
+  const findings = states.map((state, index) => ({
+    ...sample, title: `${sample.title} (${state})`, path: `src/orders/reconcile-${index}.ts`,
+  }));
+
+  await stubResolvedReview(page, (patched) => ({ ...patched, findings }));
+  await page.route("**/api/memory**", async (route) => {
+    await route.fulfill({ json: { preferences: [], findings: findings.map((finding, index) => ({
+      url: `https://github.com/northstar/web-console/pull/88#c${index}`,
+      path: finding.path, title: finding.title, state: states[index], observedAt: 4000 - index * 1000,
+    })) } });
+  });
+
+  await page.goto("/?review=demo-1");
+  const cards = page.locator(".findings .finding-card");
+  await expect(cards).toHaveCount(4);
+  const labels = ["Open", "Addressed", "Dismissed", "Outdated"];
+  for (const index of labels.keys()) {
+    await expect(cards.nth(index).locator(".memory-state")).toHaveText(labels[index]!);
+    await expect(cards.nth(index).locator(".memory-state")).toHaveAttribute("data-state", states[index]!);
+  }
+});
+
+test("a finding with no recorded state renders no chip", async ({ page, request }) => {
+  const review = await (await request.get("/api/reviews/demo-1")).json() as { findings: Array<{ path: string; title: string }> };
+  const finding = review.findings[0];
+  expect(finding, "the demo review has a finding").toBeTruthy();
+
+  await stubResolvedReview(page, (patched) => patched);
+  await page.route("**/api/memory**", async (route) => {
+    await route.fulfill({ json: { preferences: [], findings: [] } });
+  });
+
+  await page.goto("/?review=demo-1");
+  const card = page.locator(".findings .finding-card").first();
+  await expect(card).toContainText(finding.title);
+  await expect(card.locator(".memory-state")).toHaveCount(0);
+});
+
 test("a review with no findings makes no memory request", async ({ page }) => {
   const memoryRequests: string[] = [];
   await stubResolvedReview(page, (review) => ({ ...review, verdict: "clean", findings: [], outsideDiff: [] }));
