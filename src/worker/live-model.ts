@@ -49,7 +49,8 @@ function scrubSecrets(text: string) {
     value = value.split(secret).join(`[redacted ${name}]`);
   }
   return value
-    .replace(/gh[sour]_[A-Za-z0-9]{16,}/g, '[redacted github token]')
+    .replace(/gh[pousr]_[A-Za-z0-9]{16,}/g, '[redacted github token]')
+    .replace(/github_pat_[A-Za-z0-9_]{20,}/g, '[redacted github token]')
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '[redacted private key]');
 }
 

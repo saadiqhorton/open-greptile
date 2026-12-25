@@ -210,7 +210,9 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
 .inbox-row-top time { display: none; }
 .inbox-row-byline { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .inbox-status { grid-area: status; display: grid; justify-items: end; align-content: center; gap: 1px; color: var(--text-2); font-size: 12px; text-align: right; white-space: nowrap; }
-.inbox-status small { color: var(--text-3); font: 400 11px var(--mono); }
+.inbox-status small { display: flex; align-items: center; justify-content: flex-end; gap: 6px; color: var(--text-3); font: 400 11px var(--mono); }
+.inbox-pr-state { font: 400 9px var(--mono); text-transform: uppercase; letter-spacing: .04em; }
+.inbox-pr-state[data-state="merged"] { color: var(--ok); }
 .inbox-status[data-tone="success"] { color: var(--ok); }
 .inbox-status[data-tone="error"] { color: var(--err); }
 .inbox-status[data-tone="attention"] { color: var(--p1); }

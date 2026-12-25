@@ -109,6 +109,43 @@ test("renders review details without document overflow on mobile", async ({ page
   expect(layout).toBe(viewport);
 });
 
+test("filters merged pull requests without replacing the review outcome", async ({ page }) => {
+  await page.route("**/api/history*", async (route) => {
+    const response = await route.fetch();
+    const history = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...history,
+        jobs: history.jobs.map((job: { id: string; status?: string; findingCount?: number; reviewId?: number }) => ({
+          ...job,
+          ...(job.id === "demo-0" ? { status: "completed", findingCount: 3, reviewId: undefined } : {}),
+          pullState: job.id === "demo-0" ? "merged" : job.id === "demo-1" ? "closed" : "open",
+        })),
+      },
+    });
+  });
+
+  await page.goto("/");
+  const open = page.getByRole("button", { name: /^Open/ });
+  const closed = page.getByRole("button", { name: /^Closed/ });
+  await expect(open).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: /northstar\/billing #142/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /northstar\/web-console #91/ })).toBeVisible();
+
+  await closed.click();
+  await expect(closed).toHaveAttribute("aria-pressed", "true");
+  await expect(open).toHaveAttribute("aria-pressed", "false");
+  const mergedRow = page.locator(".inbox-row").filter({ hasText: "#142" });
+  await expect(mergedRow).toContainText("Merged");
+  await expect(mergedRow).toContainText("3 findings");
+  await mergedRow.getByRole("button").click();
+  await expect(page.getByRole("button", { name: "Rerun review" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Publish review" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /northstar\/web-console #91/ })).toHaveCount(0);
+  await expect(page.locator(".inbox-row").filter({ hasText: "#88" })).toContainText("Closed");
+});
+
 test("shows live merge checks, prior findings, and safe GitHub links", async ({ page }) => {
   await page.route("**/api/reviews/demo-1", async (route) => {
     const response = await route.fetch();

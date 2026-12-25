@@ -9,6 +9,8 @@ export interface MergeStatus {
   author?: string | { login: string; avatarUrl?: string };
   authorAvatarUrl?: string;
   state: string;
+  mergedAt?: string | null;
+  updatedAt?: string | null;
   draft: boolean;
   mergeable: boolean | null;
   mergeState: string;
@@ -66,7 +68,8 @@ export function MergeStatusPanel({ job, review, status: controlled, onStatus }: 
   const checks = status?.checks ?? review?.checks ?? [];
   const failed = checks.filter((check) => check.conclusion === "failure" || check.conclusion === "cancelled" || check.conclusion === "timed_out");
   const waiting = checks.filter((check) => check.status !== "completed");
-  const mergeLabel = status?.state === "closed" ? "Closed"
+  const mergeLabel = status?.state === "closed" && status.mergedAt ? "Merged"
+    : status?.state === "closed" ? "Closed"
     : status?.draft ? "Draft pull request"
       : status?.mergeState === "dirty" ? "Merge conflict"
         : status?.mergeable === false ? "Not mergeable"

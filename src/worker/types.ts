@@ -1,6 +1,7 @@
 export type Mode = 'preview' | 'automatic';
 export type ProviderName = 'ollama' | 'openai' | 'anthropic' | 'openai-compatible' | 'opencode' | 'codex-agent' | 'claude-code';
 export type ReviewStageName = 'fetch' | 'preflight' | 'index' | 'model' | 'save' | 'publish';
+export type PullRequestState = 'open' | 'closed' | 'merged';
 
 export interface ReviewProgress {
   stage: ReviewStageName;
@@ -14,10 +15,13 @@ export interface Job {
   generation: number;
   owner: string;
   repo: string;
+  repositoryId?: number;
   number: number;
   head: string;
+  sourceAt?: number;
   installationId: number;
   status: string;
+  pullState?: PullRequestState;
   createdAt: number;
   updatedAt?: number;
   attempts?: number;

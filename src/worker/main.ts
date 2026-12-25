@@ -8,7 +8,7 @@ import { demoJobs, demoPolicy, demoReview, demoTimings } from './demo.ts';
 import { badgeFacts, BadgeCache, renderBadge, reviewJobFor } from './badge.ts';
 import { defaultBranchHead, forgetInstalledRepositories, installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, WorkerError } from './github.ts';
 import { repositoryPolicy as policyForRepository } from './policy-source.ts';
-import { reviewProgress, runKey, runWorker } from './jobs.ts';
+import { cancelActiveReviewForPull, reviewProgress, runKey, runWorker } from './jobs.ts';
 import { liveModelSnapshotForJob } from './live-model.ts';
 import { listJobs, request } from './remote.ts';
 import { errorDetail, redact } from './redact.ts';
@@ -18,7 +18,7 @@ import {
   setKnowledge, settingsFor,
 } from './store.ts';
 import { reviewFiles } from './review-files.ts';
-import { receiveWebhook } from './webhook.ts';
+import { projectClosedStatus, projectOpenStatus, receiveWebhook } from './webhook.ts';
 import { parseBody, rawBody, respond } from './http-util.ts';
 import { configuredEmbedder } from './semantic.ts';
 import { slowReviewMs, summarizeTimings, timingStats } from './timings.ts';
@@ -149,10 +149,46 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     const page = jobs.slice(0, limit);
     // Older pages change rarely, so their PR summaries are cached longer to bound GitHub API use while polling.
     const enriched = demo ? page : await Promise.all(page.map(async (job, index) => {
-      const summary = await pullRequestSummary(job, index < historyPageSize ? 60_000 : 600_000).catch(() => undefined);
+      const summaryTtl = index < historyPageSize ? 60_000 : 600_000;
+      let summary = await pullRequestSummary(job, summaryTtl).catch(() => undefined);
+      if (summary && summary.lifecycle.pullState !== (job.pullState ?? 'open')) {
+        summary = await pullRequestSummary(job, summaryTtl, true).catch(() => undefined);
+      }
+      let pullState = job.pullState ?? 'open';
+      let mergedAt: string | null = null;
+      let cancelledByLifecycle = false;
+      if (summary?.lifecycle.pullState === pullState) mergedAt = summary.lifecycle.mergedAt ?? null;
+      if (summary && summary.lifecycle.pullState !== pullState) {
+        if (summary.lifecycle.pullState === 'open' && (job.pullState === 'closed' || job.pullState === 'merged')) {
+          const reopened = projectOpenStatus(job, summary.lifecycle);
+          if (reopened) {
+            const result = await request<{ ok: boolean }>('enqueue', reopened).catch(() => ({ ok: false }));
+            if (result.ok) { pullState = 'open'; mergedAt = null; }
+          }
+        } else if (summary.lifecycle.pullState !== 'open') {
+          const closed = projectClosedStatus(job, summary.lifecycle);
+          if (closed) {
+            const result = await request<{ ok: boolean }>('close', closed).catch(() => ({ ok: false }));
+            if (result.ok) {
+              pullState = summary.lifecycle.pullState;
+              mergedAt = summary.lifecycle.mergedAt ?? null;
+              cancelledByLifecycle = job.status === 'queued' || job.status === 'running';
+              cancelActiveReviewForPull(closed.repositoryId, closed.number);
+            }
+          }
+        }
+      }
       const progress = reviewProgress(job);
+      const { lifecycle, ...summaryFields } = summary ?? {};
       const durablePreview = job.status === 'completed' && !job.reviewId && (job.findingCount ?? 0) > 0 && isDurablePreview(runKey(job));
-      return { ...job, ...summary, ...(progress ? { progress } : {}), ...(durablePreview ? { durablePreview } : {}) };
+      return {
+        ...job,
+        ...(summary ? summaryFields : {}),
+        ...(lifecycle ? { pullState, mergedAt } : {}),
+        ...(cancelledByLifecycle ? { status: 'cancelled', updatedAt: Date.now() } : {}),
+        ...(progress ? { progress } : {}),
+        ...(durablePreview ? { durablePreview } : {}),
+      };
     }));
     return respond(res, 200, {
       jobs: enriched, hasMore: jobs.length > limit,
@@ -251,7 +287,15 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
         ], checkedAt: Date.now(), demo: true,
       });
     }
-    return respond(res, 200, await pullMergeStatus(job));
+    const status = await pullMergeStatus(job);
+    if (job.pullState !== 'closed' && job.pullState !== 'merged') {
+      const closed = projectClosedStatus(job, status);
+      if (closed) {
+        const result = await request<{ ok: boolean }>('close', closed).catch(() => ({ ok: false }));
+        if (result.ok) cancelActiveReviewForPull(closed.repositoryId, closed.number);
+      }
+    }
+    return respond(res, 200, status);
   }
   if (method === 'POST' && path.startsWith('/api/reviews/') && path.endsWith('/tour')) {
     const id = path.slice('/api/reviews/'.length, -'/tour'.length);
@@ -319,6 +363,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     if (demo) {
       const job = demoJobs.find((item) => item.id === id);
       if (!job) return respond(res, 404, { error: 'job_not_found' });
+      if (job.pullState === 'closed' || job.pullState === 'merged') return respond(res, 409, { error: 'pull_request_closed' });
       job.status = 'queued';
       job.updatedAt = Date.now();
       job.errorCode = undefined;
@@ -336,7 +381,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   if (method === 'POST' && path === '/api/publish') {
     const { id } = await parseBody(req, idSchema);
     const job = (await history()).find((item) => item.id === id && item.status === 'completed');
-    if (!job || !job.findingCount) return respond(res, 409, { error: 'job_changed' });
+    if (!job || !job.findingCount || job.pullState === 'closed' || job.pullState === 'merged') return respond(res, 409, { error: 'job_changed' });
     if (demo) {
       job.reviewId = 5000;
     } else {

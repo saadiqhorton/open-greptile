@@ -1,4 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { currentPullLifecycle, invalidatePullRequestSummary } from './github.ts';
+import { cancelActiveReviewForPull } from './jobs.ts';
 import { request } from './remote.ts';
 
 const maxWebhookBytes = 1_048_576;
@@ -15,10 +17,23 @@ type Projection = {
   number: number;
   head: string;
   sourceAt: number;
+  reopened?: true;
   /** True when the pull request is a draft. The worker decides whether to review it (P2-04). */
   draft?: true;
   commentId?: number;
   parentCommentId?: number;
+};
+
+type ClosedProjection = {
+  installationId: number;
+  repositoryId: number;
+  owner: string;
+  repo: string;
+  number: number;
+  head: string;
+  sourceAt: number;
+  mergedAt?: number;
+  authoritative?: true;
 };
 
 function object(value: unknown): Record<string, unknown> | undefined {
@@ -67,6 +82,7 @@ export function projectEvent(raw: unknown, allowedInstallationId: number, reply 
   // (P2-04). Without `reviewDrafts` it finishes as `filtered` without a review.
   const metadata: Projection = {
     installationId, repositoryId, owner, repo, number, head, sourceAt,
+    ...(action === 'reopened' && !reply ? { reopened: true as const } : {}),
     ...(pull.draft === true ? { draft: true as const } : {}),
   };
   if (!reply) return metadata;
@@ -79,6 +95,67 @@ export function projectEvent(raw: unknown, allowedInstallationId: number, reply 
     typeof association !== 'string' || !trustedAssociations.has(association) ||
     object(comment?.user)?.type !== 'User') return null;
   return { ...metadata, commentId, parentCommentId };
+}
+
+export function projectClosedEvent(raw: unknown, allowedInstallationId: number): ClosedProjection | null {
+  const payload = object(raw);
+  const pull = object(payload?.pull_request);
+  const repository = object(payload?.repository);
+  const owner = object(repository?.owner)?.login;
+  const repo = repository?.name;
+  const installationId = object(payload?.installation)?.id;
+  const repositoryId = repository?.id;
+  const number = payload?.number;
+  const head = object(pull?.head)?.sha;
+  const sourceAt = typeof pull?.updated_at === 'string' ? Date.parse(pull.updated_at) : NaN;
+  const mergedAt = typeof pull?.merged_at === 'string' ? Date.parse(pull.merged_at) : undefined;
+
+  if (payload?.action !== 'closed' || pull?.state !== 'closed' ||
+    installationId !== allowedInstallationId || !positiveInteger(installationId) ||
+    !positiveInteger(repositoryId) || !positiveInteger(number) ||
+    typeof owner !== 'string' || !githubName.test(owner) || typeof repo !== 'string' || !githubName.test(repo) || repo === '.' || repo === '..' ||
+    typeof head !== 'string' || !validSha.test(head) || !Number.isFinite(sourceAt) ||
+    (mergedAt !== undefined && !Number.isFinite(mergedAt))) return null;
+
+  return {
+    installationId, repositoryId, owner, repo, number, head, sourceAt,
+    ...(mergedAt === undefined ? {} : { mergedAt }),
+  };
+}
+
+/** Reconcile an already-closed PR from the dashboard's live GitHub status response. */
+export function projectClosedStatus(
+  job: { installationId: number; repositoryId?: number; owner: string; repo: string; number: number },
+  status: { state: string; headSha: string; updatedAt?: string | null; mergedAt?: string | null },
+): ClosedProjection | null {
+  const sourceAt = typeof status.updatedAt === 'string' ? Date.parse(status.updatedAt) : NaN;
+  const mergedAt = typeof status.mergedAt === 'string' ? Date.parse(status.mergedAt) : undefined;
+  if (status.state !== 'closed' || !positiveInteger(job.installationId) || !positiveInteger(job.repositoryId) ||
+    !positiveInteger(job.number) || !githubName.test(job.owner) || !githubName.test(job.repo) || job.repo === '.' || job.repo === '..' ||
+    !validSha.test(status.headSha) || !Number.isFinite(sourceAt) ||
+    (mergedAt !== undefined && !Number.isFinite(mergedAt))) return null;
+  return {
+    installationId: job.installationId, repositoryId: job.repositoryId, owner: job.owner, repo: job.repo, number: job.number,
+    head: status.headSha, sourceAt, authoritative: true,
+    ...(mergedAt === undefined ? {} : { mergedAt }),
+  };
+}
+
+/** Reconcile a previously closed PR that GitHub now reports as open. */
+export function projectOpenStatus(
+  job: { installationId: number; repositoryId?: number; owner: string; repo: string; number: number; pullState?: string },
+  status: { state: string; headSha: string; updatedAt?: string | null; draft?: boolean },
+): Projection | null {
+  const sourceAt = typeof status.updatedAt === 'string' ? Date.parse(status.updatedAt) : NaN;
+  if (status.state !== 'open' || !positiveInteger(job.installationId) || !positiveInteger(job.repositoryId) ||
+    !positiveInteger(job.number) || !githubName.test(job.owner) || !githubName.test(job.repo) ||
+    job.repo === '.' || job.repo === '..' || !validSha.test(status.headSha) || !Number.isFinite(sourceAt)) return null;
+  return {
+    installationId: job.installationId, repositoryId: job.repositoryId, owner: job.owner, repo: job.repo,
+    number: job.number, head: status.headSha, sourceAt,
+    ...(job.pullState === 'closed' || job.pullState === 'merged' ? { reopened: true as const } : {}),
+    ...(status.draft === true ? { draft: true as const } : {}),
+  };
 }
 
 export async function receiveWebhook(input: {
@@ -102,7 +179,28 @@ export async function receiveWebhook(input: {
   } catch {
     return { status: 400 as const };
   }
+  if (input.event === 'pull_request') {
+    const closed = projectClosedEvent(raw, input.allowedInstallationId);
+    if (closed) {
+      invalidatePullRequestSummary(closed.owner, closed.repo, closed.number);
+      let result = await request<{ ok: boolean }>('close', closed);
+      if (!result.ok) {
+        const current = await currentPullLifecycle(closed.installationId, closed.owner, closed.repo, closed.number).catch(() => undefined);
+        if (!current) return { status: 503 as const };
+        if (current.state === 'open') return { status: 204 as const };
+        const verified = projectClosedStatus(closed, current);
+        if (!verified) return { status: 503 as const };
+        result = await request<{ ok: boolean }>('close', verified).catch(() => ({ ok: false }));
+        if (!result.ok) return { status: 503 as const };
+      }
+      if (result.ok) cancelActiveReviewForPull(closed.repositoryId, closed.number);
+      return { status: 204 as const };
+    }
+  }
   const projection = projectEvent(raw, input.allowedInstallationId, input.event === 'pull_request_review_comment');
-  if (projection) await request('enqueue', projection);
+  if (projection) {
+    if (input.event === 'pull_request') invalidatePullRequestSummary(projection.owner, projection.repo, projection.number);
+    await request('enqueue', projection);
+  }
   return { status: 204 as const };
 }

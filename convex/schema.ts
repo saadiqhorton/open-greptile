@@ -7,6 +7,7 @@ export const jobStatus = v.union(
   v.literal("completed"),
   v.literal("failed"),
   v.literal("superseded"),
+  v.literal("cancelled"),
   // A per-PR filter or the draft opt-in skipped the review (P2-03, P2-04).
   v.literal("filtered"),
 );
@@ -75,11 +76,16 @@ export const pullIdentity = {
   number: v.number(),
 };
 
+export const pullRequestState = v.union(v.literal("open"), v.literal("closed"), v.literal("merged"));
+
 export default defineSchema({
   pullRequests: defineTable({
     ...pullIdentity,
     head: v.string(),
     sourceAt: v.number(),
+    state: v.optional(pullRequestState),
+    mergedAt: v.optional(v.number()),
+    reopenedAt: v.optional(v.number()),
   }).index("by_repositoryId_and_number", ["repositoryId", "number"]),
   reviewJobs: defineTable({
     ...pullIdentity,
@@ -107,5 +113,6 @@ export default defineSchema({
   })
     .index("by_repositoryId_and_number_and_head_and_commentId", ["repositoryId", "number", "head", "commentId"])
     .index("by_repositoryKey_and_number_and_commentId", ["repositoryKey", "number", "commentId"])
-    .index("by_status_and_availableAt", ["status", "availableAt"]),
+    .index("by_status_and_availableAt", ["status", "availableAt"])
+    .index("by_repositoryId_and_number_and_status", ["repositoryId", "number", "status"]),
 });
