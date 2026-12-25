@@ -27,6 +27,9 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        # shell: bash runs with pipefail, so a failed git diff fails the step instead of
+        # handing the guard an empty list, which it would pass.
+        shell: bash
         run: git diff --name-only --no-renames -z "$BASE_SHA" "$HEAD_SHA" | tools/quality-gate/scripts/protect-tests.sh --stdin0
 
       - uses: actions/setup-node@v5

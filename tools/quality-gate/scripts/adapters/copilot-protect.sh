@@ -35,9 +35,10 @@ for k in path filePath file_path; do
   [ -n "$FILE" ] && break
 done
 
+# An allowed path does not end the check: the same arguments can also carry a
+# patch that touches a protected file.
 if [ -n "$FILE" ]; then
-  if MSG=$("$HERE/../protect-tests.sh" -- "$FILE" 2>&1); then exit 0; fi
-  deny "$MSG"
+  MSG=$("$HERE/../protect-tests.sh" -- "$FILE" 2>&1) || deny "$MSG"
 fi
 
 PATCH=""

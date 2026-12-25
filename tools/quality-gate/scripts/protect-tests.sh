@@ -58,7 +58,13 @@ resolve_path() {
       ''|.) continue ;;
       ..) cur=${cur%/*}; continue ;;
     esac
-    if [ -L "$cur/$part" ] && [ "$hops" -lt 40 ]; then
+    if [ -L "$cur/$part" ]; then
+      # Past 40 hops the rest cannot be resolved; refuse rather than treat the
+      # link as a plain folder, which could let a protected target through.
+      if [ "$hops" -ge 40 ]; then
+        echo "protect-tests: too many symbolic links resolving $target" >&2
+        return 1
+      fi
       hops=$((hops+1))
       link=$(readlink "$cur/$part")
       case "$link" in
@@ -274,7 +280,11 @@ for p in "${PATHS[@]}"; do
     "$ROOT_REAL"/*) lex=${lex#"$ROOT_REAL"/} ;;
   esac
   # Physical form: symlinks resolved before .. is applied.
-  real=$(resolve_path "$abs")
+  if ! real=$(resolve_path "$abs"); then
+    echo "Protected path: $orig (its symbolic links could not be resolved). Ask the user before changing it." >&2
+    blocked=1
+    continue
+  fi
   resolved=$real
   case "$real" in
     "$ROOT_REAL"/*) resolved=${real#"$ROOT_REAL"/} ;;

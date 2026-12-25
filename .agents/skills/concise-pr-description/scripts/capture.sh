@@ -261,6 +261,8 @@ render_ansi() {  # $1 ansi file, $2 png out
     warn "rendering without colors (install freeze+rsvg-convert, or aha+Chrome, for color)"
     # pass the text inline: many ImageMagick policies block label:@file
     txt=$(sed "s/$(printf '\033')\[[0-9;?]*[A-Za-z]//g" "$ansi" | sed 's/\\/\\\\/g; s/%/%%/g')
+    # A leading @ makes ImageMagick read label text from that file; escape it.
+    case "$txt" in @*) txt="\\$txt" ;; esac
     im -background '#1e1f29' -fill '#f8f8f2' -font DejaVu-Sans-Mono -pointsize "$((FONT*SCALE))" \
       -bordercolor '#1e1f29' "label:$txt" -border $((12*SCALE)) "$png" 2>/dev/null \
       || im -background '#1e1f29' -fill '#f8f8f2' -pointsize "$((FONT*SCALE))" -bordercolor '#1e1f29' "label:$txt" -border $((12*SCALE)) "$png" 2>/dev/null

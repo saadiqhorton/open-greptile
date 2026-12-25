@@ -485,6 +485,20 @@ case "$(git config --file "$COMMON/config" --get core.bare)" in
   *) bad "pre-push: shared config core.bare changed" "$(git config --file "$COMMON/config" --get core.bare)" ;;
 esac
 
+echo "# review findings: copilot patch and symlink fallback"
+cd "$REPO" || exit 1
+CP_IN='{"toolName":"edit","toolArgs":{"path":"src/index.ts","patch":"*** Begin Patch\n*** Update File: tests/a.test.ts\n@@\n-test a\n+x\n*** End Patch"}}'
+expect_out "copilot: an allowed path does not skip a patch that edits a test" '"deny"' \
+  bash -c "printf '%s' '$CP_IN' | '$A/copilot-protect.sh'"
+expect_no_out "copilot: an allowed path with no patch is still allowed" \
+  bash -c "printf '%s' '{\"toolName\":\"edit\",\"toolArgs\":{\"path\":\"src/index.ts\"}}' | '$A/copilot-protect.sh'"
+SL="$TMP/symlinks"; mkdir -p "$SL"
+prev="$REPO/tests/a.test.ts"
+for i in $(seq 1 41); do ln -s "$prev" "$SL/l$i"; prev="$SL/l$i"; done
+# Hide realpath and python3 so the bash fallback resolver runs, as on a machine without them.
+expect_exit "protect: past 40 symlink hops the fallback resolver blocks instead of allowing" 2 \
+  bash -c 'realpath() { return 1; }; python3() { return 1; }; export -f realpath python3; cd "$1" && "$2" "$3"' _ "$REPO" "$P" "$SL/l41"
+
 echo
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

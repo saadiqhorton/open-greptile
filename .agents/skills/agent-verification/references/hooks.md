@@ -69,6 +69,7 @@ Use this everywhere, and always where a harness cannot block edits before they h
    The pre-commit hook only slows the agent down: the agent can set `ALLOW_PROTECTED_TEST_EDITS=1` or commit with `--no-verify`, and an agent that never commits never hits it.
 2. **CI always runs the gate and the protected-path check** on every pull request, both as required checks. The protected-path check is not optional: the agent can skip the local pre-commit hook with `--no-verify`, by unsetting `core.hooksPath`, or by setting `ALLOW_PROTECTED_TEST_EDITS=1`. In CI, list the files the PR changes against its base, renames split, and pass them to the guard:
    ```bash
+   set -o pipefail  # a failed git diff must fail the check, not pass an empty list
    git fetch origin "$BASE_REF"
    # --stdin0 reads NUL-separated paths, so a file named --help or --staged is
    # checked as a path. (`--` before the paths works too.)
