@@ -127,20 +127,26 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
     request<{ findings?: MemoryFinding[] }>(`/api/memory?${params}`, { signal: controller.signal })
       .then((result) => {
         if (controller.signal.aborted) return;
+        // The list covers the whole repository and arrives newest first. A row belongs to this pull
+        // request when its discussion URL names it, or when it is one of this run's `pending:` rows.
+        // The newest row of this pull request wins, so a re-flagged finding shows the state the
+        // latest review gave it; a row from another pull request is only a fallback, because an
+        // unrelated `open` must not relabel a finding this one resolved.
+        const own = new RegExp(`/pull/${job.number}(?:[/?#]|$)|^pending:[^#]*#${job.number}:`, 'i');
         const next: Partial<Record<string, FindingState>> = {};
-        // The worker answers newest first, so the first row for a key is this pull request's
-        // latest state. Keeping it stops an older pull request's `open` row from overwriting a
-        // newer `addressed` one for the same path and title.
+        const fallback: Partial<Record<string, FindingState>> = {};
         for (const finding of result.findings ?? []) {
           const key = `${finding.path}:${finding.title}`.toLowerCase();
-          if (next[key] === undefined) next[key] = finding.state;
+          const target = own.test(finding.url) ? next : fallback;
+          if (target[key] === undefined) target[key] = finding.state;
         }
+        for (const [key, state] of Object.entries(fallback)) next[key] ??= state;
         setMemoryStates(next);
       })
       // The state is an annotation, never a gate: an unavailable memory route leaves the cards unlabelled.
       .catch(() => undefined);
     return () => controller.abort();
-  }, [findingCount, job.owner, job.repo]);
+  }, [findingCount, job.owner, job.repo, job.number]);
 
   // A finding's state is keyed by `path:title` lowercased, the same key the worker uses in `findingStates`.
   // The review's own map is scoped to this pull request, so it wins over the repository-wide memory list.
