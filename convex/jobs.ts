@@ -14,7 +14,7 @@ async function jobView(ctx: QueryCtx | MutationCtx, job: Job, leased = false) {
   const {
     _id, owner, repo, number, head, installationId, status, createdAt, updatedAt,
     attempts, generation, findingCount, severityCounts, reviewId, errorCode, lease, repositoryId,
-    commentId, parentCommentId, draft,
+    commentId, parentCommentId, draft, flowcheckStatus, flowcheckFlowCount, flowcheckPassedCount,
   } = job;
   const pull = await ctx.db.query("pullRequests")
     .withIndex("by_repositoryId_and_number", (q) => q.eq("repositoryId", repositoryId).eq("number", number))
@@ -28,6 +28,9 @@ async function jobView(ctx: QueryCtx | MutationCtx, job: Job, leased = false) {
     ...(commentId === undefined ? {} : { commentId, parentCommentId }),
     ...(reviewId === undefined ? {} : { reviewId }),
     ...(errorCode === undefined ? {} : { errorCode }),
+    ...(flowcheckStatus === undefined ? {} : { flowcheckStatus }),
+    ...(flowcheckFlowCount === undefined ? {} : { flowcheckFlowCount }),
+    ...(flowcheckPassedCount === undefined ? {} : { flowcheckPassedCount }),
     ...(leased && lease ? { lease } : {}),
   };
 }
@@ -280,6 +283,9 @@ export const finish = internalMutation({
     severityCounts: v.optional(severityCounts),
     reviewId: v.optional(v.number()),
     errorCode: v.optional(errorCodeValidator),
+    flowcheckStatus: v.optional(v.union(v.literal("passed"), v.literal("failed"), v.literal("error"), v.literal("skipped"))),
+    flowcheckFlowCount: v.optional(v.number()),
+    flowcheckPassedCount: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const now = Date.now();
@@ -306,6 +312,11 @@ export const finish = internalMutation({
       severityCounts: status === "completed" ? args.severityCounts : undefined,
       reviewId: status === "completed" ? args.reviewId : undefined,
       errorCode: args.errorCode,
+      // Written on every finish. A rerun that does not run Flowcheck clears the previous run's values,
+      // because patch removes a field that is set to undefined (as with lease above).
+      flowcheckStatus: args.flowcheckStatus,
+      flowcheckFlowCount: args.flowcheckFlowCount,
+      flowcheckPassedCount: args.flowcheckPassedCount,
     });
     return true;
   },

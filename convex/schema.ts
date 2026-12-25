@@ -110,6 +110,10 @@ export default defineSchema({
     severityCounts: v.optional(severityCounts),
     reviewId: v.optional(v.number()),
     errorCode: v.optional(errorCodeValidator),
+    // Flowcheck run counts and status only. Evidence and findings stay on the worker.
+    flowcheckStatus: v.optional(v.union(v.literal("passed"), v.literal("failed"), v.literal("error"), v.literal("skipped"))),
+    flowcheckFlowCount: v.optional(v.number()),
+    flowcheckPassedCount: v.optional(v.number()),
   })
     .index("by_repositoryId_and_number_and_head_and_commentId", ["repositoryId", "number", "head", "commentId"])
     .index("by_repositoryKey_and_number_and_commentId", ["repositoryKey", "number", "commentId"])

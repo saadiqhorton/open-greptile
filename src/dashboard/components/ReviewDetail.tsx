@@ -16,6 +16,7 @@ import { Markdown } from "./Markdown";
 import { ReviewExtras } from "./ReviewExtras";
 import { ReviewOverview } from "./ReviewOverview";
 import { LiveReviewPanel } from "./LiveReviewPanel";
+import { FlowcheckPanel } from "./FlowcheckPanel";
 
 const reviewTabs = [
   ["overview", "PR overview"],
@@ -24,6 +25,23 @@ const reviewTabs = [
   ["tour", "Tour"],
   ["chat", "Chat"],
 ] as const;
+
+// Flowcheck is optional. A worker without it answers 404 for its runs route, and the panel is then
+// left out entirely. Any other answer (or a network error) keeps the panel, which shows its own error.
+function useFlowcheckAvailable(job: Job, enabled: boolean): boolean {
+  const [available, setAvailable] = useState<boolean>();
+  useEffect(() => {
+    setAvailable(undefined);
+    if (!enabled) return;
+    const controller = new AbortController();
+    const query = new URLSearchParams({ owner: job.owner, repo: job.repo, number: String(job.number) });
+    fetch(`/api/flowcheck/runs?${query.toString()}`, { headers: { Accept: "application/json" }, signal: controller.signal })
+      .then((response) => { if (!controller.signal.aborted) setAvailable(response.status !== 404); })
+      .catch(() => { if (!controller.signal.aborted) setAvailable(true); });
+    return () => controller.abort();
+  }, [enabled, job.owner, job.repo, job.number]);
+  return available === true;
+}
 
 export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setActiveTab, file, line, onOpenFinding }: {
   job: Job;
@@ -34,6 +52,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
   file?: string;
   line?: number;
   onOpenFinding: (review: string, file: string, line?: number) => void;
+  /** The base commit of the pull request. Optional: the Flowcheck panel is shown only when it is known. */
 }) {
   const [review, setReview] = useState<Review>();
   const [diff, setDiff] = useState<ReviewDiff>();
@@ -201,6 +220,8 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
     setFocusedFinding(index);
     setChatPrompt("");
   };
+  const flowcheckAvailable = useFlowcheckAvailable(job, Boolean(review));
+
   useHotkeys((key) => {
     if (key === "h" || key === "l") {
       if (tabs.length < 2) return false;
@@ -304,6 +325,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
               ))}
             </ul>
             <ReviewExtras review={review} />
+            {flowcheckAvailable && <FlowcheckPanel owner={job.owner} repo={job.repo} number={job.number} head={job.head} />}
           </section>
           <section className="diff-panel" id={`diff-panel-${job.id}`} role="tabpanel" aria-labelledby={`diff-tab-${job.id}`} tabIndex={0} hidden={activeTab !== "diff"}>
             {diffError && <p className="message error-message" role="alert">{diffError}</p>}

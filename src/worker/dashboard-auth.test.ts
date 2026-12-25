@@ -45,6 +45,10 @@ function call(port: number, path: string, options: { method?: string; headers?: 
   });
 }
 
+// Every worker this file starts. A test that times out can leave its worker running; the
+// file-level afterAll below stops whatever is still up, so the next run starts on a quiet machine.
+const spawnedWorkers = new Set<ChildProcess>();
+
 async function startWorker(env: Record<string, string>, reuseDataDir?: string, waitFor: string[] = []) {
   const port = await freePort();
   const dataDir = reuseDataDir ?? mkdtempSync(join(tmpdir(), 'og-auth-'));
@@ -59,6 +63,8 @@ async function startWorker(env: Record<string, string>, reuseDataDir?: string, w
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  spawnedWorkers.add(child);
+  child.once('exit', () => spawnedWorkers.delete(child));
   let output = '';
   await new Promise<void>((resolveReady, reject) => {
     const timer = setTimeout(() => reject(new Error(`worker did not start:\n${output}`)), 20_000);
@@ -96,6 +102,10 @@ function signedWebhook(port: number, body: string, signature?: string) {
     body,
   });
 }
+
+afterAll(() => {
+  for (const child of spawnedWorkers) child.kill('SIGKILL');
+});
 
 describe('dashboard sign-in gate', () => {
   let worker: Awaited<ReturnType<typeof startWorker>> | undefined;

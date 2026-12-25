@@ -869,3 +869,61 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
 .policy-samples li:last-child { border-bottom: 0; }
 .policy-samples li > span:last-child { color: var(--text-2); }
 .policy-comment { margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); color: var(--code-text); font: 400 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* ---------------------------------------------------------------------------
+   Flowcheck panel (src/dashboard/components/FlowcheckPanel.tsx). .flowcheck-* classes only.
+   Uses the :root tokens above; no new colours. Works at 390 px with no page scroll.
+   --------------------------------------------------------------------------- */
+.flowcheck-panel { min-width: 0; display: grid; gap: 12px; padding: 16px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--panel); color: var(--text); font-size: 13px; }
+.flowcheck-header { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.flowcheck-title { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.flowcheck-title h3 { margin: 0; color: var(--text); font-size: 14px; font-weight: 600; letter-spacing: -.01em; }
+.flowcheck-status { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border: 1px solid var(--line-strong); border-radius: var(--r); color: var(--text-2); font-size: 12px; font-weight: 500; line-height: 1.4; white-space: nowrap; }
+.flowcheck-status::before { width: 6px; height: 6px; border-radius: var(--r); background: currentColor; content: ""; }
+.flowcheck-status[data-status="passed"] { color: var(--ok); }
+.flowcheck-status[data-status="failed"], .flowcheck-status[data-status="error"] { color: var(--err); }
+.flowcheck-status[data-status="running"] { color: var(--run); }
+.flowcheck-status[data-status="skipped"], .flowcheck-status[data-status="none"] { color: var(--text-3); }
+.flowcheck-summary, .flowcheck-loading { margin: 0; color: var(--text-2); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.flowcheck-loading { color: var(--text-3); font-size: 12px; }
+.flowcheck-error { margin: 0; padding: 8px 12px; border: 1px solid var(--line-strong); border-radius: var(--r); color: var(--err); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.flowcheck-flows { display: grid; margin: 0; padding: 0; border-top: 1px solid var(--line); list-style: none; }
+.flowcheck-flow { min-width: 0; display: grid; gap: 6px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.flowcheck-flow:last-child { border-bottom: 0; }
+.flowcheck-flow-head { min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.flowcheck-flow-title { min-width: 0; color: var(--text); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.flowcheck-flow-result { color: var(--text-3); font-size: 12px; font-weight: 600; }
+.flowcheck-flow-result[data-status="passed"] { color: var(--ok); }
+.flowcheck-flow-result[data-status="failed"], .flowcheck-flow-result[data-status="error"] { color: var(--err); }
+.flowcheck-flow-result[data-status="running"] { color: var(--run); }
+.flowcheck-flow-meta { color: var(--text-3); font-family: var(--mono); font-size: 12px; }
+.flowcheck-flow-message { margin: 0; color: var(--text-2); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.flowcheck-evidence { min-width: 0; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+.flowcheck-evidence-other { padding-top: 10px; border-top: 1px solid var(--line); }
+.flowcheck-artifact { min-width: 0; margin: 0; display: grid; gap: 4px; max-width: 100%; }
+.flowcheck-artifact-caption { display: flex; flex-wrap: wrap; gap: 4px 8px; color: var(--text-3); font-size: 12px; overflow-wrap: anywhere; }
+.flowcheck-artifact-caption a, .flowcheck-artifact-link { color: var(--text-2); font-size: 12px; overflow-wrap: anywhere; text-underline-offset: 2px; }
+.flowcheck-artifact-link { max-width: 100%; display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.flowcheck-artifact-link span { color: var(--text-3); }
+.flowcheck-video { width: min(100%, 320px); max-height: 200px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--canvas); }
+.flowcheck-candidates { min-width: 0; display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.flowcheck-candidates h4 { margin: 0; color: var(--text); font-size: 13px; font-weight: 600; letter-spacing: -.01em; }
+.flowcheck-candidate-list { display: grid; margin: 0; padding: 0; list-style: none; }
+.flowcheck-candidate { min-width: 0; display: grid; gap: 6px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.flowcheck-candidate:last-child { border-bottom: 0; }
+.flowcheck-candidate-head { min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.flowcheck-steps { min-width: 0; color: var(--text-2); font-size: 12px; }
+.flowcheck-steps summary { max-width: 100%; color: var(--text-2); font-size: 12px; font-weight: 500; cursor: pointer; }
+.flowcheck-steps summary:hover { color: var(--text); }
+.flowcheck-step-list { display: grid; gap: 4px; margin: 6px 0 0; padding-left: 20px; line-height: 1.45; overflow-wrap: anywhere; }
+.flowcheck-step-kind { color: var(--text-3); font-family: var(--mono); font-size: 11px; }
+.flowcheck-candidate-actions { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.flowcheck-approval { color: var(--text-3); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.flowcheck-approval[data-state="approved"] { color: var(--ok); }
+.flowcheck-approval[data-state="failed"] { color: var(--err); }
+
+@media (max-width: 420px) {
+  .flowcheck-panel { padding: 12px; }
+  .flowcheck-header .button { width: 100%; }
+  .flowcheck-candidate-actions .button { width: 100%; }
+}
