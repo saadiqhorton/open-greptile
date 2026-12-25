@@ -247,6 +247,27 @@ test("another pull request's open finding does not relabel a resolved one here",
   await expect(card.locator(".memory-state")).toHaveText("Addressed");
 });
 
+test("a finding re-flagged by a later review shows the newer state", async ({ page, request }) => {
+  // #88 resolved this finding, then a later review of #88 flagged the same path and title again
+  // and recorded it open under a `pending:` row. The newest row of this pull request wins.
+  const review = await (await request.get("/api/reviews/demo-1")).json() as { findings: Array<{ path: string; title: string }> };
+  const finding = review.findings[0];
+  expect(finding, "the demo review has a finding to label").toBeTruthy();
+
+  await stubResolvedReview(page, (patched) => patched);
+  await page.route("**/api/memory**", async (route) => {
+    await route.fulfill({ json: { preferences: [], findings: [
+      { url: "pending:northstar/web-console#88:src/a.ts:Bad total", path: finding.path, title: finding.title, state: "open", observedAt: 3000 },
+      { url: "https://github.com/northstar/web-console/pull/88#c1", path: finding.path, title: finding.title, state: "addressed", observedAt: 1000 },
+    ] } });
+  });
+
+  await page.goto("/?review=demo-1");
+  const card = page.locator(".findings .finding-card").first();
+  await expect(card).toContainText(finding.title);
+  await expect(card.locator(".memory-state")).toHaveText("Open");
+});
+
 test("a review with no findings makes no memory request", async ({ page }) => {
   const memoryRequests: string[] = [];
   await stubResolvedReview(page, (review) => ({ ...review, verdict: "clean", findings: [], outsideDiff: [] }));

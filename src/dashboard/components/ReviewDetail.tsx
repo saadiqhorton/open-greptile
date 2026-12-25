@@ -127,11 +127,12 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
     request<{ findings?: MemoryFinding[] }>(`/api/memory?${params}`, { signal: controller.signal })
       .then((result) => {
         if (controller.signal.aborted) return;
-        // A discussion URL carries its pull request number, so this pull request's own row can be
-        // told apart from another one that happens to flag the same path and title. This pull
-        // request's newest state wins; a row from elsewhere is only a fallback, because the list
-        // covers the whole repository and an unrelated `open` must not relabel a resolved finding.
-        const own = new RegExp(`/pull/${job.number}(?:[/?#]|$)`);
+        // The list covers the whole repository and arrives newest first. A row belongs to this pull
+        // request when its discussion URL names it, or when it is one of this run's `pending:` rows.
+        // The newest row of this pull request wins, so a re-flagged finding shows the state the
+        // latest review gave it; a row from another pull request is only a fallback, because an
+        // unrelated `open` must not relabel a finding this one resolved.
+        const own = new RegExp(`/pull/${job.number}(?:[/?#]|$)|^pending:[^#]*#${job.number}:`, 'i');
         const next: Partial<Record<string, FindingState>> = {};
         const fallback: Partial<Record<string, FindingState>> = {};
         for (const finding of result.findings ?? []) {
