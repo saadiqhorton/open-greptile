@@ -118,6 +118,12 @@ export interface PriorDiscussion {
   unresolved: PriorDiscussionComment[];
   feedback: PriorDiscussionComment[];
   findings: PriorFinding[];
+  /**
+   * The read from GitHub threw, so the three lists above are empty because they
+   * are unknown, not because the pull request has no earlier findings. The worker
+   * keeps the memory it already has when this is set.
+   */
+  readFailed: boolean;
 }
 
 export type StoredReview = import('../review/index.ts').ReviewResult & {

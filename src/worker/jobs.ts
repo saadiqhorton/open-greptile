@@ -213,18 +213,23 @@ export async function processJob(job: Job) {
       console.warn(`Old reviews could not be purged (${redact(errorDetail(error))}).`);
     });
     const repository = repoKey(job.owner, job.repo);
-    const approval = approvalByUrl(previousDiscussion.feedback);
-    const priorFindings = previousDiscussion.findings ?? [];
-    // A finding this run posted earlier is keyed `pending:` until GitHub exposes
-    // its discussion URL. Now that the real URL is known, that placeholder row is
-    // replaced rather than left beside it as a second entry for one finding.
-    deleteFindingStatesByPrefix(repository, `pending:${repository}#${job.number}:`);
-    // Persist how each earlier finding stands before the model looks at the diff,
-    // so a state this run cannot re-derive (a dismissed thread) survives.
-    saveFindingStates(repository, priorFindings.map((finding) => ({
-      ...finding,
-      state: findingState(finding, approval.get(finding.url) ?? 0),
-    })));
+    // A failed read is not evidence that the findings are gone: the comments still
+    // exist on GitHub, so this run leaves the rows it already holds untouched
+    // rather than sweeping the `pending:` placeholders and saving nothing over them.
+    if (!previousDiscussion.readFailed) {
+      const approval = approvalByUrl(previousDiscussion.feedback);
+      const priorFindings = previousDiscussion.findings ?? [];
+      // A finding this run posted earlier is keyed `pending:` until GitHub exposes
+      // its discussion URL. Now that the real URL is known, that placeholder row is
+      // replaced rather than left beside it as a second entry for one finding.
+      deleteFindingStatesByPrefix(repository, `pending:${repository}#${job.number}:`);
+      // Persist how each earlier finding stands before the model looks at the diff,
+      // so a state this run cannot re-derive (a dismissed thread) survives.
+      saveFindingStates(repository, priorFindings.map((finding) => ({
+        ...finding,
+        state: findingState(finding, approval.get(finding.url) ?? 0),
+      })));
+    }
     const indexPath = keywordIndexPath(job.owner, job.repo);
     beginStage('index');
     if (!durablePreview) await updateSemanticIndex(job.owner, job.repo, snapshot, { signal: controller.signal });

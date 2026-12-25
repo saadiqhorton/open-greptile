@@ -287,8 +287,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     const counts = deleteRepositoryData(name);
     // Both indexes hold source excerpts — the semantic one embedded chunks, the keyword one
     // the FTS5 text — so they go with the rest of the repository's data.
-    await rm(semanticIndexPath(knownOwner, knownRepo), { force: true });
-    await rm(keywordIndexPath(knownOwner, knownRepo), { force: true });
+    await removeIndexFiles(semanticIndexPath(knownOwner, knownRepo));
+    await removeIndexFiles(keywordIndexPath(knownOwner, knownRepo));
     return respond(res, 200, counts);
   }
   if (path === '/api/retention' && method === 'GET') {
@@ -455,6 +455,19 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     return respond(res, 200, { ok: true });
   }
   respond(res, 404, { error: 'route_not_found' });
+}
+
+/**
+ * Deletes an SQLite index and the journal files that sit beside it.
+ *
+ * A WAL can hold committed rows the main file never received — an unclean shutdown leaves
+ * exactly that — so removing only `foo.sqlite` would keep indexed source excerpts on disk
+ * while the route reports success. The sidecars go with it.
+ */
+async function removeIndexFiles(path: string) {
+  for (const file of [path, `${path}-wal`, `${path}-shm`, `${path}-journal`]) {
+    await rm(file, { force: true });
+  }
 }
 
 

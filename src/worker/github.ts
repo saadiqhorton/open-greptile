@@ -580,7 +580,8 @@ function priorDiscussionClient(octokit: Octokit): PriorDiscussionClient {
 
 export async function previousDiscussion(job: Job, client: PriorDiscussionClient): Promise<PriorDiscussion> {
   const bot = process.env.GITHUB_BOT_LOGIN?.toLowerCase();
-  if (!bot) return { unresolved: [], feedback: [], findings: [] };
+  // No bot login means no comment to reconcile: nothing was read, nothing failed.
+  if (!bot) return { unresolved: [], feedback: [], findings: [], readFailed: false };
   try {
     const data = await client.graphql(`
       query PreviousFindings($owner: String!, $repo: String!, $number: Int!) {
@@ -632,7 +633,7 @@ export async function previousDiscussion(job: Job, client: PriorDiscussionClient
         lineChanged: anchoredLineMoved(comment),
       });
     }
-    return { unresolved, feedback, findings };
+    return { unresolved, feedback, findings, readFailed: false };
   } catch (error) {
     // Best effort, but a permission error or a bot-login typo disables prior
     // finding reconciliation; say so once per review instead of silently.
@@ -640,7 +641,7 @@ export async function previousDiscussion(job: Job, client: PriorDiscussionClient
       `The prior findings of ${job.owner}/${job.repo}#${job.number} could not be read from GitHub (${redact(errorDetail(error))}). ` +
       'Check GITHUB_BOT_LOGIN (it must match the App\'s bot login exactly) and that the App can read pull requests.',
     );
-    return { unresolved: [], feedback: [], findings: [] };
+    return { unresolved: [], feedback: [], findings: [], readFailed: true };
   }
 }
 

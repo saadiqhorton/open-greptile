@@ -697,22 +697,28 @@ describe("prior finding state from GitHub review threads (T01)", () => {
       job(randomBytes(20).toString("hex")),
       client([thread(false, { author: { login: "sam", __typename: "User" } })]),
     );
-    expect(discussion).toEqual({ unresolved: [], feedback: [], findings: [] });
+    expect(discussion).toEqual({ unresolved: [], feedback: [], findings: [], readFailed: false });
   });
 
-  it("returns empty findings when the GraphQL read fails, logging once", async () => {
+  it("returns empty findings and readFailed when the GraphQL read fails, logging once", async () => {
     vi.stubEnv("GITHUB_BOT_LOGIN", botLogin);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const failing: PriorDiscussionClient = { graphql: async () => { throw new Error("Resource not accessible by integration"); } };
     const discussion = await previousDiscussion(job(randomBytes(20).toString("hex")), failing);
-    expect(discussion).toEqual({ unresolved: [], feedback: [], findings: [] });
+    expect(discussion).toEqual({ unresolved: [], feedback: [], findings: [], readFailed: true });
     expect(warn).toHaveBeenCalledTimes(1);
     warn.mockRestore();
   });
 
-  it("returns empty findings when no bot login is configured", async () => {
+  it("returns empty findings without readFailed when no bot login is configured", async () => {
     vi.stubEnv("GITHUB_BOT_LOGIN", "");
     const discussion = await previousDiscussion(job(randomBytes(20).toString("hex")), client([thread(true)]));
-    expect(discussion).toEqual({ unresolved: [], feedback: [], findings: [] });
+    expect(discussion).toEqual({ unresolved: [], feedback: [], findings: [], readFailed: false });
+  });
+
+  it("reports a successful read as readFailed false, even with no thread", async () => {
+    vi.stubEnv("GITHUB_BOT_LOGIN", botLogin);
+    const discussion = await previousDiscussion(job(randomBytes(20).toString("hex")), client([]));
+    expect(discussion).toEqual({ unresolved: [], feedback: [], findings: [], readFailed: false });
   });
 });

@@ -109,7 +109,7 @@ beforeEach(() => {
   mocks.settings.mockReturnValue({ provider: 'ollama', mode: 'preview' });
   mocks.fetch.mockResolvedValue({
     repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
-    previousDiscussion: { unresolved: [], feedback: [] },
+    previousDiscussion: { unresolved: [], feedback: [], findings: [], readFailed: false },
     facts: { labels: ['wip'], author: 'octocat', baseBranch: 'main', title: 'Fix the total', description: 'Body', draft: false },
   });
   mocks.review.mockResolvedValue({
@@ -383,7 +383,7 @@ describe('durable memory wiring', () => {
     title: 'A retried order can be charged twice',
   };
   const priorDiscussion = (overrides: Record<string, unknown> = {}) => ({
-    unresolved: [], feedback: [], findings: [{ ...prior, resolved: false, lineChanged: false, ...overrides }],
+    unresolved: [], feedback: [], readFailed: false, findings: [{ ...prior, resolved: false, lineChanged: false, ...overrides }],
   });
   const reviewOptions = () => (mocks.review.mock.calls[0] as [{
     knowledge?: Array<{ title: string; content: string }>;
@@ -524,6 +524,29 @@ describe('durable memory wiring', () => {
     expect(knowledge.length).toBeLessThanOrEqual(8);
     const learnings = knowledge.find((entry) => entry.title === 'Learnings from past reviews');
     expect(learnings?.content.split('\n')).toHaveLength(8);
+  });
+
+  it('keeps the review memory when the GitHub thread read failed', async () => {
+    // The query threw, so the empty lists say nothing about the pull request's
+    // real findings; the comments are still on GitHub.
+    mocks.fetch.mockResolvedValue({
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
+      previousDiscussion: { unresolved: [], feedback: [], findings: [], readFailed: true },
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
+    });
+    await processJob(job);
+
+    // Neither the pending placeholder sweep nor the reconciled write runs, so the
+    // `open` rows an earlier run recorded survive.
+    expect(mocks.deleteFindingStatesByPrefix).not.toHaveBeenCalled();
+    expect(mocks.saveFindingStates).toHaveBeenCalledOnce();
+    const [repository, rows] = mocks.saveFindingStates.mock.calls[0] as [string, Array<Record<string, unknown>>];
+    // The one write is the findings this run posted, not the empty reconciled list.
+    expect(repository).toBe('acme/app');
+    expect(rows).toEqual([
+      expect.objectContaining({ path: finding.path, title: finding.title, state: 'open' }),
+    ]);
+    expect(rows.every(({ url }) => String(url).startsWith('pending:acme/app#42:'))).toBe(true);
   });
 
   it('purges nothing when the retention window is zero', async () => {

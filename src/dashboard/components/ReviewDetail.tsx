@@ -109,7 +109,13 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
       .then((result) => {
         if (controller.signal.aborted) return;
         const next: Partial<Record<string, FindingState>> = {};
-        for (const finding of result.findings ?? []) next[`${finding.path}:${finding.title}`.toLowerCase()] = finding.state;
+        // The worker answers newest first, so the first row for a key is this pull request's
+        // latest state. Keeping it stops an older pull request's `open` row from overwriting a
+        // newer `addressed` one for the same path and title.
+        for (const finding of result.findings ?? []) {
+          const key = `${finding.path}:${finding.title}`.toLowerCase();
+          if (next[key] === undefined) next[key] = finding.state;
+        }
         setMemoryStates(next);
       })
       // The state is an annotation, never a gate: an unavailable memory route leaves the cards unlabelled.

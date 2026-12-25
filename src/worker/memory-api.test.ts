@@ -239,8 +239,19 @@ describe('memory, repo-data and retention routes', () => {
     mkdirSync(indexDir, { recursive: true });
     const semanticFile = join(indexDir, 'northstar.billing.semantic.sqlite');
     const keywordFile = join(indexDir, 'northstar.billing.sqlite');
-    writeFileSync(semanticFile, 'placeholder');
-    writeFileSync(keywordFile, 'placeholder');
+    // A WAL/shm/journal left by an unclean shutdown can carry committed rows the main file
+    // never received, so every sidecar has to disappear too.
+    const billingFiles = [
+      semanticFile,
+      `${semanticFile}-wal`,
+      `${semanticFile}-shm`,
+      `${semanticFile}-journal`,
+      keywordFile,
+      `${keywordFile}-wal`,
+      `${keywordFile}-shm`,
+      `${keywordFile}-journal`,
+    ];
+    for (const file of billingFiles) writeFileSync(file, 'placeholder');
     // Another repository's indexes are untouched by the deletion.
     const otherSemantic = join(indexDir, 'northstar.web-console.semantic.sqlite');
     const otherKeyword = join(indexDir, 'northstar.web-console.sqlite');
@@ -249,8 +260,7 @@ describe('memory, repo-data and retention routes', () => {
 
     const removed = await json(worker!.port, '/api/repo-data', 'DELETE', { owner: 'northstar', repo: 'billing' });
     expect(removed.status).toBe(200);
-    expect(existsSync(semanticFile)).toBe(false);
-    expect(existsSync(keywordFile)).toBe(false);
+    for (const file of billingFiles) expect(existsSync(file)).toBe(false);
     expect(existsSync(otherSemantic)).toBe(true);
     expect(existsSync(otherKeyword)).toBe(true);
   });
