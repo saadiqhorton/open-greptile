@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { expireDurableReviews } from "./durable-retention.ts";
+import { expireDurableReviews, retentionDays } from "./durable-retention.ts";
 
 const dayMs = 86_400_000;
 const roots: string[] = [];
@@ -120,5 +120,53 @@ describe("expireDurableReviews", () => {
 
     expect(await exists(join(directory, "session.sqlite"))).toBe(true);
     expect((await stat(join(directory, "session.budget.sqlite"))).isFile()).toBe(true);
+  });
+
+  it("removes nothing when retention is disabled", async () => {
+    const parent = await root();
+    const now = Date.now();
+    const stale = await session(parent, sessionName("b8"), 400 * dayMs);
+
+    await expireDurableReviews(parent, now, 0);
+
+    expect(await exists(join(stale, "session.sqlite"))).toBe(true);
+    expect(await exists(join(stale, "session.budget.sqlite"))).toBe(true);
+    expect(await exists(join(stale, "session.lock.sqlite"))).toBe(true);
+  });
+
+  it("separates a session outside the given window from one inside it", async () => {
+    const parent = await root();
+    const now = Date.now();
+    const stale = await session(parent, sessionName("c9"), 10 * dayMs);
+    const fresh = await session(parent, sessionName("d0"), 4 * dayMs);
+
+    await expireDurableReviews(parent, now, 7);
+
+    expect(await exists(stale)).toBe(false);
+    expect(await exists(join(fresh, "session.sqlite"))).toBe(true);
+    expect(await exists(join(fresh, "session.budget.sqlite"))).toBe(true);
+  });
+});
+
+describe("retentionDays", () => {
+  it("defaults when the value is absent", () => {
+    expect(retentionDays(undefined)).toBe(30);
+  });
+
+  it("treats zero as never expire", () => {
+    expect(retentionDays("0")).toBe(0);
+  });
+
+  it("clamps an oversized window", () => {
+    expect(retentionDays("9999")).toBe(3650);
+  });
+
+  it("falls back on a non-numeric value", () => {
+    expect(retentionDays("abc")).toBe(30);
+  });
+
+  it("accepts an ordinary window", () => {
+    expect(retentionDays("7")).toBe(7);
+    expect(retentionDays("3650")).toBe(3650);
   });
 });

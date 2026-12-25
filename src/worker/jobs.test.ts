@@ -20,6 +20,12 @@ const mocks = vi.hoisted(() => ({
   settings: vi.fn(),
   fetch: vi.fn(),
   semanticIndex: vi.fn(),
+  saveFindingStates: vi.fn(),
+  listFindingStates: vi.fn(),
+  savePreferences: vi.fn(),
+  listPreferences: vi.fn(),
+  purgeReviewsBefore: vi.fn(),
+  getWorkerSetting: vi.fn(),
 }));
 vi.mock('node:fs', () => ({ mkdirSync: vi.fn() }));
 vi.mock('./config.ts', () => ({ dataDir: '/tmp', getProvider: vi.fn() }));
@@ -53,6 +59,12 @@ vi.mock('./store.ts', () => ({
   clearFilterReason: mocks.clearReason,
   saveFailureReason: mocks.failureReason,
   clearFailureReason: mocks.clearFailureReason,
+  saveFindingStates: mocks.saveFindingStates,
+  listFindingStates: mocks.listFindingStates,
+  savePreferences: mocks.savePreferences,
+  listPreferences: mocks.listPreferences,
+  purgeReviewsBefore: mocks.purgeReviewsBefore,
+  getWorkerSetting: mocks.getWorkerSetting,
 }));
 vi.mock('./semantic.ts', () => ({
   keywordIndexPath: (owner: string, repo: string) => `/tmp/index/${owner.toLowerCase()}.${repo.toLowerCase()}.sqlite`,
@@ -103,6 +115,12 @@ beforeEach(() => {
   mocks.request.mockResolvedValue({ ok: true });
   mocks.publish.mockResolvedValue(12);
   mocks.preflight.mockResolvedValue(undefined);
+  // Memory: no prior findings, no learned preferences, no retention override.
+  mocks.listFindingStates.mockReturnValue([]);
+  mocks.listPreferences.mockReturnValue([]);
+  mocks.purgeReviewsBefore.mockReturnValue(0);
+  mocks.getWorkerSetting.mockReturnValue(undefined);
+  delete process.env.REVIEW_RETENTION_DAYS;
 });
 
 afterEach(() => {
@@ -341,5 +359,114 @@ describe('worker and coordinator boundary', () => {
     delete process.env.REVIEW_ENGINE;
     await processJob({ ...job, generation: 2 });
     expect(mocks.supersedeCheck).toHaveBeenCalledWith(expect.objectContaining({ generation: 2 }));
+  });
+});
+
+describe('durable memory wiring', () => {
+  const prior = {
+    url: 'https://github.com/acme/app/pull/42#discussion_r1',
+    path: 'src/orders.ts',
+    title: 'A retried order can be charged twice',
+  };
+  const priorDiscussion = (overrides: Record<string, unknown> = {}) => ({
+    unresolved: [], feedback: [], findings: [{ ...prior, resolved: false, lineChanged: false, ...overrides }],
+  });
+  const reviewOptions = () => (mocks.review.mock.calls[0] as [{
+    knowledge?: Array<{ title: string; content: string }>;
+  }])[0];
+
+  it('persists a resolved thread as addressed', async () => {
+    mocks.fetch.mockResolvedValue({
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
+      previousDiscussion: priorDiscussion({ resolved: true }),
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
+    });
+    await processJob(job);
+
+    expect(mocks.saveFindingStates).toHaveBeenCalledWith('acme/app', [
+      expect.objectContaining({ url: prior.url, path: prior.path, title: prior.title, resolved: true, state: 'addressed' }),
+    ]);
+  });
+
+  it('persists a moved line on an unresolved thread as outdated, not open', async () => {
+    mocks.fetch.mockResolvedValue({
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
+      previousDiscussion: priorDiscussion({ resolved: false, lineChanged: true }),
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
+    });
+    await processJob(job);
+
+    expect(mocks.saveFindingStates).toHaveBeenCalledWith('acme/app', [
+      expect.objectContaining({ url: prior.url, resolved: false, lineChanged: true, state: 'outdated' }),
+    ]);
+  });
+
+  it('records a finding this run posts as open after the review is saved', async () => {
+    await processJob(job);
+
+    const rows = mocks.saveFindingStates.mock.calls.at(-1)?.[1] as Array<Record<string, unknown>>;
+    expect(rows).toEqual([
+      expect.objectContaining({ path: finding.path, title: finding.title, severity: 'P1', state: 'open', resolved: false }),
+    ]);
+    // The row is written after the review itself, so the saved review already exists.
+    expect(mocks.save.mock.invocationCallOrder[0]).toBeLessThan(mocks.saveFindingStates.mock.invocationCallOrder.at(-1)!);
+  });
+
+  it('carries learned preferences into the prompt as one learnings entry', async () => {
+    mocks.listPreferences.mockReturnValue([
+      { key: 'area:src', statement: 'Keep reviewing src changes closely', evidence: 2, updatedAt: 1 },
+    ]);
+    await processJob(job);
+
+    const learnings = reviewOptions().knowledge?.filter((entry) => entry.title === 'Learnings from past reviews') ?? [];
+    expect(learnings).toEqual([
+      { title: 'Learnings from past reviews', content: 'Keep reviewing src changes closely' },
+    ]);
+    // The merged statements are stored for the next review and the dashboard.
+    expect(mocks.savePreferences).toHaveBeenCalledWith('acme/app', [
+      { key: 'area:src', statement: 'Keep reviewing src changes closely', evidence: 2 },
+    ]);
+    // The existing knowledge entries stay.
+    expect(reviewOptions().knowledge).toContainEqual({ title: 'Maintainer notes', content: 'Private repo rule' });
+  });
+
+  it('omits the learnings entry when nothing was learned', async () => {
+    await processJob(job);
+
+    const titles = (reviewOptions().knowledge ?? []).map((entry) => entry.title);
+    expect(titles).not.toContain('Learnings from past reviews');
+  });
+
+  it('never exceeds eight knowledge entries or eight learnings statements', async () => {
+    mocks.listPreferences.mockReturnValue(Array.from({ length: 12 }, (_, index) => ({
+      key: `area:area${index}`, statement: `Statement ${index}`, evidence: index + 1, updatedAt: 1,
+    })));
+    await processJob(job);
+
+    const knowledge = reviewOptions().knowledge ?? [];
+    expect(knowledge.length).toBeLessThanOrEqual(8);
+    const learnings = knowledge.find((entry) => entry.title === 'Learnings from past reviews');
+    expect(learnings?.content.split('\n')).toHaveLength(8);
+  });
+
+  it('purges nothing when the retention window is zero', async () => {
+    mocks.getWorkerSetting.mockReturnValue('0');
+    await processJob(job);
+
+    expect(mocks.purgeReviewsBefore).not.toHaveBeenCalled();
+  });
+
+  it('purges reviews older than the configured window, and logs instead of failing a review', async () => {
+    mocks.getWorkerSetting.mockReturnValue('7');
+    await processJob(job);
+    expect(mocks.purgeReviewsBefore).toHaveBeenCalledWith(expect.any(Number));
+    const cutoff = mocks.purgeReviewsBefore.mock.calls[0][0] as number;
+    // Seven days back, within a minute of now.
+    expect(Math.abs(Date.now() - 7 * 86_400_000 - cutoff)).toBeLessThan(60_000);
+
+    // A failing sweep is not the review's failure.
+    mocks.purgeReviewsBefore.mockImplementation(() => { throw new Error('database is locked'); });
+    await processJob(job);
+    expect(mocks.request).toHaveBeenLastCalledWith('finish', expect.objectContaining({ status: 'completed' }));
   });
 });

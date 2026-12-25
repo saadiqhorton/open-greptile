@@ -127,3 +127,153 @@ describe("stored review migration (P1-05)", () => {
     expect(store.loadBadge("acme", "app", 8)).toBeUndefined();
   });
 });
+
+describe("finding states (T01)", () => {
+  const finding = {
+    url: "https://github.com/acme/app/pull/7#discussion_r1",
+    path: "src/charge.ts",
+    title: "Retry double-charges",
+    severity: "P0",
+    resolved: false,
+    lineChanged: false,
+  };
+
+  it("round-trips a state and upserts by url", () => {
+    store.saveFindingStates("Acme/App", [{ ...finding, state: "open" }, { ...finding, state: "open" }]);
+    expect(store.listFindingStates("acme/app")).toEqual([
+      expect.objectContaining({ url: finding.url, state: "open", resolved: false, lineChanged: false, severity: "P0" }),
+    ]);
+
+    store.saveFindingStates("acme/app", [{ ...finding, state: "addressed", resolved: true }]);
+    const rows = store.listFindingStates("acme/app");
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ state: "addressed", resolved: true });
+    expect(rows[0].observedAt).toBeGreaterThan(0);
+  });
+
+  it("keeps repos apart and returns an empty list for an unknown repo", () => {
+    store.saveFindingStates("acme/app", [{ ...finding, state: "dismissed" }]);
+
+    expect(store.listFindingStates("acme/other")).toEqual([]);
+    expect(store.listFindingStates("acme/app")[0]).toMatchObject({ state: "dismissed" });
+  });
+});
+
+describe("learned preferences (T03)", () => {
+  it("round-trips preferences and deletes one by key", () => {
+    store.savePreferences("acme/app", [
+      { key: "area:src", statement: "Keep reviewing src changes closely", evidence: 3 },
+      { key: "type:style", statement: "Raise fewer style comments", evidence: 2 },
+    ]);
+
+    expect(store.listPreferences("acme/app").map(({ key, evidence }) => [key, evidence]))
+      .toEqual([["area:src", 3], ["type:style", 2]]);
+
+    store.deletePreference("acme/app", "area:src");
+    expect(store.listPreferences("acme/app")).toEqual([
+      expect.objectContaining({ key: "type:style", statement: "Raise fewer style comments", evidence: 2 }),
+    ]);
+    expect(store.listPreferences("acme/app")[0].updatedAt).toBeGreaterThan(0);
+  });
+
+  it("upserts an existing key instead of duplicating it", () => {
+    store.savePreferences("acme/app", [{ key: "area:src", statement: "first", evidence: 1 }]);
+    store.savePreferences("acme/app", [{ key: "area:src", statement: "second", evidence: 4 }]);
+
+    expect(store.listPreferences("acme/app")).toEqual([expect.objectContaining({ key: "area:src", statement: "second", evidence: 4 })]);
+  });
+});
+
+describe("retention (T25)", () => {
+  it("purges only reviews saved before the cutoff and reports the count", () => {
+    const old = review({ summary: "old" });
+    const recent = review({ summary: "recent" });
+    store.saveReview("acme/app/7:1", old);
+    store.saveReview("acme/app/7:2", recent);
+    store.recordReviewSavedAt("acme/app/7:1");
+    store.recordReviewSavedAt("acme/app/7:2");
+
+    // Age one review by rewriting the timestamp the retention sweep reads.
+    const db = new DatabaseSync(join(state.dataDir, "worker.sqlite"));
+    db.prepare("UPDATE review_times SET saved_at = ? WHERE id = ?").run(1_000, "acme/app/7:1");
+    db.close();
+
+    expect(store.purgeReviewsBefore(2_000)).toBe(1);
+    expect(store.loadReview("acme/app/7:1")).toBeUndefined();
+    expect(store.loadReview("acme/app/7:2")?.summary).toBe("recent");
+    expect(store.purgeReviewsBefore(2_000)).toBe(0);
+  });
+
+  it("deletes only the named repo's data and reports per-table counts", () => {
+    store.saveReview("acme/app/7:1", review());
+    store.saveReview("acme/other/7:1", review());
+    store.saveTimings("acme/app/7:1", { owner: "acme", repo: "app", number: 7, head: "h" }, { total: 1000 });
+    store.saveTimings("acme/other/7:1", { owner: "acme", repo: "other", number: 7, head: "h" }, { total: 1000 });
+    store.recordReviewSavedAt("acme/app/7:1");
+    store.recordReviewSavedAt("acme/other/7:1");
+    store.saveFindingStates("acme/app", [{ url: "u1", path: "src/a.ts", title: "t", resolved: false, lineChanged: false, state: "open" }]);
+    store.saveFindingStates("acme/other", [{ url: "u2", path: "src/a.ts", title: "t", resolved: false, lineChanged: false, state: "open" }]);
+    store.savePreferences("acme/app", [{ key: "area:src", statement: "s", evidence: 1 }]);
+    store.savePreferences("acme/other", [{ key: "area:src", statement: "s", evidence: 1 }]);
+    store.reviewFeedback("acme", "app", [{ url: "u1", title: "t", path: "src/a.ts", up: 1, down: 0 }]);
+    store.reviewFeedback("acme", "other", [{ url: "u2", title: "t", path: "src/a.ts", up: 1, down: 0 }]);
+    store.setKnowledge("acme", "app", "notes");
+    store.setKnowledge("acme", "other", "notes");
+    store.saveOverview("acme", "app", "overview");
+    store.saveOverview("acme", "other", "overview");
+    store.saveSettings({ owner: "acme", repo: "app", mode: "automatic" });
+
+    expect(store.deleteRepositoryData("Acme/App")).toEqual({
+      reviews: 1, states: 1, preferences: 1, feedback: 1, knowledge: 1, overviews: 1,
+    });
+    expect(store.loadReview("acme/app/7:1")).toBeUndefined();
+    expect(store.loadReview("acme/other/7:1")).toBeDefined();
+    expect(store.listFindingStates("acme/other")).toHaveLength(1);
+    expect(store.getKnowledge("acme", "app")).toBe("");
+    // Repository settings are configuration, not data: deleting data keeps them.
+    expect(store.settingsFor("acme", "app").mode).toBe("automatic");
+  });
+
+  it("round-trips a worker-wide setting", () => {
+    expect(store.getWorkerSetting("retentionDays")).toBeUndefined();
+    store.setWorkerSetting("retentionDays", "30");
+    store.setWorkerSetting("retentionDays", "7");
+    expect(store.getWorkerSetting("retentionDays")).toBe("7");
+  });
+
+  it("opens a database created by the older schema and reads it", () => {
+    // The shape before this ticket: no finding_states, preferences, review_times
+    // or worker_settings tables. Opening it must create what is missing and
+    // leave the existing rows readable.
+    const path = join(state.dataDir, "worker.sqlite");
+    const legacy = new DatabaseSync(path);
+    legacy.exec(`
+      CREATE TABLE reviews (id TEXT PRIMARY KEY, result TEXT NOT NULL);
+      CREATE TABLE repositories (name TEXT PRIMARY KEY, settings TEXT NOT NULL);
+      CREATE TABLE publications (id TEXT PRIMARY KEY, review_id INTEGER);
+      CREATE TABLE feedback (repo TEXT NOT NULL, comment TEXT NOT NULL, title TEXT NOT NULL, path TEXT NOT NULL, up INTEGER NOT NULL, down INTEGER NOT NULL, PRIMARY KEY (repo, comment));
+      CREATE TABLE overviews (name TEXT PRIMARY KEY, content TEXT NOT NULL);
+      CREATE TABLE knowledge (name TEXT PRIMARY KEY, content TEXT NOT NULL);
+      CREATE TABLE badges (name TEXT PRIMARY KEY, facts TEXT NOT NULL);
+      CREATE TABLE filter_reasons (id TEXT PRIMARY KEY, reason TEXT NOT NULL);
+      CREATE TABLE failure_reasons (id TEXT PRIMARY KEY, reason TEXT NOT NULL);
+    `);
+    legacy.prepare("INSERT INTO reviews VALUES (?, ?)").run("acme/app/7:1", JSON.stringify(review({ summary: "from before" })));
+    legacy.prepare("INSERT INTO knowledge VALUES (?, ?)").run("acme/app", "old notes");
+    legacy.close();
+
+    expect(store.initializeStore()).toBeDefined();
+    expect(store.loadReview("acme/app/7:1")?.summary).toBe("from before");
+    expect(store.getKnowledge("acme", "app")).toBe("old notes");
+    expect(store.listFindingStates("acme/app")).toEqual([]);
+    expect(store.listPreferences("acme/app")).toEqual([]);
+    expect(store.getWorkerSetting("retentionDays")).toBeUndefined();
+    // The legacy row is backfilled with a fresh saved_at, so an old cutoff
+    // leaves it and a future cutoff reclaims it.
+    expect(store.purgeReviewsBefore(Date.now() - 60_000)).toBe(0);
+    expect(store.loadReview("acme/app/7:1")?.summary).toBe("from before");
+    expect(store.purgeReviewsBefore(Date.now() + 1_000)).toBe(1);
+    expect(store.loadReview("acme/app/7:1")).toBeUndefined();
+  });
+});

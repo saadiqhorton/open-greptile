@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { errorMessage, githubUrl, request, update } from "../api";
-import type { Finding, Job, Review, ReviewDiff } from "../api";
+import type { Finding, FindingState, Job, MemoryFinding, Review, ReviewDiff } from "../api";
 import { dateFormat } from "../format";
 import { snippetRows, languageForPath } from "../diff";
 import { useHotkeys } from "../hotkeys";
@@ -46,6 +46,8 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
   const [focusedFinding, setFocusedFinding] = useState<number>();
   const [chatPrompt, setChatPrompt] = useState("");
   const [reviewLoadAttempt, setReviewLoadAttempt] = useState(0);
+  /** Finding states by `path:title` lowercased, from the worker's reconciled history. */
+  const [memoryStates, setMemoryStates] = useState<Partial<Record<string, FindingState>>>({});
   const diffRequested = useRef<string | undefined>(undefined);
 
   useEffect(() => {
@@ -92,6 +94,32 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
       if (diffRequested.current === job.id) diffRequested.current = undefined;
     };
   }, [needsDiff, diff, job.id]);
+
+  // Finding states come from the worker's reconciled history. Only a review with unresolved findings asks, so a
+  // review without them makes exactly the requests it made before; a failed request leaves the cards as they were.
+  const unresolvedCount = review?.unresolved?.length ?? 0;
+  useEffect(() => {
+    if (!unresolvedCount) return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({ owner: job.owner, repo: job.repo });
+    request<{ findings?: MemoryFinding[] }>(`/api/memory?${params}`, { signal: controller.signal })
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        const next: Partial<Record<string, FindingState>> = {};
+        for (const finding of result.findings ?? []) next[`${finding.path}:${finding.title}`.toLowerCase()] = finding.state;
+        setMemoryStates(next);
+      })
+      // The state is an annotation, never a gate: an unavailable memory route leaves the cards unlabelled.
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [unresolvedCount, job.owner, job.repo]);
+
+  // A finding's state is keyed by `path:title` lowercased, the same key the worker uses in `findingStates`.
+  // The review's own map is scoped to this pull request, so it wins over the repository-wide memory list.
+  function stateFor(finding: Finding) {
+    const key = `${finding.path}:${finding.title}`.toLowerCase();
+    return review?.findingStates?.[key] ?? memoryStates[key];
+  }
 
   async function act(action: "publish" | "rerun") {
     setPending(true);
@@ -252,6 +280,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
                 <FindingCard
                   key={`${finding.path}:${finding.line}:${index}`}
                   finding={finding}
+                  state={stateFor(finding)}
                   snippet={(() => { const file = diff?.files.find((entry) => entry.path === finding.path); return file ? snippetRows(file, finding) : undefined; })()}
                   language={languageForPath(finding.path)}
                   onActive={(active) => { if (active) activeCard.current = index; else if (activeCard.current === index) activeCard.current = undefined; }}

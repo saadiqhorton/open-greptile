@@ -4,8 +4,9 @@ import { join } from 'node:path';
 import { answerThread, fetchRepository, publishReview, reportReviewCheck, supersedeReviewCheckFor, syncSummaryDescription, WorkerError } from './github.ts';
 import { request } from './remote.ts';
 import {
-  getKnowledge, clearFailureReason, clearFilterReason, reviewFeedback, saveBadge, saveFailureReason, saveFilterReason,
-  saveOverview, saveReview, settingsFor,
+  getKnowledge, clearFailureReason, clearFilterReason, getWorkerSetting, listFindingStates, listPreferences, purgeReviewsBefore,
+  reviewFeedback, saveBadge, saveFailureReason, saveFilterReason, saveFindingStates, saveOverview, savePreferences, saveReview,
+  settingsFor,
 } from './store.ts';
 import { errorDetail, redact } from './redact.ts';
 import { recordReviewTimings, stageTimer } from './timings.ts';
@@ -13,7 +14,9 @@ import { badgeFacts } from './badge.ts';
 import { keywordIndexPath, semanticRetriever, snapshotKey, updateSemanticIndex } from './semantic.ts';
 import { ReviewEngineError, reviewPreflight, runReview } from '../review/index.ts';
 import { severityCounts as countSeverities } from '../review/severity.ts';
-import { repoKey, type Job, type ReviewProgress, type ReviewStageName, type StoredReview } from './types.ts';
+import { repoKey, type FindingState, type Job, type LearnedPreference, type PriorFinding, type ReviewProgress, type ReviewStageName, type StoredReview } from './types.ts';
+import { derivePreferences, type DerivedPreference } from '../review/preferences.ts';
+import { retentionDays } from '../review/durable-retention.ts';
 import { appendLiveModelText, clearLiveModel, recordLiveModelActivity, setLiveModelStage, startLiveModel, updateLiveModelBatchProgress, updateLiveModelReviewerProgress } from './live-model.ts';
 import { parseReviewBatchWorkers } from './config-schema.ts';
 
@@ -52,6 +55,59 @@ const activeReviewControllers = new Map<string, Set<AbortController>>();
 
 const pullKey = (job: Pick<Job, 'repositoryId' | 'owner' | 'repo' | 'number'>) =>
   job.repositoryId === undefined ? `${job.owner}/${job.repo}#${job.number}`.toLowerCase() : `${job.repositoryId}:${job.number}`;
+
+/** How many learned statements one review may carry into the prompt (T03). */
+const learningsCap = 8;
+/** The prompt's knowledge block never grows past this many entries. */
+const knowledgeCap = 8;
+const learningsTitle = 'Learnings from past reviews';
+
+/**
+ * How an earlier finding ended, from GitHub's thread flags and the reactions on
+ * its comment. Precedence: `outdated` wins only when the thread is unresolved but
+ * its line changed; a resolved thread is `addressed`, because the line moving no
+ * longer says anything once the thread was closed. A resolved thread maintainers
+ * down-voted is `dismissed`, which is the negative signal preferences read. Every
+ * other thread is still `open`.
+ */
+function findingState(finding: PriorFinding, approval: number): FindingState {
+  if (finding.resolved) return approval < 0 ? 'dismissed' : 'addressed';
+  return finding.lineChanged ? 'outdated' : 'open';
+}
+
+/** Up-votes minus down-votes per finding comment URL, so one thread's reactions follow it. */
+function approvalByUrl(feedback: Array<{ url: string; up: number; down: number }>) {
+  return new Map(feedback.map(({ url, up, down }) => [url, up - down]));
+}
+
+/** The identity a review's own finding shares with the thread GitHub opened for it. */
+const findingKey = (finding: { path: string; title: string }) => `${finding.path}:${finding.title.toLowerCase()}`;
+
+/**
+ * Merges what this run derived with what the repo already learned, this run's
+ * statement winning on the same key, then keeps the strongest statements by
+ * absolute evidence so a strongly negative one is not lost behind weak positives.
+ */
+function mergePreferences(stored: LearnedPreference[], derived: DerivedPreference[]) {
+  const merged = new Map(stored.map((preference) => [preference.key, {
+    key: preference.key, statement: preference.statement, evidence: preference.evidence,
+  }]));
+  for (const preference of derived) merged.set(preference.key, preference);
+  return [...merged.values()]
+    .sort((a, b) => Math.abs(b.evidence) - Math.abs(a.evidence) || a.key.localeCompare(b.key))
+    .slice(0, learningsCap);
+}
+
+/**
+ * The retention sweep for the worker's own review rows (T25). It reads the same
+ * setting the dashboard writes, falling back to the environment, and treats `0`
+ * as "keep forever". The caller catches, so a store problem only logs and never
+ * fails the review it runs beside.
+ */
+async function purgeExpiredReviews() {
+  const days = retentionDays(getWorkerSetting('retentionDays') ?? process.env.REVIEW_RETENTION_DAYS);
+  if (days > 0) purgeReviewsBefore(Date.now() - days * 86_400_000);
+}
 
 /** Stop an in-flight local review as soon as an authenticated close event lands. */
 export function cancelActiveReviewForPull(repositoryId: number, number: number) {
@@ -136,6 +192,19 @@ export async function processJob(job: Job) {
     }
     // A rerun that no longer matches its filters must not keep the old reason.
     clearFilterReason(job.id);
+    // Retention runs beside the review and must never fail it: a store problem only logs.
+    await purgeExpiredReviews().catch((error) => {
+      console.warn(`Old reviews could not be purged (${redact(errorDetail(error))}).`);
+    });
+    const repository = repoKey(job.owner, job.repo);
+    const approval = approvalByUrl(previousDiscussion.feedback);
+    const priorFindings = previousDiscussion.findings ?? [];
+    // Persist how each earlier finding stands before the model looks at the diff,
+    // so a state this run cannot re-derive (a dismissed thread) survives.
+    saveFindingStates(repository, priorFindings.map((finding) => ({
+      ...finding,
+      state: findingState(finding, approval.get(finding.url) ?? 0),
+    })));
     const indexPath = keywordIndexPath(job.owner, job.repo);
     beginStage('index');
     if (!durablePreview) await updateSemanticIndex(job.owner, job.repo, snapshot, { signal: controller.signal });
@@ -143,6 +212,22 @@ export async function processJob(job: Job) {
     const feedback = reviewFeedback(job.owner, job.repo, previousDiscussion.feedback);
     const knowledge = notes ? [{ title: 'Maintainer notes', content: notes }] : [];
     if (feedback.length) knowledge.push({ title: 'Prior review feedback (up/down counts)', content: JSON.stringify(feedback) });
+    const learnings = mergePreferences(
+      listPreferences(repository),
+      derivePreferences({ findings: listFindingStates(repository), feedback: previousDiscussion.feedback }),
+    );
+    savePreferences(repository, learnings);
+    if (learnings.length) {
+      knowledge.push({ title: learningsTitle, content: learnings.map(({ statement }) => statement).join('\n') });
+    }
+    // The engine appends policy and repository knowledge after this block, so the
+    // block is bounded from the tail: learnings are the newest and least
+    // authoritative entry, so they are what goes if it ever overflows.
+    while (knowledge.length > knowledgeCap) {
+      const learningsAt = knowledge.findLastIndex((entry) => entry.title === learningsTitle);
+      if (learningsAt >= 0) knowledge.splice(learningsAt, 1);
+      else knowledge.pop();
+    }
     if (durablePreview) await renew();
     const result = await runReview({
       ...snapshot, provider, signal: controller.signal,
@@ -181,6 +266,19 @@ export async function processJob(job: Job) {
     };
     await renew();
     saveReview(key, finalReview);
+    // After the save the review's own findings are what this run posts. Their
+    // discussion URLs do not exist until GitHub accepts the review, so each row is
+    // keyed by the pull request and the finding's own heading (`pending:`) and
+    // recorded `open`; the next read of the threads supplies the real URLs.
+    saveFindingStates(repository, result.findings.map((entry) => ({
+      url: `pending:${repository}#${job.number}:${findingKey(entry)}`,
+      path: entry.path,
+      title: entry.title,
+      severity: entry.severity,
+      resolved: false,
+      lineChanged: false,
+      state: 'open' as const,
+    })));
     // Badge facts stay local and PR-scoped, so the badge does not depend on the
     // 100-job coordinator history window (P1-10).
     saveBadge(job.owner, job.repo, job.number, badgeFacts(finalReview));

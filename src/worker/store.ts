@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { dataDir } from './config.ts';
 import { migrateReviewSeverities } from '../review/severity.ts';
-import { repoKey, type RepoSettings, type StoredReview } from './types.ts';
+import { repoKey, type FindingState, type FindingStateRow, type LearnedPreference, type RepoSettings, type StoredReview } from './types.ts';
 import type { BadgeFacts } from './badge.ts';
 import type { StageTimings } from './timings.ts';
 
@@ -38,13 +38,33 @@ function db() {
   );
   CREATE TABLE IF NOT EXISTS filter_reasons (id TEXT PRIMARY KEY, reason TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS failure_reasons (id TEXT PRIMARY KEY, reason TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS finding_states (
+    repo TEXT NOT NULL, url TEXT NOT NULL, path TEXT NOT NULL, title TEXT NOT NULL,
+    severity TEXT, category TEXT, resolved INTEGER NOT NULL, line_changed INTEGER NOT NULL,
+    state TEXT NOT NULL, observed_at INTEGER NOT NULL, PRIMARY KEY (repo, url)
+  );
+  CREATE TABLE IF NOT EXISTS preferences (
+    repo TEXT NOT NULL, key TEXT NOT NULL, statement TEXT NOT NULL, evidence INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL, PRIMARY KEY (repo, key)
+  );
+  -- When each review row was written, kept apart so retention never has to
+  -- ALTER an existing reviews table.
+  CREATE TABLE IF NOT EXISTS review_times (id TEXT PRIMARY KEY, saved_at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS worker_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `);
+  // Reviews written before review_times existed cannot prove their age. Stamp
+  // them at first open, which grants each one a full retention window and lets
+  // the next sweep reach it; INSERT OR IGNORE keeps this to a no-op after that.
+  opened.prepare('INSERT OR IGNORE INTO review_times SELECT id, ? FROM reviews').run(Date.now());
   connection = opened;
   return opened;
 }
 
 export function saveReview(id: string, result: StoredReview) {
-  db().prepare('INSERT OR REPLACE INTO reviews VALUES (?, ?)').run(id, JSON.stringify(result));
+  const database = db();
+  database.prepare('INSERT OR REPLACE INTO reviews VALUES (?, ?)').run(id, JSON.stringify(result));
+  // Written together so every stored review can be reached by retention.
+  database.prepare('INSERT OR REPLACE INTO review_times VALUES (?, ?)').run(id, Date.now());
 }
 
 export function loadReview(id: string): StoredReview | undefined {
@@ -169,4 +189,146 @@ export function getOverview(owner: string, repo: string) {
 
 export function saveOverview(owner: string, repo: string, content: string) {
   db().prepare('INSERT OR REPLACE INTO overviews VALUES (?, ?)').run(repoKey(owner, repo), content);
+}
+
+/** `owner/repo` as the other tables key it: lowercase, whatever the caller passed (T01/T03). */
+const repoName = (repo: string) => repo.trim().toLowerCase();
+
+/**
+ * Records the state of findings the bot posted on an earlier revision (T01).
+ * Metadata only: a URL, a path, a title, and two booleans. No line body, no
+ * diff, no source text ever reaches a row here, and nothing here crosses to
+ * Convex.
+ */
+export function saveFindingStates(repo: string, rows: Array<Omit<FindingStateRow, 'observedAt'>>) {
+  const name = repoName(repo);
+  const upsert = db().prepare(`INSERT OR REPLACE INTO finding_states
+    (repo, url, path, title, severity, category, resolved, line_changed, state, observed_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const now = Date.now();
+  for (const row of rows) {
+    upsert.run(
+      name, row.url, row.path, row.title, row.severity ?? null, row.category ?? null,
+      row.resolved ? 1 : 0, row.lineChanged ? 1 : 0, row.state, now,
+    );
+  }
+}
+
+/** The stored finding states for a repo, newest observation first. */
+export function listFindingStates(repo: string): FindingStateRow[] {
+  const rows = db().prepare(`SELECT url, path, title, severity, category, resolved, line_changed, state, observed_at
+    FROM finding_states WHERE repo = ? ORDER BY observed_at DESC, url`).all(repoName(repo));
+  return rows.map((row) => ({
+    url: String(row.url),
+    path: String(row.path),
+    title: String(row.title),
+    ...(row.severity === null ? {} : { severity: String(row.severity) }),
+    ...(row.category === null ? {} : { category: String(row.category) }),
+    resolved: Number(row.resolved) === 1,
+    lineChanged: Number(row.line_changed) === 1,
+    state: String(row.state) as FindingState,
+    observedAt: Number(row.observed_at),
+  }));
+}
+
+/** Stores derived preference statements for a repo (T03). Upserts by key. */
+export function savePreferences(repo: string, prefs: Array<Omit<LearnedPreference, 'updatedAt'>>) {
+  const name = repoName(repo);
+  const upsert = db().prepare('INSERT OR REPLACE INTO preferences VALUES (?, ?, ?, ?, ?)');
+  const now = Date.now();
+  for (const pref of prefs) upsert.run(name, pref.key, pref.statement, pref.evidence, now);
+}
+
+/** The stored preferences for a repo, strongest evidence first. */
+export function listPreferences(repo: string): LearnedPreference[] {
+  const rows = db().prepare('SELECT key, statement, evidence, updated_at FROM preferences WHERE repo = ? ORDER BY evidence DESC, key')
+    .all(repoName(repo));
+  return rows.map((row) => ({
+    key: String(row.key),
+    statement: String(row.statement),
+    evidence: Number(row.evidence),
+    updatedAt: Number(row.updated_at),
+  }));
+}
+
+/** Forgets one learned preference. The next review derives it again only if the evidence returns. */
+export function deletePreference(repo: string, key: string) {
+  db().prepare('DELETE FROM preferences WHERE repo = ? AND key = ?').run(repoName(repo), key);
+}
+
+/**
+ * Stamps a review row as written now. Retention reads this instead of a
+ * timestamp column on `reviews`, so an existing worker database keeps working
+ * without `ALTER TABLE`.
+ */
+export function recordReviewSavedAt(id: string) {
+  db().prepare('INSERT OR REPLACE INTO review_times VALUES (?, ?)').run(id, Date.now());
+}
+
+/**
+ * Deletes reviews written before `cutoffMs` and their review_times rows, and
+ * returns the number of reviews deleted. `publications` and `badges` hold
+ * GitHub-side identifiers (a review id, an `owner/repo/number` name), not a
+ * local review id, so no row there references a deleted review and none is
+ * touched; a publication reservation for a pruned review is harmless because
+ * publishing only ever looks up the reservation for the head it is posting.
+ */
+export function purgeReviewsBefore(cutoffMs: number): number {
+  const expired = db().prepare('SELECT id FROM review_times WHERE saved_at < ?').all(cutoffMs)
+    .map((row) => String(row.id));
+  if (!expired.length) return 0;
+  const removeReview = db().prepare('DELETE FROM reviews WHERE id = ?');
+  const removeTime = db().prepare('DELETE FROM review_times WHERE id = ?');
+  let removed = 0;
+  for (const id of expired) {
+    removed += Number(removeReview.run(id).changes);
+    removeTime.run(id);
+  }
+  return removed;
+}
+
+/**
+ * Deletes every row the worker holds for one repository (T25). A review id is
+ * `runKey(job)` — the coordinator's `job.id` and a generation — which says
+ * nothing about the repo, so the reviews to delete are the ones `timings` mapped
+ * to this repo, plus any id an older release prefixed with `owner/repo/`. Each
+ * deleted review takes its `review_times` row with it. Two tables are left
+ * alone on purpose: `repositories` rows are repository settings rather than
+ * data, and `timings` rows are measurements with no finding, path or source in
+ * them; neither is part of what a data deletion request removes here.
+ */
+export function deleteRepositoryData(repo: string): {
+  reviews: number; states: number; preferences: number; feedback: number; knowledge: number; overviews: number;
+} {
+  const name = repoName(repo);
+  const database = db();
+  const ids = database.prepare(`SELECT id FROM timings WHERE lower(owner) || '/' || lower(repo) = ?
+    UNION SELECT id FROM reviews WHERE id LIKE ? || '/%'`).all(name, name)
+    .map((row) => String(row.id));
+  const removeReview = database.prepare('DELETE FROM reviews WHERE id = ?');
+  const removeTime = database.prepare('DELETE FROM review_times WHERE id = ?');
+  let reviews = 0;
+  for (const id of ids) {
+    reviews += Number(removeReview.run(id).changes);
+    removeTime.run(id);
+  }
+  const count = (sql: string) => Number(database.prepare(sql).run(name).changes);
+  return {
+    reviews,
+    states: count('DELETE FROM finding_states WHERE repo = ?'),
+    preferences: count('DELETE FROM preferences WHERE repo = ?'),
+    feedback: count('DELETE FROM feedback WHERE repo = ?'),
+    knowledge: count('DELETE FROM knowledge WHERE name = ?'),
+    overviews: count('DELETE FROM overviews WHERE name = ?'),
+  };
+}
+
+/** A worker-wide setting that is not per repository, such as the retention window (T25). */
+export function getWorkerSetting(key: string): string | undefined {
+  const row = db().prepare('SELECT value FROM worker_settings WHERE key = ?').get(key);
+  return row ? String(row.value) : undefined;
+}
+
+export function setWorkerSetting(key: string, value: string) {
+  db().prepare('INSERT OR REPLACE INTO worker_settings VALUES (?, ?)').run(key, value);
 }

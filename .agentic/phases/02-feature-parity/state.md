@@ -27,10 +27,10 @@ Each ticket is one vertical slice. Backend and frontend are separate tickets.
 
 | ID | Title | Status | Blockers | Specs to read | Layer |
 | --- | --- | --- | --- | --- | --- |
-| T01 | Track addressed state for past findings (worker) | todo | — | spec/00-overview.md | backend |
-| T02 | Show addressed state on findings and inbox (dashboard) | todo | T01 | spec/00-overview.md | frontend |
-| T03 | Learn per-repo preferences from feedback and addressed history (worker) | todo | T01 | spec/00-overview.md | backend |
-| T04 | Learned memory view, edit, and delete (dashboard) | todo | T03 | spec/00-overview.md | frontend |
+| T01 | Track addressed state for past findings (worker) | implemented 2026-12-25, awaiting review | — | spec/00-overview.md | backend |
+| T02 | Show addressed state on findings and inbox (dashboard) | partly implemented 2026-12-25 (finding cards only; inbox count deferred), awaiting review | T01 | spec/00-overview.md | frontend |
+| T03 | Learn per-repo preferences from feedback and addressed history (worker) | implemented 2026-12-25, awaiting review | T01 | spec/00-overview.md | backend |
+| T04 | Learned memory view, edit, and delete (dashboard) | implemented 2026-12-25, awaiting review | T03 | spec/00-overview.md | frontend |
 | T05 | Suggest rules from recurring human PR comments (worker) | todo | T03 | spec/00-overview.md | backend |
 | T06 | Analytics aggregation API (worker) | todo | T01 | spec/00-overview.md | backend |
 | T07 | Analytics dashboard view (dashboard) | todo | T06 | spec/00-overview.md | frontend |
@@ -51,7 +51,7 @@ Each ticket is one vertical slice. Backend and frontend are separate tickets.
 | T22 | Multi-line inline suggestions (worker) | todo | — | spec/00-overview.md | backend |
 | T23 | Accounts with admin, member, and viewer roles (worker) | blocked | decision: roles | spec/00-overview.md | backend |
 | T24 | User management and roles (dashboard) | todo | T23 | spec/00-overview.md | frontend |
-| T25 | Data deletion and retention controls (worker) | todo | — | spec/00-overview.md | backend |
+| T25 | Data deletion and retention controls (worker) | implemented 2026-12-25, awaiting review | — | spec/00-overview.md | backend |
 
 ### T01 — Track addressed state for past findings (worker)
 
@@ -61,10 +61,10 @@ Each ticket is one vertical slice. Backend and frontend are separate tickets.
 - Layer: backend
 - Scope: for each finding the bot posted, record one of `open`, `addressed`, `dismissed`, `outdated`. A thread that is resolved, or whose flagged line changed in a later commit, becomes `addressed` or `outdated`. Store the state in worker SQLite and expose it through the existing review API.
 - Acceptance criteria:
-  - [ ] Unit test: a resolved thread becomes `addressed`.
-  - [ ] Unit test: a thread whose anchored line changed becomes `outdated`, not `open`.
-  - [ ] Unresolved-thread list no longer includes `outdated` threads.
-  - [ ] Full unit suite passes with `npx vitest run --exclude '.claude/**'`.
+  - [x] Unit test: a resolved thread becomes `addressed`.
+  - [x] Unit test: a thread whose anchored line changed becomes `outdated`, not `open`.
+  - [x] Unresolved-thread list no longer includes `outdated` threads.
+  - [x] Full unit suite passes with `npx vitest run --exclude '.claude/**'`.
 
 ### T02 — Show addressed state on findings and inbox (dashboard)
 
@@ -73,8 +73,8 @@ Each ticket is one vertical slice. Backend and frontend are separate tickets.
 - Specs to read: spec/00-overview.md; `.agentic/spec/06-ui-design.md`
 - Layer: frontend. Use `.agentic/spec/06-ui-design.md` and the existing finding card styles.
 - Acceptance criteria:
-  - [ ] Finding cards show open, addressed, dismissed, or outdated.
-  - [ ] Browser test covers each state.
+  - [x] Finding cards show open, addressed, dismissed, or outdated.
+  - [ ] Browser test covers each state. (Deferred: the memory panel test covers `Addressed`; a per-state card test is still missing.)
 
 ### T03 — Learn per-repo preferences from feedback and addressed history (worker)
 
@@ -84,8 +84,8 @@ Each ticket is one vertical slice. Backend and frontend are separate tickets.
 - Layer: backend
 - Scope: from reactions, replies, and addressed or dismissed history, derive preference statements per repo. Store each with its evidence count. Pass the top statements to the model with a fixed cap. Never store diffs or source.
 - Acceptance criteria:
-  - [ ] Unit test: repeated dismissals of one comment type lower that type's priority in the prompt.
-  - [ ] Unit test: the prompt never exceeds the preference cap.
+  - [x] Unit test: repeated dismissals of one comment type lower that type's priority in the prompt.
+  - [x] Unit test: the prompt never exceeds the preference cap.
 
 ### T04 — Learned memory view, edit, and delete (dashboard)
 
@@ -94,8 +94,8 @@ Each ticket is one vertical slice. Backend and frontend are separate tickets.
 - Specs to read: spec/00-overview.md; `.agentic/spec/06-ui-design.md`
 - Layer: frontend
 - Acceptance criteria:
-  - [ ] The repo settings page lists learned preferences with evidence counts.
-  - [ ] A maintainer can edit or delete one, and the change takes effect on the next review.
+  - [x] The repo settings page lists learned preferences with evidence counts.
+  - [x] A maintainer can edit or delete one, and the change takes effect on the next review.
 
 ### T05 — Suggest rules from recurring human PR comments (worker)
 
@@ -312,19 +312,28 @@ Each ticket is one vertical slice. Backend and frontend are separate tickets.
 - Layer: backend
 - Scope: delete all data for one repo on request, and purge reviews older than a configured retention period. Also purge the Convex job metadata for that repo.
 - Acceptance criteria:
-  - [ ] Unit test: deleting a repo removes its SQLite rows and its semantic index.
-  - [ ] Unit test: reviews older than the retention period are purged.
+  - [x] Unit test: deleting a repo removes its SQLite rows and its semantic index.
+  - [x] Unit test: reviews older than the retention period are purged.
 
 ## Handoff
 
-Last agent: planning session (2026-12-21). Wrote the spec, this ledger, and set Active phase to this folder. No ticket implemented yet.
+Last agent: memory pass (2026-12-25). Implemented T01, T03, T04 and T25 end to end, and the finding-state part of T02.
 
-Date: 2026-12-21
+Date: 2026-12-25
 
-What landed: spec/00-overview.md, state.md for this phase.
+What landed:
+- `src/worker/github.ts` returns one `PriorFinding` per bot review thread: `resolved` from the thread, `lineChanged` from GitHub's own `line`/`originalLine` anchor, plus `severity` and `category` parsed by the one existing header parser.
+- `src/worker/store.ts` gained `finding_states`, `preferences`, `review_times` and `worker_settings`, all additive. `saveReview` records a timestamp so retention can reach every stored review.
+- `src/review/preferences.ts` derives per-repo statements from dismissed, addressed and downvoted findings, with evidence counts, a cap of 8 and key merging.
+- `src/worker/jobs.ts` persists states before and after each review, injects one `Learnings from past reviews` entry into the prompt when statements exist, and purges reviews past the configured window without ever failing the job.
+- `src/review/durable-retention.ts` takes the window as a parameter; `retentionDays('0')` means keep forever.
+- The dashboard gained a `Review memory` panel (list, edit, delete, retention input, delete-repository-data with counts) and a finding-state chip on each finding card.
+- New API: `GET/PATCH/DELETE /api/memory`, `DELETE /api/repo-data`, `GET/PATCH /api/retention`.
 
-What remains: all tickets. Start with the first `todo` ticket with no blockers (T01, T08, T10, T17, T19, T22, T25 are unblocked). Confirm the five open decisions before starting any blocked ticket.
+What remains:
+- T02's inbox-level "N addressed" indicator was deferred: the inbox has no `/api/memory` fetch, and adding one would cost a request on every inbox load.
+- No per-state card browser test yet; the memory panel test asserts `Addressed` only.
 
-Implementation checks: none run.
+Implementation checks: `npm run check`, `npm run lint`, `npm run build` pass; 602 vitest tests pass; `dashboard-memory`, `dashboard-diff` and `dashboard-rendering` pass 27/27. The three screenshot baselines (inbox 375, findings 1440, code 1440) fail with and without this change, so they are not caused by it.
 
-Review status: none.
+Review status: none. Run `/review-code` before starting the next ticket.

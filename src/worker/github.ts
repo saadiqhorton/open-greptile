@@ -8,8 +8,8 @@ import { dataDir, github } from './config.ts';
 import { githubApiUrl } from './config-schema.ts';
 import { errorDetail, redact } from './redact.ts';
 import { beginPublication, cancelPublication, publication, recordPublication } from './store.ts';
-import { severityRank } from '../review/severity.ts';
-import type { Job, PullRequestComment, StoredReview } from './types.ts';
+import { normalizeSeverity, severityRank } from '../review/severity.ts';
+import type { Job, PriorDiscussion, PriorFinding, PullRequestComment, StoredReview } from './types.ts';
 import { answerReviewQuestion, type Provider } from '../review/index.ts';
 import {
   defaultSummarySettings, githubText, mergeDescription, publicBadgeUrl, renderDescriptionBlock,
@@ -217,9 +217,38 @@ async function currentPull(job: Job, octokit: Octokit) {
   );
 }
 
-/** Reads the title out of a bot comment written by either the P-level or the legacy header. */
+const findingHeader = /^\*\*(P[0-2]|[A-Z]+)(?: · (logic|syntax|style))? · (.+)\*\*/;
+
+/**
+ * Reads the bot's finding header: `**P1 · Title**` or the legacy
+ * `**CRITICAL · Title**`, plus a comment type (`**P1 · logic · Title**`) when a
+ * body carries one. Severity is the P-level the review used, normalized so a
+ * legacy label and a current one compare equal; a marker that is neither is
+ * left off rather than reported as a severity GitHub never sent. The renderer
+ * emits only the severity today, so `category` is absent unless a body says
+ * otherwise.
+ */
+export function priorFindingHeader(body: string) {
+  const match = findingHeader.exec(body);
+  if (!match) return undefined;
+  const [, marker, category, title] = match;
+  return { title: title.slice(0, 180), severity: normalizeSeverity(marker), category };
+}
+
+/** The title of a bot finding comment, which the prior-finding reconciliation keys on. */
 export function priorFindingTitle(body: string) {
-  return /^\*\*(?:P[0-2]|[A-Z]+) · (.+)\*\*/.exec(body)?.[1]?.slice(0, 180);
+  return priorFindingHeader(body)?.title;
+}
+
+/**
+ * GitHub's own anchor signal for a review comment, not a diff recomputation:
+ * `line` is null once the anchored line is not part of the current diff, and
+ * `originalLine` differs from `line` once GitHub carried the comment onto a
+ * later revision. Either means the code the finding pointed at has moved or
+ * gone.
+ */
+function anchoredLineMoved(comment: { line?: number | null; originalLine?: number | null }) {
+  return comment.line == null || (comment.originalLine != null && comment.originalLine !== comment.line);
 }
 
 function bareRepositoryPath(owner: string, repo: string) {
@@ -316,7 +345,7 @@ export async function fetchRepository(job: Job, signal?: AbortSignal) {
       .then(({ data }) => data.check_runs.map((check) => ({
         name: check.name.slice(0, 100), status: check.status, conclusion: check.conclusion, url: check.html_url,
       }))).catch(() => []),
-    previousDiscussion(job, octokit),
+    previousDiscussion(job, priorDiscussionClient(octokit)),
   ]);
   return {
     repositoryPath: repoPath,
@@ -524,17 +553,36 @@ export async function pullRequestSummary(job: Job, ttlMs = 60_000, forceFresh = 
   }
 }
 
-type PriorComment = { url: string; title: string; path: string; down: number; up: number };
+type PriorComment = PriorDiscussion['unresolved'][number];
 
-async function previousDiscussion(job: Job, octokit: Octokit) {
+type PriorThread = { isResolved: boolean; comments: { nodes: Array<{
+  body: string; path: string; url: string; line: number | null; originalLine: number | null;
+  author: { login: string; __typename: string } | null;
+  reactionGroups: { content: string; users: { totalCount: number } }[];
+}> } };
+
+type PreviousFindingsData = { repository: { pullRequest: { reviewThreads: { nodes: PriorThread[] } } } };
+
+/**
+ * The one GraphQL call the prior-finding reconciliation makes. A narrow method
+ * shape, like `PublishClient`, so a test can hand in a plain fake; the live
+ * client is built by `priorDiscussionClient` below.
+ */
+export interface PriorDiscussionClient {
+  graphql(query: string, parameters: object): Promise<PreviousFindingsData>;
+}
+
+function priorDiscussionClient(octokit: Octokit): PriorDiscussionClient {
+  return {
+    graphql: (query, parameters) => octokit.graphql<PreviousFindingsData>(query, parameters as never),
+  };
+}
+
+export async function previousDiscussion(job: Job, client: PriorDiscussionClient): Promise<PriorDiscussion> {
   const bot = process.env.GITHUB_BOT_LOGIN?.toLowerCase();
-  if (!bot) return { unresolved: [] as PriorComment[], feedback: [] as PriorComment[] };
+  if (!bot) return { unresolved: [], feedback: [], findings: [] };
   try {
-    type Thread = { isResolved: boolean; comments: { nodes: {
-      body: string; path: string; url: string; author: { login: string; __typename: string } | null;
-      reactionGroups: { content: string; users: { totalCount: number } }[];
-    }[] } };
-    const { repository } = await octokit.graphql<{ repository: { pullRequest: { reviewThreads: { nodes: Thread[] } } } }>(`
+    const data = await client.graphql(`
       query PreviousFindings($owner: String!, $repo: String!, $number: Int!) {
         repository(owner: $owner, name: $repo) {
           pullRequest(number: $number) {
@@ -542,7 +590,11 @@ async function previousDiscussion(job: Job, octokit: Octokit) {
               nodes {
                 isResolved
                 comments(first: 1) {
-                  nodes { body path url author { login __typename } reactionGroups { content users { totalCount } } }
+                  nodes {
+                    body path url line originalLine
+                    author { login __typename }
+                    reactionGroups { content users { totalCount } }
+                  }
                 }
               }
             }
@@ -550,19 +602,37 @@ async function previousDiscussion(job: Job, octokit: Octokit) {
         }
       }
     `, { owner: job.owner, repo: job.repo, number: job.number });
+    const threads = data.repository.pullRequest.reviewThreads.nodes;
     const unresolved: PriorComment[] = [];
     const feedback: PriorComment[] = [];
-    for (const thread of repository.pullRequest.reviewThreads.nodes) {
+    const findings: PriorFinding[] = [];
+    for (const thread of threads) {
       const comment = thread.comments.nodes[0];
       if (!comment?.author || comment.author.__typename !== 'Bot' || comment.author.login.toLowerCase().replace(/\[bot\]$/, '') !== bot.replace(/\[bot\]$/, '')) continue;
-      const title = priorFindingTitle(comment.body);
-      if (!title || !comment.url.startsWith('https://github.com/')) continue;
+      const header = priorFindingHeader(comment.body);
+      if (!header || !comment.url.startsWith('https://github.com/')) continue;
       const count = (content: string) => comment.reactionGroups.find((group) => group.content === content)?.users.totalCount ?? 0;
-      const entry = { url: comment.url, path: comment.path, title, up: count('THUMBS_UP'), down: count('THUMBS_DOWN') };
-      if (!thread.isResolved) unresolved.push(entry);
+      const entry = { url: comment.url, path: comment.path, title: header.title, up: count('THUMBS_UP'), down: count('THUMBS_DOWN') };
+      // An unresolved thread whose anchored line moved is reported `outdated`, not
+      // `open`: the flagged line is gone, so re-posting the comment would point at
+      // code that no longer exists. It stays in `feedback`, and the model may still
+      // raise the issue at its new location.
+      if (!thread.isResolved && !anchoredLineMoved(comment)) unresolved.push(entry);
       feedback.push(entry);
+      // Severity and category are only set when the body carried them; a body
+      // written before those markers existed keeps them undefined rather than
+      // gaining a value GitHub never sent.
+      findings.push({
+        url: comment.url,
+        path: comment.path,
+        title: header.title,
+        ...(header.severity ? { severity: header.severity } : {}),
+        ...(header.category ? { category: header.category } : {}),
+        resolved: thread.isResolved,
+        lineChanged: anchoredLineMoved(comment),
+      });
     }
-    return { unresolved, feedback };
+    return { unresolved, feedback, findings };
   } catch (error) {
     // Best effort, but a permission error or a bot-login typo disables prior
     // finding reconciliation; say so once per review instead of silently.
@@ -570,7 +640,7 @@ async function previousDiscussion(job: Job, octokit: Octokit) {
       `The prior findings of ${job.owner}/${job.repo}#${job.number} could not be read from GitHub (${redact(errorDetail(error))}). ` +
       'Check GITHUB_BOT_LOGIN (it must match the App\'s bot login exactly) and that the App can read pull requests.',
     );
-    return { unresolved: [], feedback: [] };
+    return { unresolved: [], feedback: [], findings: [] };
   }
 }
 
