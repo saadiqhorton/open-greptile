@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import { chmod, lstat, readdir } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
 
 const COMMIT_ID = /^[0-9a-f]{40}$/;
 
@@ -76,4 +77,20 @@ export async function exportCommit(
     tar.stdin.on('error', failed);
     git.stdout.pipe(tar.stdin);
   });
+}
+
+/**
+ * Makes an exported tree writable by the sandbox user (uid 1000), whatever uid the worker runs as.
+ * Symlinks are skipped: chmod follows them, and a symlink in PR code must not change the mode of a
+ * file outside the checkout.
+ */
+export async function makeTreeWritable(root: string): Promise<void> {
+  const info = await lstat(root);
+  if (info.isSymbolicLink()) return;
+  if (info.isDirectory()) {
+    await chmod(root, 0o777);
+    for (const entry of await readdir(root)) await makeTreeWritable(join(root, entry));
+  } else if (info.isFile()) {
+    await chmod(root, (info.mode & 0o777) | 0o666);
+  }
 }

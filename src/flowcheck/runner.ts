@@ -5,12 +5,12 @@ import { join, posix } from 'node:path';
 import { Repository } from '../review/git.ts';
 import { selectFlows } from './agent.ts';
 import { parseFlowcheckConfigText } from './config.ts';
-import type { EvidenceStore } from './evidence.ts';
+import { readEvidenceFile, type EvidenceStore } from './evidence.ts';
 import { matchFlows } from './flows/match.ts';
 import { flowHash, parseFlowText } from './flows/schema.ts';
 import { buildGraph } from './graph/build.ts';
 import { blastRadius } from './graph/blast.ts';
-import { exportCommit } from './sandbox/checkout.ts';
+import { exportCommit, makeTreeWritable } from './sandbox/checkout.ts';
 import { buildDockerRunArgs, buildEnvFileText } from './sandbox/docker-args.ts';
 import { startEgressProxy, type EgressProxy } from './sandbox/egress.ts';
 import type { FlowcheckStore } from './store.ts';
@@ -163,7 +163,7 @@ async function execute(input: FlowcheckRunInput, layout: Layout, spawnDocker: Sp
   const selectedFlows = selected.map((match: FlowMatch) => match.flow);
 
   await exportCommit(input.repositoryPath, input.head, layout.workspace, input.signal);
-  await chmod(layout.workspace, 0o777);
+  await makeTreeWritable(layout.workspace);
 
   await writePlan(layout.planFile, config, selectedFlows);
   await writeEnvFile(layout.envFile, config);
@@ -441,7 +441,7 @@ async function cleanup(layout: Layout): Promise<void> {
 
 async function readResults(evidenceDir: string): Promise<SandboxResults | undefined> {
   try {
-    const parsed: unknown = JSON.parse(await readFile(join(evidenceDir, 'results.json'), 'utf8'));
+    const parsed: unknown = JSON.parse((await readEvidenceFile(join(evidenceDir, 'results.json'))).toString('utf8'));
     return isSandboxResults(parsed) ? parsed : undefined;
   } catch {
     return undefined;

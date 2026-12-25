@@ -47,6 +47,9 @@ function formatBytes(bytes: number): string {
 
 // Artifact names are "<flowId>-<attempt>-<rest>". Match the flow id that the name starts with
 // and that is followed by an attempt number, so "billing" does not claim "billing-upgrade-1-…".
+const RUN_POLL_MS = 5000;
+const MAX_RUN_POLLS = 200; // about 17 minutes, longer than the default 900 s run limit
+
 function flowIdFor(name: string, flows: FlowResult[]): string | undefined {
   return flows
     .map((flow) => flow.flowId)
@@ -220,10 +223,30 @@ export function FlowcheckPanel({ owner, repo, number, head }: {
   const [detailError, setDetailError] = useState("");
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState("");
+  const [pendingRunId, setPendingRunId] = useState("");
+
+  // A run is saved only when it finishes, so poll the list until the run started here appears.
+  useEffect(() => {
+    if (!pendingRunId) return;
+    let polls = 0;
+    const timer = window.setInterval(() => {
+      polls += 1;
+      setReloadKey((key) => key + 1);
+      if (polls >= MAX_RUN_POLLS) setPendingRunId("");
+    }, RUN_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [pendingRunId]);
+
+  useEffect(() => {
+    if (pendingRunId && runs?.some((run) => run.id === pendingRunId)) setPendingRunId("");
+  }, [pendingRunId, runs]);
+
+  useEffect(() => {
+    setRuns(undefined);
+  }, [owner, repo, number]);
 
   useEffect(() => {
     let active = true;
-    setRuns(undefined);
     setListError("");
     listFlowcheckRuns(owner, repo, number)
       .then((list) => { if (active) setRuns(list); })
@@ -262,7 +285,8 @@ export function FlowcheckPanel({ owner, repo, number, head }: {
     setStarting(true);
     setStartError("");
     try {
-      await startFlowcheckRun(owner, repo, number, head);
+      const { runId } = await startFlowcheckRun(owner, repo, number, head);
+      setPendingRunId(runId);
       setReloadKey((key) => key + 1);
     } catch (reason) {
       setStartError(messageOf(reason));
@@ -281,6 +305,7 @@ export function FlowcheckPanel({ owner, repo, number, head }: {
         <button className="button primary" type="button" onClick={() => void startRun()} disabled={starting}>Run Flowcheck</button>
       </div>
       {starting && <p className="flowcheck-loading" role="status">Starting a Flowcheck run…</p>}
+      {pendingRunId && <p className="flowcheck-loading" role="status">Waiting for this run to finish…</p>}
       {startError && <p className="flowcheck-error" role="alert">{startError}</p>}
       {runs === undefined && !listError && <p className="flowcheck-loading" role="status">Loading Flowcheck runs…</p>}
       {listError && <p className="flowcheck-error" role="alert">Flowcheck runs could not be loaded. {listError}</p>}

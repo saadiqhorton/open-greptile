@@ -33,7 +33,7 @@ import {
 import { accountPath, createAccount, loadAccount, newSessionSecret, replaceAccount, SetupCode } from './account-store.ts';
 import { changePasswordPage, setupPage, signInPage, stylesheetFrom, unavailablePage, type PageMessage } from './sign-in-page.ts';
 import { diffChangedLines } from '../flowcheck/changes.ts';
-import { EvidenceStore } from '../flowcheck/evidence.ts';
+import { EvidenceStore, readEvidenceFile } from '../flowcheck/evidence.ts';
 import { runFlowcheck } from '../flowcheck/runner.ts';
 import { openFlowcheckStore, type FlowcheckStore } from '../flowcheck/store.ts';
 import {
@@ -217,7 +217,7 @@ async function flowcheckApi(req: IncomingMessage, res: ServerResponse, url: URL)
       if (outcome.status !== 200) break;
       // The dashboard links to artifacts, so the bytes are streamed. The file path stays on the worker.
       const { file, contentType } = outcome.body as { file: string; contentType: string };
-      const bytes = await readFile(file).catch(() => undefined);
+      const bytes = await readEvidenceFile(file).catch(() => undefined);
       if (!bytes) return respond(res, 404, { error: 'artifact_not_found' });
       res.writeHead(200, { 'content-type': contentType, 'cache-control': 'no-store' });
       res.end(bytes);

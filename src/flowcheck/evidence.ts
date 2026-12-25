@@ -1,5 +1,5 @@
-import { statSync, type Dirent } from 'node:fs';
-import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { constants as fsConstants, lstatSync, type Dirent } from 'node:fs';
+import { lstat, mkdir, open, readdir, rm, writeFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import type { Artifact } from './types.ts';
 
@@ -56,7 +56,8 @@ export class EvidenceStore {
     const path = join(dir, name);
     let isFile = false;
     try {
-      isFile = statSync(path).isFile();
+      // lstat, not stat: a symlink written by sandbox code must not be followed to a host file.
+      isFile = lstatSync(path).isFile();
     } catch {
       isFile = false;
     }
@@ -79,7 +80,7 @@ export class EvidenceStore {
       .sort();
     return Promise.all(
       files.map(async (name) => {
-        const info = await stat(join(dir, name));
+        const info = await lstat(join(dir, name));
         return { name, bytes: info.size, contentType: contentTypeFor(name) };
       }),
     );
@@ -87,5 +88,22 @@ export class EvidenceStore {
 
   async removeRun(runId: string): Promise<void> {
     await rm(this.runDir(runId), { recursive: true, force: true });
+  }
+}
+
+/** Reads an evidence file without following a symlink, so sandbox output cannot point the worker at a host file. */
+export async function readEvidenceFile(path: string): Promise<Buffer> {
+  let handle;
+  try {
+    handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  } catch {
+    throw new Error('artifact not found');
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) throw new Error('artifact not found');
+    return await handle.readFile();
+  } finally {
+    await handle.close();
   }
 }
