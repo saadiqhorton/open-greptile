@@ -331,8 +331,7 @@ What landed:
 - New API: `GET/PATCH/DELETE /api/memory`, `DELETE /api/repo-data`, `GET/PATCH /api/retention`.
 
 What remains:
-- T02's inbox-level "N addressed" indicator was deferred: the inbox has no `/api/memory` fetch, and adding one would cost a request on every inbox load.
-- No per-state card browser test yet; the memory panel test asserts `Addressed` only.
+- T02 is done for finding cards. Its one outstanding item is the inbox-level "N addressed" indicator, deferred because the inbox has no `/api/memory` fetch and adding one would cost a request on every inbox load.
 
 Implementation checks after the review fixes: `npm run check`, `npm run lint` and `npm run build` pass; 1068 vitest tests pass; the memory browser suite passes 11/11. The three screenshot baselines (inbox 375, findings 1440, code 1440) fail with and without this change, so they are not caused by it.
 
