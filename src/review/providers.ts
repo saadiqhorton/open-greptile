@@ -712,10 +712,12 @@ async function rawModelRequest(
 
   let result: Response;
   const timeout = AbortSignal.timeout(timeoutMs);
-  // A streamed call shows its headers and then a steady flow of tokens within
-  // seconds, so a silent one is stuck in the provider's queue: give up on it early
-  // (modelRequest sends it once more) instead of waiting out the whole budget. A
-  // non-streamed answer arrives only when it is finished, so it keeps the budget.
+  // Fetch's bundled dispatcher has shorter header/body deadlines than the model-call
+  // budget, so scope Undici's deadlines to this request only. A streamed call shows its
+  // headers and then a steady flow of tokens within seconds, so a silent one is stuck
+  // in the provider's queue: give up on it early (modelRequest sends it once more)
+  // instead of waiting out the whole budget. A non-streamed answer arrives only when it
+  // is finished, so it keeps the budget.
   const stallLimit = stallLimitMs ?? ("stallMs" in provider ? provider.stallMs : undefined);
   const stallMs = streaming && stallLimit ? Math.min(stallLimit, timeoutMs) : timeoutMs;
   const dispatcher = new Agent({

@@ -1,8 +1,9 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  isRetryableGitHubError, priorFindingTitle, publishReviewWith, pullMergeStatusWith, reviewCheckFacts, reviewCheckName, supersedeReviewCheck, syncSummaryDescriptionWith, upsertReviewCheck, WorkerError,
-  type MergeStatusClient, type PublishClient,
+  isRetryableGitHubError, previousDiscussion, priorFindingTitle, publishReviewWith, pullMergeStatusWith,
+  reviewCheckFacts, reviewCheckName, supersedeReviewCheck, syncSummaryDescriptionWith, upsertReviewCheck, WorkerError,
+  type MergeStatusClient, type PriorDiscussionClient, type PublishClient,
 } from "./github.ts";
 import { defaultSummarySettings } from "../review/summary.ts";
 import type { Job, StoredReview } from "./types.ts";
@@ -600,5 +601,124 @@ describe("PR overview details from GitHub", () => {
     };
     await expect(pullMergeStatusWith(client, job(randomBytes(20).toString("hex"))))
       .rejects.toMatchObject<Partial<WorkerError>>({ code: "stale_revision" });
+  });
+});
+
+describe("prior finding state from GitHub review threads (T01)", () => {
+  const botLogin = "open-greptile[bot]";
+
+  const comment = (overrides: Record<string, unknown> = {}) => ({
+    body: "**P1 · A retried order can be charged twice**\n\nBody.",
+    path: "src/orders.ts",
+    url: "https://github.com/acme/app/pull/7#discussion_r1",
+    line: 74,
+    originalLine: 74,
+    author: { login: botLogin, __typename: "Bot" },
+    reactionGroups: [
+      { content: "THUMBS_UP", users: { totalCount: 2 } },
+      { content: "THUMBS_DOWN", users: { totalCount: 1 } },
+    ],
+    ...overrides,
+  });
+
+  const thread = (isResolved: boolean, first: Record<string, unknown> = {}) => ({
+    isResolved, comments: { nodes: [comment(first)] },
+  });
+
+  const client = (nodes: unknown[]): PriorDiscussionClient => ({
+    graphql: async () => ({ repository: { pullRequest: { reviewThreads: { nodes: nodes as never } } } }),
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("records a resolved thread as resolved", async () => {
+    vi.stubEnv("GITHUB_BOT_LOGIN", botLogin);
+    const discussion = await previousDiscussion(job(randomBytes(20).toString("hex")), client([thread(true)]));
+    expect(discussion.findings).toEqual([{
+      url: "https://github.com/acme/app/pull/7#discussion_r1",
+      path: "src/orders.ts",
+      title: "A retried order can be charged twice",
+      severity: "P1",
+      resolved: true,
+      lineChanged: false,
+    }]);
+    expect(discussion.unresolved).toEqual([]);
+    expect(discussion.feedback).toEqual([{
+      url: "https://github.com/acme/app/pull/7#discussion_r1", path: "src/orders.ts",
+      title: "A retried order can be charged twice", up: 2, down: 1,
+    }]);
+  });
+
+  it("reads GitHub's anchor as lineChanged when line is null", async () => {
+    vi.stubEnv("GITHUB_BOT_LOGIN", botLogin);
+    const discussion = await previousDiscussion(
+      job(randomBytes(20).toString("hex")),
+      client([thread(false, { line: null, originalLine: 74 })]),
+    );
+    expect(discussion.findings[0]).toMatchObject({ resolved: false, lineChanged: true });
+    // The anchored line is gone, so re-posting the comment would point at nothing:
+    // the thread is reported `outdated` and stays out of the unresolved list.
+    expect(discussion.unresolved).toEqual([]);
+  });
+
+  it("reads a carried-over originalLine as lineChanged", async () => {
+    vi.stubEnv("GITHUB_BOT_LOGIN", botLogin);
+    const discussion = await previousDiscussion(
+      job(randomBytes(20).toString("hex")),
+      client([thread(false, { line: 81, originalLine: 74 })]),
+    );
+    expect(discussion.findings[0]).toMatchObject({ lineChanged: true });
+  });
+
+  it("keeps an unchanged anchor as lineChanged false, and missing GitHub fields stay absent", async () => {
+    vi.stubEnv("GITHUB_BOT_LOGIN", botLogin);
+    const discussion = await previousDiscussion(
+      job(randomBytes(20).toString("hex")),
+      client([thread(false, { line: 74, originalLine: null })]),
+    );
+    expect(discussion.findings[0]).toMatchObject({ lineChanged: false, resolved: false });
+    expect(discussion.findings[0]).not.toHaveProperty("category");
+  });
+
+  it("carries the comment type when the body publishes one, and a legacy severity", async () => {
+    vi.stubEnv("GITHUB_BOT_LOGIN", botLogin);
+    const discussion = await previousDiscussion(
+      job(randomBytes(20).toString("hex")),
+      client([thread(false, { body: "**CRITICAL · logic · Charged twice**\n\nBody." })]),
+    );
+    expect(discussion.findings[0]).toMatchObject({ title: "Charged twice", severity: "P0", category: "logic" });
+  });
+
+  it("excludes a thread a human opened", async () => {
+    vi.stubEnv("GITHUB_BOT_LOGIN", botLogin);
+    const discussion = await previousDiscussion(
+      job(randomBytes(20).toString("hex")),
+      client([thread(false, { author: { login: "sam", __typename: "User" } })]),
+    );
+    expect(discussion).toEqual({ unresolved: [], feedback: [], findings: [], readFailed: false });
+  });
+
+  it("returns empty findings and readFailed when the GraphQL read fails, logging once", async () => {
+    vi.stubEnv("GITHUB_BOT_LOGIN", botLogin);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const failing: PriorDiscussionClient = { graphql: async () => { throw new Error("Resource not accessible by integration"); } };
+    const discussion = await previousDiscussion(job(randomBytes(20).toString("hex")), failing);
+    expect(discussion).toEqual({ unresolved: [], feedback: [], findings: [], readFailed: true });
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  it("returns empty findings without readFailed when no bot login is configured", async () => {
+    vi.stubEnv("GITHUB_BOT_LOGIN", "");
+    const discussion = await previousDiscussion(job(randomBytes(20).toString("hex")), client([thread(true)]));
+    expect(discussion).toEqual({ unresolved: [], feedback: [], findings: [], readFailed: false });
+  });
+
+  it("reports a successful read as readFailed false, even with no thread", async () => {
+    vi.stubEnv("GITHUB_BOT_LOGIN", botLogin);
+    const discussion = await previousDiscussion(job(randomBytes(20).toString("hex")), client([]));
+    expect(discussion).toEqual({ unresolved: [], feedback: [], findings: [], readFailed: false });
   });
 });

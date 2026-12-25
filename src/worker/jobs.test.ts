@@ -20,6 +20,14 @@ const mocks = vi.hoisted(() => ({
   settings: vi.fn(),
   fetch: vi.fn(),
   semanticIndex: vi.fn(),
+  saveFindingStates: vi.fn(),
+  listFindingStates: vi.fn(),
+  deleteFindingStatesByPrefix: vi.fn(),
+  savePreferences: vi.fn(),
+  listPreferences: vi.fn(),
+  isPreferenceKeyManual: vi.fn(),
+  purgeReviewsBefore: vi.fn(),
+  getWorkerSetting: vi.fn(),
 }));
 vi.mock('node:fs', () => ({ mkdirSync: vi.fn() }));
 vi.mock('./config.ts', () => ({ dataDir: '/tmp', getProvider: vi.fn() }));
@@ -53,6 +61,14 @@ vi.mock('./store.ts', () => ({
   clearFilterReason: mocks.clearReason,
   saveFailureReason: mocks.failureReason,
   clearFailureReason: mocks.clearFailureReason,
+  saveFindingStates: mocks.saveFindingStates,
+  listFindingStates: mocks.listFindingStates,
+  deleteFindingStatesByPrefix: mocks.deleteFindingStatesByPrefix,
+  savePreferences: mocks.savePreferences,
+  listPreferences: mocks.listPreferences,
+  isPreferenceKeyManual: mocks.isPreferenceKeyManual,
+  purgeReviewsBefore: mocks.purgeReviewsBefore,
+  getWorkerSetting: mocks.getWorkerSetting,
 }));
 vi.mock('./semantic.ts', () => ({
   keywordIndexPath: (owner: string, repo: string) => `/tmp/index/${owner.toLowerCase()}.${repo.toLowerCase()}.sqlite`,
@@ -93,7 +109,7 @@ beforeEach(() => {
   mocks.settings.mockReturnValue({ provider: 'ollama', mode: 'preview' });
   mocks.fetch.mockResolvedValue({
     repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
-    previousDiscussion: { unresolved: [], feedback: [] },
+    previousDiscussion: { unresolved: [], feedback: [], findings: [], readFailed: false },
     facts: { labels: ['wip'], author: 'octocat', baseBranch: 'main', title: 'Fix the total', description: 'Body', draft: false },
   });
   mocks.review.mockResolvedValue({
@@ -103,6 +119,22 @@ beforeEach(() => {
   mocks.request.mockResolvedValue({ ok: true });
   mocks.publish.mockResolvedValue(12);
   mocks.preflight.mockResolvedValue(undefined);
+  // Memory: no prior findings, no learned preferences, no retention override.
+  mocks.listFindingStates.mockReturnValue([]);
+  mocks.listPreferences.mockReturnValue([]);
+  mocks.deleteFindingStatesByPrefix.mockReturnValue(0);
+  mocks.isPreferenceKeyManual.mockReturnValue(false);
+  mocks.purgeReviewsBefore.mockReturnValue(0);
+  mocks.getWorkerSetting.mockReturnValue(undefined);
+  delete process.env.REVIEW_RETENTION_DAYS;
+});
+
+afterEach(() => {
+  // Leave the durable gate exactly as this file found it for the other suites.
+  if (savedEnv.engine === undefined) delete process.env.REVIEW_ENGINE;
+  else process.env.REVIEW_ENGINE = savedEnv.engine;
+  if (savedEnv.plan === undefined) delete process.env.OPENCODE_PLAN;
+  else process.env.OPENCODE_PLAN = savedEnv.plan;
 });
 
 afterEach(() => {
@@ -341,5 +373,200 @@ describe('worker and coordinator boundary', () => {
     delete process.env.REVIEW_ENGINE;
     await processJob({ ...job, generation: 2 });
     expect(mocks.supersedeCheck).toHaveBeenCalledWith(expect.objectContaining({ generation: 2 }));
+  });
+});
+
+describe('durable memory wiring', () => {
+  const prior = {
+    url: 'https://github.com/acme/app/pull/42#discussion_r1',
+    path: 'src/orders.ts',
+    title: 'A retried order can be charged twice',
+  };
+  const priorDiscussion = (overrides: Record<string, unknown> = {}) => ({
+    unresolved: [], feedback: [], readFailed: false, findings: [{ ...prior, resolved: false, lineChanged: false, ...overrides }],
+  });
+  const reviewOptions = () => (mocks.review.mock.calls[0] as [{
+    knowledge?: Array<{ title: string; content: string }>;
+  }])[0];
+
+  it('persists a resolved thread as addressed', async () => {
+    mocks.fetch.mockResolvedValue({
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
+      previousDiscussion: priorDiscussion({ resolved: true }),
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
+    });
+    await processJob(job);
+
+    expect(mocks.saveFindingStates).toHaveBeenCalledWith('acme/app', [
+      expect.objectContaining({ url: prior.url, path: prior.path, title: prior.title, resolved: true, state: 'addressed' }),
+    ]);
+  });
+
+  it('persists a moved line on an unresolved thread as outdated, not open', async () => {
+    mocks.fetch.mockResolvedValue({
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
+      previousDiscussion: priorDiscussion({ resolved: false, lineChanged: true }),
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
+    });
+    await processJob(job);
+
+    expect(mocks.saveFindingStates).toHaveBeenCalledWith('acme/app', [
+      expect.objectContaining({ url: prior.url, resolved: false, lineChanged: true, state: 'outdated' }),
+    ]);
+  });
+
+  it('records a finding this run posts as open after the review is saved', async () => {
+    await processJob(job);
+
+    const rows = mocks.saveFindingStates.mock.calls.at(-1)?.[1] as Array<Record<string, unknown>>;
+    expect(rows).toEqual([
+      expect.objectContaining({ path: finding.path, title: finding.title, severity: 'P1', state: 'open', resolved: false }),
+    ]);
+    // The row is written after the review itself, so the saved review already exists.
+    expect(mocks.save.mock.invocationCallOrder[0]).toBeLessThan(mocks.saveFindingStates.mock.invocationCallOrder.at(-1)!);
+  });
+
+  it('carries learned preferences into the prompt as one learnings entry', async () => {
+    mocks.listPreferences.mockReturnValue([
+      { key: 'area:src', statement: 'Keep reviewing src changes closely', evidence: 2, updatedAt: 1 },
+    ]);
+    await processJob(job);
+
+    const learnings = reviewOptions().knowledge?.filter((entry) => entry.title === 'Learnings from past reviews') ?? [];
+    expect(learnings).toEqual([
+      { title: 'Learnings from past reviews', content: 'Keep reviewing src changes closely' },
+    ]);
+    // The merged statements are stored for the next review and the dashboard.
+    expect(mocks.savePreferences).toHaveBeenCalledWith('acme/app', [
+      { key: 'area:src', statement: 'Keep reviewing src changes closely', evidence: 2 },
+    ]);
+    // The existing knowledge entries stay.
+    expect(reviewOptions().knowledge).toContainEqual({ title: 'Maintainer notes', content: 'Private repo rule' });
+  });
+
+  it('omits the learnings entry when nothing was learned', async () => {
+    await processJob(job);
+
+    const titles = (reviewOptions().knowledge ?? []).map((entry) => entry.title);
+    expect(titles).not.toContain('Learnings from past reviews');
+  });
+
+  it('keeps a maintainer-edited preference against a review that derives the same key', async () => {
+    // An addressed finding on src/orders.ts derives `area:src` as "keep reviewing",
+    // but the maintainer rewrote that statement; their wording must survive.
+    mocks.fetch.mockResolvedValue({
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
+      previousDiscussion: priorDiscussion({ resolved: true }),
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
+    });
+    mocks.listFindingStates.mockReturnValue([
+      { ...prior, state: 'addressed', observedAt: 1, resolved: true, lineChanged: false },
+    ]);
+    mocks.listPreferences.mockReturnValue([
+      { key: 'area:src', statement: 'Prefer small focused helpers in src', evidence: 9, manual: true, updatedAt: 1 },
+    ]);
+    await processJob(job);
+
+    const learnings = reviewOptions().knowledge?.find((entry) => entry.title === 'Learnings from past reviews');
+    expect(learnings?.content).toBe('Prefer small focused helpers in src');
+    // The stored row keeps the maintainer's wording and evidence, and stays manual.
+    expect(mocks.savePreferences).toHaveBeenCalledWith('acme/app', [
+      { key: 'area:src', statement: 'Prefer small focused helpers in src', evidence: 9, manual: true },
+    ]);
+  });
+
+  it('does not derive back a preference whose manual row a maintainer deleted', async () => {
+    mocks.fetch.mockResolvedValue({
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
+      previousDiscussion: priorDiscussion({ resolved: true }),
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
+    });
+    mocks.listFindingStates.mockReturnValue([
+      { ...prior, state: 'addressed', observedAt: 1, resolved: true, lineChanged: false },
+    ]);
+    // The maintainer wrote this statement and then deleted it; the addressed
+    // finding would otherwise re-derive `area:src` in the old wording.
+    mocks.isPreferenceKeyManual.mockImplementation((_repo: string, key: string) => key === 'area:src');
+    await processJob(job);
+
+    const titles = (reviewOptions().knowledge ?? []).map((entry) => entry.title);
+    expect(titles).not.toContain('Learnings from past reviews');
+    expect(mocks.savePreferences).toHaveBeenCalledWith('acme/app', []);
+    expect(mocks.isPreferenceKeyManual).toHaveBeenCalledWith('acme/app', 'area:src');
+  });
+
+  it('drops the pending row for a finding once its discussion URL arrives', async () => {
+    mocks.fetch.mockResolvedValue({
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
+      previousDiscussion: priorDiscussion({ resolved: true }),
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
+    });
+    await processJob(job);
+
+    // The placeholder written when the finding was posted goes before the real
+    // URL is recorded, so the panel holds one row per finding.
+    expect(mocks.deleteFindingStatesByPrefix).toHaveBeenCalledWith('acme/app', 'pending:acme/app#42:');
+    const deletedAt = mocks.deleteFindingStatesByPrefix.mock.invocationCallOrder[0];
+    expect(deletedAt).toBeLessThan(mocks.saveFindingStates.mock.invocationCallOrder[0]);
+    // The finding this run posted last time was keyed under exactly that prefix, so
+    // the sweep takes its placeholder and the real URL replaces it.
+    const rows = mocks.saveFindingStates.mock.calls[0]?.[1] as Array<Record<string, unknown>>;
+    expect(rows.every(({ url }) => String(url).startsWith('https://github.com/acme/app/pull/42#'))).toBe(true);
+  });
+
+  it('never exceeds eight knowledge entries or eight learnings statements', async () => {
+    mocks.listPreferences.mockReturnValue(Array.from({ length: 12 }, (_, index) => ({
+      key: `area:area${index}`, statement: `Statement ${index}`, evidence: index + 1, updatedAt: 1,
+    })));
+    await processJob(job);
+
+    const knowledge = reviewOptions().knowledge ?? [];
+    expect(knowledge.length).toBeLessThanOrEqual(8);
+    const learnings = knowledge.find((entry) => entry.title === 'Learnings from past reviews');
+    expect(learnings?.content.split('\n')).toHaveLength(8);
+  });
+
+  it('keeps the review memory when the GitHub thread read failed', async () => {
+    // The query threw, so the empty lists say nothing about the pull request's
+    // real findings; the comments are still on GitHub.
+    mocks.fetch.mockResolvedValue({
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
+      previousDiscussion: { unresolved: [], feedback: [], findings: [], readFailed: true },
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
+    });
+    await processJob(job);
+
+    // Neither the pending placeholder sweep nor the reconciled write runs, so the
+    // `open` rows an earlier run recorded survive.
+    expect(mocks.deleteFindingStatesByPrefix).not.toHaveBeenCalled();
+    expect(mocks.saveFindingStates).toHaveBeenCalledOnce();
+    const [repository, rows] = mocks.saveFindingStates.mock.calls[0] as [string, Array<Record<string, unknown>>];
+    // The one write is the findings this run posted, not the empty reconciled list.
+    expect(repository).toBe('acme/app');
+    expect(rows).toEqual([
+      expect.objectContaining({ path: finding.path, title: finding.title, state: 'open' }),
+    ]);
+    expect(rows.every(({ url }) => String(url).startsWith('pending:acme/app#42:'))).toBe(true);
+  });
+
+  it('purges nothing when the retention window is zero', async () => {
+    mocks.getWorkerSetting.mockReturnValue('0');
+    await processJob(job);
+
+    expect(mocks.purgeReviewsBefore).not.toHaveBeenCalled();
+  });
+
+  it('purges reviews older than the configured window, and logs instead of failing a review', async () => {
+    mocks.getWorkerSetting.mockReturnValue('7');
+    await processJob(job);
+    expect(mocks.purgeReviewsBefore).toHaveBeenCalledWith(expect.any(Number));
+    const cutoff = mocks.purgeReviewsBefore.mock.calls[0][0] as number;
+    // Seven days back, within a minute of now.
+    expect(Math.abs(Date.now() - 7 * 86_400_000 - cutoff)).toBeLessThan(60_000);
+
+    // A failing sweep is not the review's failure.
+    mocks.purgeReviewsBefore.mockImplementation(() => { throw new Error('database is locked'); });
+    await processJob(job);
+    expect(mocks.request).toHaveBeenLastCalledWith('finish', expect.objectContaining({ status: 'completed' }));
   });
 });

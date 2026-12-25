@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, rm, stat } from 'node:fs/promises';
 import { join, resolve, extname, sep } from 'node:path';
 import { z } from 'zod';
 import { coordinator, dataDir, defaultProvider, github, mode as defaultMode, providers, reloadConfig, settings } from './config.ts';
@@ -15,16 +15,18 @@ import { listJobs, request } from './remote.ts';
 import { errorDetail, redact } from './redact.ts';
 import { answerForReview } from './chat.ts';
 import {
-  clearFailureReason, getKnowledge, getOverview, loadBadge, loadFailureReason, loadFilterReason, isDurablePreview, loadReview, saveSettings,
-  setKnowledge, settingsFor,
+  clearFailureReason, deletePreference, deleteRepositoryData, getKnowledge, getOverview, getWorkerSetting, listFindingStates,
+  listPreferences, loadBadge, loadFailureReason, loadFilterReason, isDurablePreview, loadReview, savePreferences, saveSettings,
+  setKnowledge, setWorkerSetting, settingsFor,
 } from './store.ts';
 import { reviewFiles } from './review-files.ts';
 import { projectClosedStatus, projectOpenStatus, receiveWebhook } from './webhook.ts';
 import { parseBody, rawBody, respond } from './http-util.ts';
-import { configuredEmbedder } from './semantic.ts';
+import { configuredEmbedder, keywordIndexPath, semanticIndexPath } from './semantic.ts';
 import { slowReviewMs, summarizeTimings, timingStats } from './timings.ts';
 import { repoKey, type Job } from './types.ts';
 import { ReviewPolicy } from '../review/policy.ts';
+import { retentionDays } from '../review/durable-retention.ts';
 import { policyPreview } from '../review/preview.ts';
 import {
   authFromEnv, constantTimeEqual, hashPassword, issueSession, LoginLimiter, passwordProblem, readCookie, readSession, RevokedSessions,
@@ -84,6 +86,14 @@ const settingsSchema = repoSchema.extend({
 });
 const knowledgeSchema = repoSchema.extend({ content: z.string().max(30_000) });
 const previewSchema = repoSchema.extend({ diff: z.string().trim().min(1).max(40_000) });
+// A key the deriver can emit: `area:<path segment>` or `type:<category>`, where either side
+// may carry non-ASCII letters (`area:café`). Letters and digits of any script, plus the separators.
+const memoryKey = z.string().regex(/^[\p{L}\p{N}.:_-]{1,200}$/u);
+const memorySchema = repoSchema.extend({ key: memoryKey, statement: z.string().trim().min(1).max(500) });
+const memoryDeleteSchema = repoSchema.extend({ key: memoryKey });
+// `0` disables expiry and a non-numeric value falls back to the default, so the body accepts
+// anything and `retentionDays` decides; that keeps a junk value from becoming a 500.
+const retentionSchema = z.object({ days: z.union([z.number(), z.string()]) });
 const chatSchema = z.object({
   question: z.string().trim().min(1).max(1500),
   findingIndex: z.number().int().min(0).max(11).optional(),
@@ -369,6 +379,49 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     setKnowledge(owner, repo, payload.content);
     return respond(res, 200, { ok: true });
   }
+  if (path === '/api/memory' && method === 'GET') {
+    const { owner, repo } = getRepo(await dashboardRepos(), url.searchParams.get('owner') ?? '', url.searchParams.get('repo') ?? '');
+    // Newest observations first; the dashboard only ever shows the recent half of a busy repo.
+    return respond(res, 200, { preferences: listPreferences(repoKey(owner, repo)), findings: listFindingStates(repoKey(owner, repo)).slice(0, 200) });
+  }
+  if (path === '/api/memory' && method === 'PATCH') {
+    const { owner, repo, key, statement } = await parseBody(req, memorySchema);
+    const { owner: knownOwner, repo: knownRepo } = getRepo(await dashboardRepos(), owner, repo);
+    const name = repoKey(knownOwner, knownRepo);
+    // Editing a statement keeps the evidence count it was derived from; a hand-written statement starts at zero.
+    // `manual` makes it sticky: the next review merges derived statements around it instead of overwriting it.
+    const evidence = listPreferences(name).find((pref) => pref.key === key)?.evidence ?? 0;
+    savePreferences(name, [{ key, statement, evidence, manual: true }]);
+    return respond(res, 200, listPreferences(name).find((pref) => pref.key === key) ?? { key, statement, evidence, manual: true, updatedAt: Date.now() });
+  }
+  if (path === '/api/memory' && method === 'DELETE') {
+    const { owner, repo, key } = await parseBody(req, memoryDeleteSchema);
+    const { owner: knownOwner, repo: knownRepo } = getRepo(await dashboardRepos(), owner, repo);
+    deletePreference(repoKey(knownOwner, knownRepo), key);
+    return respond(res, 200, { ok: true });
+  }
+  if (path === '/api/repo-data' && method === 'DELETE') {
+    const { owner, repo } = await parseBody(req, repoSchema);
+    const { owner: knownOwner, repo: knownRepo } = getRepo(await dashboardRepos(), owner, repo);
+    const name = repoKey(knownOwner, knownRepo);
+    const counts = deleteRepositoryData(name);
+    // Both indexes hold source excerpts — the semantic one embedded chunks, the keyword one
+    // the FTS5 text — so they go with the rest of the repository's data.
+    await removeIndexFiles(semanticIndexPath(knownOwner, knownRepo));
+    await removeIndexFiles(keywordIndexPath(knownOwner, knownRepo));
+    return respond(res, 200, counts);
+  }
+  if (path === '/api/retention' && method === 'GET') {
+    // The window a review would actually honour: the dashboard's stored setting, else the
+    // environment fallback `jobs.ts` uses.
+    return respond(res, 200, { days: retentionDays(getWorkerSetting('retentionDays') ?? process.env.REVIEW_RETENTION_DAYS) });
+  }
+  if (path === '/api/retention' && method === 'PATCH') {
+    const { days } = await parseBody(req, retentionSchema);
+    const parsed = retentionDays(String(days));
+    setWorkerSetting('retentionDays', String(parsed));
+    return respond(res, 200, { days: parsed });
+  }
   if (method === 'GET' && path.startsWith('/api/reviews/') && path.endsWith('/files')) {
     // The reviewed diff is persisted on this worker and served here, never from Convex (P1-01).
     const id = path.slice('/api/reviews/'.length, -'/files'.length);
@@ -522,6 +575,19 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     return respond(res, 200, { ok: true });
   }
   respond(res, 404, { error: 'route_not_found' });
+}
+
+/**
+ * Deletes an SQLite index and the journal files that sit beside it.
+ *
+ * A WAL can hold committed rows the main file never received — an unclean shutdown leaves
+ * exactly that — so removing only `foo.sqlite` would keep indexed source excerpts on disk
+ * while the route reports success. The sidecars go with it.
+ */
+async function removeIndexFiles(path: string) {
+  for (const file of [path, `${path}-wal`, `${path}-shm`, `${path}-journal`]) {
+    await rm(file, { force: true });
+  }
 }
 
 

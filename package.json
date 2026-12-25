@@ -22,8 +22,7 @@
     "dev:dashboard": "vite",
     "test:browser": "playwright test --config src/dashboard/playwright.config.ts",
     "shot": "node --experimental-strip-types src/dashboard/shot.ts",
-    "test:docker": "bash scripts/docker-smoke.sh",
-    "lint": "oxlint -c .oxlintrc.json src"
+    "test:docker": "bash scripts/docker-smoke.sh"
   },
   "dependencies": {
     "@convex-dev/mcp": "^0.1.0-alpha.7",
