@@ -6,7 +6,9 @@ import type { Artifact } from './types.ts';
 export const MAX_ARTIFACT_BYTES = 100 * 1024 * 1024;
 
 const RUN_ID = /^[a-z0-9-]{8,64}$/;
-const ARTIFACT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+// Longest screenshot: flow id (63) + '-' + attempt (up to 3 digits) + '-' + name (64) + '.png' = 136.
+// 255 is the filesystem limit for one name.
+const ARTIFACT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/;
 
 const CONTENT_TYPES: Record<string, string> = {
   '.png': 'image/png',

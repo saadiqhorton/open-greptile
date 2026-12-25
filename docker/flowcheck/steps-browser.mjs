@@ -95,6 +95,7 @@ function stepProblem(flow, step, appUrl, attempt) {
     case 'goto':
       if (!isNonEmptyString(step.path)) return 'goto needs a path';
       if (!isUrl(step.path, appUrl)) return 'goto path does not resolve to a URL';
+      if (new URL(step.path, appUrl).origin !== new URL(appUrl).origin) return 'goto path leaves the app origin';
       return null;
     case 'click':
       if (!isNonEmptyString(step.role) && !isNonEmptyString(step.name) && !isNonEmptyString(step.text) && !isNonEmptyString(step.selector)) {
@@ -140,7 +141,11 @@ async function runStep(step, ctx) {
   const { page } = ctx;
   switch (step.kind) {
     case 'goto':
-      await page.goto(new URL(step.path, ctx.appUrl).toString());
+      {
+        const target = new URL(step.path, ctx.appUrl);
+        if (target.origin !== new URL(ctx.appUrl).origin) throw new Error('goto leaves the app origin');
+        await page.goto(target.toString());
+      }
       return;
     case 'click':
       await clickTarget(page, step).click({ timeout: ACTION_TIMEOUT_MS });

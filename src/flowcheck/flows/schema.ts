@@ -25,7 +25,9 @@ const goto = z.strictObject({
     .max(500)
     .refine((p) => p.startsWith('/'), { message: 'goto path must start with "/"' })
     .refine((p) => !p.startsWith('//'), { message: 'goto path must not be protocol-relative' })
-    .refine((p) => !p.includes('://'), { message: 'goto path must not contain "://"' }),
+    .refine((p) => !p.includes('://'), { message: 'goto path must not contain "://"' })
+    // URL parsing turns a backslash into a slash and drops tabs and newlines, so "/\\evil.example" would leave the app.
+    .refine((p) => /^\/[^\\\s\x00-\x1f\x7f]*$/.test(p), { message: 'goto path must not contain backslashes, spaces or control characters' }),
 });
 
 const click = z

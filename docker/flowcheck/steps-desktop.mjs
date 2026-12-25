@@ -13,6 +13,16 @@ const MAX_TEXT = 500;
 const MAX_WAIT_MS = 10000;
 const MAX_MESSAGE = 500;
 const EXEC_TIMEOUT_MS = 20000;
+// xdotool waits 40 ms between characters; the rest of this is headroom for startup and slow hosts.
+const TYPE_MS_PER_CHARACTER = 100;
+
+/** How long one desktop command may run. Typing takes longer as the text gets longer. */
+export function execTimeoutMs(file, args) {
+  if (file === 'xdotool' && args[0] === 'type') {
+    return EXEC_TIMEOUT_MS + TYPE_MS_PER_CHARACTER * [...String(args[args.length - 1])].length;
+  }
+  return EXEC_TIMEOUT_MS;
+}
 const FLOW_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const KEYS = /^[A-Za-z0-9+_ -]{1,60}$/;
 const SCREENSHOT_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
@@ -20,7 +30,7 @@ const KIND = /^[a-z_]{1,40}$/;
 const BROWSER_KINDS = new Set(['goto', 'click', 'fill', 'expect_text', 'expect_url']);
 
 async function defaultExec(file, args) {
-  await execFileAsync(file, args, { timeout: EXEC_TIMEOUT_MS });
+  await execFileAsync(file, args, { timeout: execTimeoutMs(file, args) });
 }
 
 /**

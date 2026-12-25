@@ -436,6 +436,23 @@ describe("GitHub delivery and worker leases", () => {
     expect((await worker("published", { id, generation: 1, reviewId: 98 })).status).toBe(409);
   });
 
+  test("a rerun that does not run Flowcheck clears the previous Flowcheck fields", async () => {
+    const { deliver, worker, t } = setup();
+    await deliver();
+    const first = await (await worker("claim")).json();
+    await t.mutation(internal.jobs.finish, {
+      id: first.id, lease: first.lease, status: "completed", findingCount: 0, flowcheckStatus: "passed", flowcheckFlowCount: 2, flowcheckPassedCount: 2,
+    });
+    expect((await worker("rerun", { id: first.id })).status).toBe(200);
+    const second = await (await worker("claim")).json();
+    await t.mutation(internal.jobs.finish, { id: second.id, lease: second.lease, status: "completed", findingCount: 0 });
+    const [job] = await (await worker("history")).json();
+    expect(job.status).toBe("completed");
+    expect(job).not.toHaveProperty("flowcheckStatus");
+    expect(job).not.toHaveProperty("flowcheckFlowCount");
+    expect(job).not.toHaveProperty("flowcheckPassedCount");
+  });
+
   test("stores Flowcheck counts and status on finish and projects them in history", async () => {
     const { deliver, worker, t } = setup();
     await deliver();

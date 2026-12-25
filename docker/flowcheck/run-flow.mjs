@@ -7,6 +7,7 @@ import { closeSync, existsSync, openSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { execTimeoutMs } from './steps-desktop.mjs';
 
 const DEFAULT_PLAN_PATH = '/flowcheck/plan.json';
 const DEFAULT_EVIDENCE_DIR = '/evidence';
@@ -15,7 +16,6 @@ const INSTALL_TIMEOUT_MS = 15 * 60 * 1000;
 const SEED_TIMEOUT_MS = 5 * 60 * 1000;
 const READY_INTERVAL_MS = 500;
 const READY_PROBE_TIMEOUT_MS = 2000;
-const DESKTOP_EXEC_TIMEOUT_MS = 20000;
 const CLEANUP_LIMIT_MS = 10000;
 const STOP_GRACE_MS = 3000;
 const MESSAGE_LIMIT = 500;
@@ -152,7 +152,7 @@ async function cleanup(state) {
 
 function execCommand(file, args) {
   return new Promise((resolveExec, rejectExec) => {
-    execFile(file, args, { timeout: DESKTOP_EXEC_TIMEOUT_MS }, (error) => {
+    execFile(file, args, { timeout: execTimeoutMs(file, args) }, (error) => {
       if (error) rejectExec(error);
       else resolveExec();
     });
@@ -347,16 +347,7 @@ async function runFlows(plan, { evidenceDir, launchBrowser, state }) {
   const appUrl = plan.appUrl ?? originOf(plan.setup.readyUrl);
   const steps = await loadSteps(plan.flows);
 
-  let browserPromise = null;
-  const getBrowser = () => {
-    browserPromise ??= Promise.resolve()
-      .then(launchBrowser)
-      .then((browser) => {
-        state.browser = browser;
-        return browser;
-      });
-    return browserPromise;
-  };
+  const getBrowser = createBrowserGetter(launchBrowser, state);
 
   const ctx = { evidenceDir, appUrl, maxAttempts, steps, getBrowser };
   return mapLimit(plan.flows, maxParallel, (flow) => runFlow(flow, ctx));
@@ -413,6 +404,26 @@ async function execute(plan, { evidenceDir, workDir, launchBrowser, state }) {
  * Runs one sandbox pass. Returns the process exit code: 2 when the plan cannot be read
  * (nothing is written), otherwise 0 after results.json is written (1 if it cannot be written).
  */
+/**
+ * Starts Chromium at most once at a time. A failed launch is forgotten, so a later attempt can try again.
+ */
+export function createBrowserGetter(launch, state) {
+  let pending = null;
+  return () => {
+    pending ??= Promise.resolve()
+      .then(launch)
+      .then((browser) => {
+        state.browser = browser;
+        return browser;
+      })
+      .catch((error) => {
+        pending = null;
+        throw error;
+      });
+    return pending;
+  };
+}
+
 export async function main(options = {}) {
   const planPath = options.planPath ?? process.env.FLOWCHECK_PLAN ?? DEFAULT_PLAN_PATH;
   const evidenceDir = options.evidenceDir ?? DEFAULT_EVIDENCE_DIR;

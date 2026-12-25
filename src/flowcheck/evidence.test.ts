@@ -59,7 +59,7 @@ describe('EvidenceStore round trip', () => {
 });
 
 describe('name and run id validation', () => {
-  it.each(['../x', 'a/b', '.hidden', 'a..b', '', 'x'.repeat(129)])('rejects artifact name %j', async (name) => {
+  it.each(['../x', 'a/b', '.hidden', 'a..b', '', 'x'.repeat(256)])('rejects artifact name %j', async (name) => {
     await expect(store.saveArtifact(RUN, name, new Uint8Array(1))).rejects.toThrow('invalid artifact name');
     expect(() => store.resolveArtifact(RUN, name)).toThrow('invalid artifact name');
   });

@@ -312,9 +312,11 @@ export const finish = internalMutation({
       severityCounts: status === "completed" ? args.severityCounts : undefined,
       reviewId: status === "completed" ? args.reviewId : undefined,
       errorCode: args.errorCode,
-      ...(args.flowcheckStatus === undefined ? {} : { flowcheckStatus: args.flowcheckStatus }),
-      ...(args.flowcheckFlowCount === undefined ? {} : { flowcheckFlowCount: args.flowcheckFlowCount }),
-      ...(args.flowcheckPassedCount === undefined ? {} : { flowcheckPassedCount: args.flowcheckPassedCount }),
+      // Written on every finish. A rerun that does not run Flowcheck clears the previous run's values,
+      // because patch removes a field that is set to undefined (as with lease above).
+      flowcheckStatus: args.flowcheckStatus,
+      flowcheckFlowCount: args.flowcheckFlowCount,
+      flowcheckPassedCount: args.flowcheckPassedCount,
     });
     return true;
   },
