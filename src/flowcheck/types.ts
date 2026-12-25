@@ -21,7 +21,7 @@ export interface FlowcheckSetup {
 }
 
 export interface FlowcheckConfig {
-  /** false (default) means Flowcheck does nothing for this repository. */
+  /** true by default. false means Flowcheck does nothing for this repository. */
   enabled: boolean;
   setup: FlowcheckSetup;
   /** Shell command run after the app is ready (e.g. "npm run db:seed"). Optional. */
@@ -42,6 +42,19 @@ export interface FlowcheckConfig {
   maxAttempts: number;
   /** Tailscale for private services. Names an env var on the WORKER that holds a single-use auth key. Optional. */
   tailnet?: { authKeyEnv: string };
+}
+
+/**
+ * Flowcheck settings made on the dashboard for one repository. Each field that is set wins over
+ * the same field in .greptile/flowcheck.json; the rest come from that file when it exists.
+ */
+export interface FlowcheckOverrides {
+  enabled?: boolean;
+  install?: string;
+  start?: string;
+  readyUrl?: string;
+  network?: NetworkMode;
+  allowedDomains?: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -236,7 +249,7 @@ export interface FlowcheckRun {
   number: number;
   head: string;
   status: RunStatus;
-  /** Set when status is 'skipped' or 'error' (e.g. 'disabled', 'no_flows', 'setup_failed'). */
+  /** Set when status is 'skipped' or 'error' (e.g. 'no_config', 'disabled', 'no_flows', 'setup_failed'). */
   reason?: string;
   flowCount: number;
   passedCount: number;

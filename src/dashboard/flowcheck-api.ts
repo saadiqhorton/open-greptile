@@ -1,4 +1,7 @@
+import type { SandboxStatus } from "../flowcheck/sandbox/image";
 import type { Artifact, Flow, FlowcheckRun } from "../flowcheck/types";
+
+export type { SandboxStatus };
 
 // Fetch helpers for the Flowcheck panel. Errors carry only a short message with the HTTP status,
 // never the response body, so nothing from the server is shown raw.
@@ -78,6 +81,15 @@ export async function revokeFlowcheckFlow(owner: string, repo: string, flowId: s
 export async function startFlowcheckRun(owner: string, repo: string, number: number, head: string): Promise<{ runId: string }> {
   const response = await postJson("/api/flowcheck/runs", { owner, repo, number, head });
   return readJson<{ runId: string }>(response);
+}
+
+export async function getSandboxStatus(signal?: AbortSignal): Promise<SandboxStatus> {
+  const response = await send("/api/flowcheck/sandbox", { headers: { Accept: "application/json" }, signal });
+  return readJson<SandboxStatus>(response);
+}
+
+export async function buildSandboxImage(): Promise<void> {
+  await postJson("/api/flowcheck/sandbox/build", {});
 }
 
 export function artifactUrl(runId: string, name: string): string {

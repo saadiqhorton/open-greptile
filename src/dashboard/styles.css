@@ -638,13 +638,25 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
 .publication-field { min-width: 0; }
 .publication-hint { margin: 6px 0 0; color: var(--text-2); font-size: 12px; }
 .publication-hint:empty { margin: 0; }
+.flowcheck-settings { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; min-width: 0; margin: 4px 0 0; padding: 12px 0 0; border: 0; border-top: 1px solid var(--line); }
+.flowcheck-settings legend { float: left; width: 100%; padding: 0; color: var(--text); font-size: 13px; font-weight: 600; }
+.flowcheck-settings-hint, .flowcheck-toggle, .flowcheck-domains { grid-column: 1 / -1; }
+.flowcheck-settings-hint { margin: 0; }
+.flowcheck-settings-hint code { font-family: var(--mono); font-size: 11px; }
+.repo-settings .flowcheck-toggle { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 13px; }
+.flowcheck-toggle input { min-height: 0; margin: 0; }
+.repo-settings label input:not([type="checkbox"]) { width: 100%; min-width: 0; }
+.flowcheck-sandbox-values { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.flowcheck-sandbox-values dd[data-state="ready"] { color: var(--ok); }
+.flowcheck-sandbox-values dd[data-state="failed"] { color: var(--err); }
+.flowcheck-sandbox-hint { margin: 12px 0 0; font-size: 13px; }
 .knowledge-form { display: grid; gap: 8px; padding: 16px; border-top: 1px solid var(--line); }
 .knowledge-form button { justify-self: start; }
 .knowledge-form textarea { resize: vertical; font-family: var(--mono); font-size: 12px; line-height: 1.5; }
 #settings-rule-tester .policy-tester select { max-width: 440px; }
 
 @container (max-width: 390px) {
-  .repo-settings { grid-template-columns: minmax(0, 1fr); }
+  .repo-settings, .flowcheck-settings { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Empty, selection and first-run states */

@@ -4,7 +4,7 @@ import { chmod, mkdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 import { Repository } from '../review/git.ts';
 import { selectFlows } from './agent.ts';
-import { parseFlowcheckConfigText } from './config.ts';
+import { applyFlowcheckOverrides, parseConfigJson, parseFlowcheckConfig } from './config.ts';
 import { readEvidenceFile, type EvidenceStore } from './evidence.ts';
 import { matchFlows } from './flows/match.ts';
 import { flowHash, parseFlowText } from './flows/schema.ts';
@@ -25,6 +25,7 @@ import type {
   SandboxPlan,
   SandboxResults,
   FlowcheckConfig,
+  FlowcheckOverrides,
   FlowcheckRun,
 } from './types.ts';
 
@@ -33,7 +34,8 @@ export interface FlowcheckRunInput {
   repo: string;
   number: number;
   head: string; // head commit sha, 40 lowercase hex
-  baseSha: string; // base commit sha. The config and trusted flows come from here.
+  baseSha: string; // base commit sha. The config file and trusted flows come from here.
+  overrides?: FlowcheckOverrides; // the repository's Flowcheck settings from the dashboard; they win over the config file
   repositoryPath: string; // a git repo holding both commits (the worker's clone)
   changes: ChangedLines[]; // from diffChangedLines in src/flowcheck/changes.ts
   trigger: 'pull_request' | 'manual';
@@ -45,6 +47,7 @@ export interface FlowcheckRunInput {
   dockerBin?: string; // default "docker"
   egressGateway?: string; // host address reachable from the bridge network, default "172.17.0.1"
   ask?: (prompt: string) => Promise<string>; // optional model used only to rank flows
+  prepareSandbox?: (signal?: AbortSignal) => Promise<void>; // makes the sandbox image ready; runs only when flows will run
   signal?: AbortSignal;
   now?: () => number; // default Date.now
   spawnDocker?: (
@@ -139,9 +142,10 @@ function layoutFor(input: FlowcheckRunInput, runId: string): Layout {
 async function execute(input: FlowcheckRunInput, layout: Layout, spawnDocker: SpawnDocker): Promise<Outcome> {
   const gitRepo = new Repository(input.repositoryPath, input.signal);
 
+  if (input.overrides?.enabled === false) return { status: 'skipped', reason: 'disabled' };
   const configText = await readIfPresent(gitRepo, input.baseSha, CONFIG_PATH);
-  if (configText === undefined) return { status: 'skipped', reason: 'disabled' };
-  const config = parseConfigOrStop(configText);
+  if (configText === undefined && input.overrides?.start === undefined) return { status: 'skipped', reason: 'no_config' };
+  const config = parseConfigOrStop(configText, input.overrides);
   if (!config.enabled) return { status: 'skipped', reason: 'disabled' };
 
   const { flows, candidates } = await loadFlows(input, gitRepo);
@@ -168,6 +172,13 @@ async function execute(input: FlowcheckRunInput, layout: Layout, spawnDocker: Sp
   await writePlan(layout.planFile, config, selectedFlows);
   await writeEnvFile(layout.envFile, config);
 
+  if (input.prepareSandbox) {
+    try {
+      await input.prepareSandbox(input.signal);
+    } catch {
+      throw new FlowcheckStop('sandbox_unavailable');
+    }
+  }
   return runInSandbox(input, config, layout, selectedFlows, spawnDocker);
 }
 
@@ -178,9 +189,10 @@ async function readIfPresent(gitRepo: Repository, sha: string, path: string): Pr
   return gitRepo.read(['show', `${sha}:${path}`]);
 }
 
-function parseConfigOrStop(text: string): FlowcheckConfig {
+/** The base commit's config file (if any) with the dashboard's settings laid over it. */
+function parseConfigOrStop(text: string | undefined, overrides: FlowcheckOverrides | undefined): FlowcheckConfig {
   try {
-    return parseFlowcheckConfigText(text);
+    return parseFlowcheckConfig(applyFlowcheckOverrides(text === undefined ? {} : parseConfigJson(text), overrides));
   } catch {
     throw new FlowcheckStop('invalid_config');
   }

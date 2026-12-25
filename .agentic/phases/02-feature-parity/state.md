@@ -47,7 +47,7 @@ Each ticket is one vertical slice. Backend and frontend are separate tickets.
 | T18 | Repository-wide chat view (dashboard) | todo | T17 | spec/00-overview.md | frontend |
 | T19 | Security review mode: dependency and pattern checks (worker) | todo | — | spec/00-overview.md | backend |
 | T20 | Security findings in the dashboard (dashboard) | todo | T19 | spec/00-overview.md | frontend |
-| T21 | Flow tests in an isolated sandbox (worker) | blocked | decision: sandbox runtime | spec/00-overview.md | backend |
+| T21 | Flow tests in an isolated sandbox (worker) | in progress: runs flows (PR #26), dashboard setup; generating flows not built | — | spec/00-overview.md; ../../spec/09-flowcheck.md | backend |
 | T22 | Multi-line inline suggestions (worker) | todo | — | spec/00-overview.md | backend |
 | T23 | Accounts with admin, member, and viewer roles (worker) | blocked | decision: roles | spec/00-overview.md | backend |
 | T24 | User management and roles (dashboard) | todo | T23 | spec/00-overview.md | frontend |
@@ -266,13 +266,14 @@ Each ticket is one vertical slice. Backend and frontend are separate tickets.
 
 ### T21 — Flow tests in an isolated sandbox (worker)
 
-- Status: blocked (decision: sandbox runtime)
-- Blockers: decision: sandbox runtime (see spec/00-overview.md)
-- Specs to read: spec/00-overview.md
+- Status: in progress. Flowcheck runs a repository's flows in a Docker sandbox (PR #26, built outside this ticket). Flows are still written by hand in `.greptile/flows/`; generating them from the pull request, as item 14 of the spec asks, is not built.
+- Blockers: none
+- Specs to read: spec/00-overview.md; ../../spec/09-flowcheck.md
 - Layer: backend
 - Acceptance criteria:
-  - [ ] Off by default.
-  - [ ] Runs only inside the sandbox, with no access to the worker's secrets or data directory.
+  - [x] On by default with no worker switch; each repository is set up and can be turned off in Settings, and nothing is set in `.env` (owner decision 2026-12-25, replacing "Off by default"). Evidence: `runner.test.ts` (no_config, dashboard-only setup, dashboard turns a repository off), `dashboard.browser.ts` ("Flowcheck is set up per repository and its sandbox is visible in settings").
+  - [x] Runs only inside the sandbox, with no access to the worker's secrets or data directory (PR #26: `docker-args.test.ts`, `runner.test.ts` env-file and tailnet cases).
+  - [ ] Flows are generated from the pull request's changes and wait for approval before they run.
 
 ### T22 — Multi-line inline suggestions (worker)
 

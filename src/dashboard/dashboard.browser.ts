@@ -95,6 +95,64 @@ test("repository settings and worker-local notes persist", async ({ page }) => {
   await expect(repository.getByLabel("Repository context (Markdown)")).toHaveValue("# Test notes");
 });
 
+test("Flowcheck is set up per repository and its sandbox is visible in settings", async ({ page }) => {
+  let sandboxState = "missing";
+  await page.route("**/api/flowcheck/sandbox", (route) => route.fulfill({
+    json: { docker: { available: true, version: "29.1.0" }, image: { name: "open-greptile-flowcheck:local", state: sandboxState } },
+  }));
+  await page.route("**/api/flowcheck/sandbox/build", (route) => {
+    sandboxState = "building";
+    return route.fulfill({ status: 202, json: { state: "building" } });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Settings" }).click();
+
+  const sandbox = page.locator(".flowcheck-sandbox");
+  await expect(sandbox.getByRole("heading", { name: "Flowcheck sandbox" })).toBeVisible();
+  await expect(sandbox).toContainText("Available · 29.1.0");
+  await expect(sandbox).toContainText("Not built yet");
+  await sandbox.getByRole("button", { name: "Build image now" }).click();
+  await expect(sandbox).toContainText("Building…");
+  await expect(sandbox.getByRole("button", { name: "Build image now" })).toHaveCount(0);
+
+  const repository = page.locator(".repository-section")
+    .filter({ has: page.getByRole("heading", { name: "northstar/billing" }) });
+  const enabled = repository.getByLabel("Run Flowcheck on pull requests");
+  await expect(enabled).toBeChecked();
+  await repository.getByLabel("Start command").fill("npm run dev");
+  await repository.getByLabel("Ready URL").fill("http://127.0.0.1:3000");
+  await repository.getByLabel("Install command").fill("npm ci");
+  await repository.getByLabel("Network").selectOption("allowlist");
+  await repository.getByLabel("Allowed domains", { exact: true }).fill("registry.npmjs.org, api.stripe.com");
+  await repository.getByRole("button", { name: "Save settings" }).click();
+  await expect(repository.getByText("Settings saved.")).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Settings");
+  await expect(repository.getByLabel("Start command")).toHaveValue("npm run dev");
+  await expect(repository.getByLabel("Ready URL")).toHaveValue("http://127.0.0.1:3000");
+  await expect(repository.getByLabel("Install command")).toHaveValue("npm ci");
+  await expect(repository.getByLabel("Network")).toHaveValue("allowlist");
+  await expect(repository.getByLabel("Allowed domains", { exact: true })).toHaveValue("registry.npmjs.org, api.stripe.com");
+
+  await enabled.uncheck();
+  await expect(repository.getByLabel("Start command")).toBeDisabled();
+  await repository.getByRole("button", { name: "Save settings" }).click();
+  await expect(repository.getByText("Settings saved.")).toBeVisible();
+  await page.reload();
+  await expect(repository.getByLabel("Run Flowcheck on pull requests")).not.toBeChecked();
+
+  await repository.getByLabel("Run Flowcheck on pull requests").check();
+  for (const label of ["Start command", "Ready URL", "Install command"]) await repository.getByLabel(label).fill("");
+  await repository.getByLabel("Network").selectOption("");
+  await repository.getByRole("button", { name: "Save settings" }).click();
+  await expect(repository.getByText("Settings saved.")).toBeVisible();
+  await page.reload();
+  await expect(repository.getByLabel("Run Flowcheck on pull requests")).toBeChecked();
+  await expect(repository.getByLabel("Start command")).toHaveValue("");
+  await expect(repository.getByLabel("Network")).toHaveValue("");
+});
+
 test("renders review details without document overflow on mobile", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");

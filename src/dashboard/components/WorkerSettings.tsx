@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { errorMessage, request } from "../api";
 import type { Settings, Worker } from "../api";
+import { FlowcheckSandbox } from "./FlowcheckSandbox";
 import { PolicyTester } from "./PolicyTester";
 import { RepositorySection } from "./RepositorySection";
 
@@ -35,6 +36,7 @@ export function WorkerSettings({ worker, refresh }: { worker?: Worker; refresh: 
           <div><dt>Default publication</dt><dd>{worker ? worker.mode === "automatic" ? "Automatic" : "Preview" : "—"}</dd></div>
         </dl>
       </section>
+      <FlowcheckSandbox />
       <section className="repository-settings">
         <h2>Repository settings</h2>
         <p className="subtle">Repositories use the worker defaults until you override them.</p>

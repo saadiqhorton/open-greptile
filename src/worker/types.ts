@@ -1,3 +1,5 @@
+import type { FlowcheckOverrides } from '../flowcheck/types.ts';
+
 export type Mode = 'preview' | 'automatic';
 export type ProviderName = 'ollama' | 'openai' | 'anthropic' | 'openai-compatible' | 'opencode' | 'codex-agent' | 'claude-code';
 export type ReviewStageName = 'fetch' | 'preflight' | 'index' | 'model' | 'save' | 'publish';
@@ -47,6 +49,8 @@ export interface RepoSettings {
   repo: string;
   mode?: Mode;
   provider?: ProviderName;
+  /** Flowcheck settings made on the dashboard. They win over the repository's .greptile/flowcheck.json. */
+  flowcheck?: FlowcheckOverrides;
 }
 
 export const repoKey = (owner: string, repo: string) => `${owner}/${repo}`.toLowerCase();

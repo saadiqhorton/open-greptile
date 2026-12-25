@@ -3,6 +3,7 @@
 import { resolve } from 'node:path';
 import type { EvidenceStore } from '../flowcheck/evidence.ts';
 import { contentTypeFor } from '../flowcheck/evidence.ts';
+import type { SandboxStatus } from '../flowcheck/sandbox/image.ts';
 import type { FlowcheckStore } from '../flowcheck/store.ts';
 import type { FlowApproval } from '../flowcheck/types.ts';
 
@@ -13,6 +14,8 @@ export interface FlowcheckRoutesDeps {
   startRun: (input: { owner: string; repo: string; number: number; head: string; trigger: 'manual' }) => Promise<string>;
   /** The sha256 of the current DRAFT flow with this id in the repo, or undefined when there is no draft. */
   findDraftHash: (owner: string, repo: string, flowId: string) => Promise<string | undefined>;
+  /** The worker's sandbox image. startBuild returns false when this worker cannot build it (demo mode). */
+  sandbox: { status: () => Promise<SandboxStatus>; startBuild: () => boolean };
 }
 
 export interface RouteResult {
@@ -146,6 +149,16 @@ export async function approvalsHandler(deps: FlowcheckRoutesDeps, query: { owner
   return ok({ approvals: deps.store.listApprovals(ref.owner, ref.repo) });
 }
 
+/** GET /api/flowcheck/sandbox: whether Docker answers and whether the sandbox image is ready. */
+export async function sandboxStatusHandler(deps: FlowcheckRoutesDeps): Promise<RouteResult> {
+  return ok(await deps.sandbox.status());
+}
+
+/** POST /api/flowcheck/sandbox/build: starts building the sandbox image in the background. */
+export function sandboxBuildHandler(deps: FlowcheckRoutesDeps): RouteResult {
+  return deps.sandbox.startBuild() ? { status: 202, body: { state: 'building' } } : { status: 409, body: { error: 'build_unavailable' } };
+}
+
 type RouteEntry = { method: string; handler: string; pattern: RegExp };
 
 // Exact paths only. Each pattern captures its params in order.
@@ -158,6 +171,8 @@ const ROUTES: RouteEntry[] = [
   { method: 'POST', handler: 'revokeHandler', pattern: /^\/api\/flowcheck\/flows\/revoke$/ },
   { method: 'GET', handler: 'approvalsHandler', pattern: /^\/api\/flowcheck\/approvals$/ },
   { method: 'GET', handler: 'listCandidatesHandler', pattern: /^\/api\/flowcheck\/candidates$/ },
+  { method: 'GET', handler: 'sandboxStatusHandler', pattern: /^\/api\/flowcheck\/sandbox$/ },
+  { method: 'POST', handler: 'sandboxBuildHandler', pattern: /^\/api\/flowcheck\/sandbox\/build$/ },
 ];
 
 const PARAM_NAMES: Record<string, string[]> = {

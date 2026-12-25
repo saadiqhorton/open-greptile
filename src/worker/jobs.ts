@@ -221,6 +221,7 @@ export async function processJob(job: Job) {
           repositoryPath: snapshot.repositoryPath,
           baseSha: snapshot.policyRef,
           headSha: job.head,
+          overrides: settings.flowcheck,
         }, { signal: controller.signal });
       } catch (error) {
         console.error(`Flowcheck for ${label} failed; the review is unaffected: ${redact(errorDetail(error))}`);

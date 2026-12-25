@@ -13,6 +13,8 @@ Tailscale is installed only when built with a pinned version.
 
 ## Build
 
+The worker builds this image itself the first time flows run, and Settings → Flowcheck sandbox has a **Build image now** button. To build it by hand instead:
+
 ```sh
 docker build -t open-greptile-flowcheck:local docker/flowcheck
 ```
