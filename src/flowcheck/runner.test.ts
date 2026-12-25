@@ -206,14 +206,72 @@ describe('runFlowcheck', () => {
     expect(store.loadRun('run-0000-0001')?.status).toBe('skipped');
   });
 
-  it('skips with reason disabled when the base has no config file', async () => {
+  it('skips with reason no_config when neither the base nor the dashboard names an app to start', async () => {
     const repo = makeRepo(baseFiles({ config: null }));
     const calls: Call[] = [];
 
-    const run = await runFlowcheck(runInput(repo, calls));
+    const run = await runFlowcheck(runInput(repo, calls, { overrides: { network: 'open' } }));
 
     expect(run.status).toBe('skipped');
-    expect(run.reason).toBe('disabled');
+    expect(run.reason).toBe('no_config');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('runs from the dashboard settings alone when the base has no config file', async () => {
+    const repo = makeRepo(baseFiles({ config: null }));
+    const calls: Call[] = [];
+
+    const run = await runFlowcheck(runInput(repo, calls, { overrides: { start: 'npm start', readyUrl: 'http://127.0.0.1:4000' } }));
+
+    expect(run.status).toBe('passed');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.plan.appUrl).toBe('http://127.0.0.1:4000');
+  });
+
+  it('lets the dashboard turn off a repository whose config file is on', async () => {
+    const repo = makeRepo(baseFiles());
+    const calls: Call[] = [];
+
+    const run = await runFlowcheck(runInput(repo, calls, { overrides: { enabled: false } }));
+
+    expect(run.status).toBe('skipped');
+    expect(run.reason).toBe('disabled_in_settings');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('reports a review cancelled while the sandbox is prepared as cancelled, not as a sandbox failure', async () => {
+    const repo = makeRepo(baseFiles());
+    const calls: Call[] = [];
+    const controller = new AbortController();
+
+    const run = await runFlowcheck(runInput(repo, calls, {
+      signal: controller.signal,
+      prepareSandbox: async () => { controller.abort(); throw new Error('aborted'); },
+    }));
+
+    expect(run.status).toBe('error');
+    expect(run.reason).toBe('cancelled');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('prepares the sandbox only when flows will run, and stops with sandbox_unavailable when that fails', async () => {
+    const prepared: string[] = [];
+    const noMatch = makeRepo(baseFiles({ flows: { other: flowJson('other', 'Other', ['src/other/**']) } }));
+    const skipped = await runFlowcheck(runInput(noMatch, [], { prepareSandbox: async () => { prepared.push('no-match'); } }));
+    expect(skipped.reason).toBe('no_flows');
+    expect(prepared).toEqual([]);
+
+    rmSync(noMatch.dir, { recursive: true, force: true });
+    const repo = makeRepo(baseFiles());
+    const calls: Call[] = [];
+    const run = await runFlowcheck(runInput(repo, calls, {
+      runId: 'run-0000-0002',
+      prepareSandbox: async () => { throw new Error('docker build failed'); },
+    }));
+
+    expect(run.status).toBe('error');
+    expect(run.reason).toBe('sandbox_unavailable');
+    expect(calls).toHaveLength(0);
   });
 
   it('returns error invalid_config when the base config does not parse', async () => {

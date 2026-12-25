@@ -36,11 +36,13 @@ import { accountPath, createAccount, loadAccount, newSessionSecret, replaceAccou
 import { changePasswordPage, setupPage, signInPage, stylesheetFrom, unavailablePage, type PageMessage } from './sign-in-page.ts';
 import { diffChangedLines } from '../flowcheck/changes.ts';
 import { EvidenceStore, readEvidenceFile } from '../flowcheck/evidence.ts';
+import { flowcheckOverridesSchema } from '../flowcheck/config.ts';
 import { runFlowcheck } from '../flowcheck/runner.ts';
 import { openFlowcheckStore, type FlowcheckStore } from '../flowcheck/store.ts';
+import { sandboxImage } from './flowcheck-hook.ts';
 import {
   approvalsHandler, approveHandler, artifactHandler, flowcheckRouteFor, listCandidatesHandler, listRunsHandler,
-  manualRunHandler, revokeHandler, runHandler, type FlowcheckRoutesDeps, type RouteResult,
+  manualRunHandler, revokeHandler, runHandler, sandboxBuildHandler, sandboxStatusHandler, type FlowcheckRoutesDeps, type RouteResult,
 } from './flowcheck-routes.ts';
 
 const demo = process.argv.includes('--demo');
@@ -77,7 +79,11 @@ const stop = new AbortController();
 const contentTypes: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
 const idSchema = z.object({ id: z.string().regex(/^[\w-]{1,100}$/) });
 const repoSchema = z.object({ owner: z.string(), repo: z.string() });
-const settingsSchema = repoSchema.extend({ mode: z.enum(['preview', 'automatic']).nullish(), provider: z.enum(['ollama', 'openai', 'anthropic', 'openai-compatible', 'opencode', 'codex-agent', 'claude-code']).nullish() });
+const settingsSchema = repoSchema.extend({
+  mode: z.enum(['preview', 'automatic']).nullish(),
+  provider: z.enum(['ollama', 'openai', 'anthropic', 'openai-compatible', 'opencode', 'codex-agent', 'claude-code']).nullish(),
+  flowcheck: flowcheckOverridesSchema.nullish(),
+});
 const knowledgeSchema = repoSchema.extend({ content: z.string().max(30_000) });
 const previewSchema = repoSchema.extend({ diff: z.string().trim().min(1).max(40_000) });
 // A key the deriver can emit: `area:<path segment>` or `type:<category>`, where either side
@@ -151,8 +157,8 @@ function getRepo(repositories: Array<{ owner: string; repo: string }>, owner: st
   return settingsFor(match.owner, match.repo);
 }
 
-/** Flowcheck (09-flowcheck.md) is off unless FLOWCHECK_ENABLED is 'true'. Its stores open only then. */
-const flowcheck = process.env.FLOWCHECK_ENABLED === 'true' ? openFlowcheck() : undefined;
+/** Flowcheck (09-flowcheck.md) is part of every review; a repository turns it off in its own config. */
+const flowcheck = openFlowcheck();
 
 function openFlowcheck(): FlowcheckRoutesDeps {
   const root = join(dataDir, 'flowcheck');
@@ -164,6 +170,15 @@ function openFlowcheck(): FlowcheckRoutesDeps {
     evidence,
     findDraftHash: async (owner, repo, flowId) => store.findCandidateHash(owner, repo, flowId),
     startRun: (input) => startFlowcheckRun(input, { store, evidence, workRoot }),
+    sandbox: {
+      status: () => sandboxImage.status(),
+      // The demo serves fixtures; it never builds a real image.
+      startBuild: () => {
+        if (demo) return false;
+        sandboxImage.build().catch((error: unknown) => console.error(`Flowcheck sandbox image build failed: ${redact(errorDetail(error))}`));
+        return true;
+      },
+    },
   };
 }
 
@@ -189,14 +204,15 @@ async function startFlowcheckRun(
       const run = await runFlowcheck({
         owner, repo, number, head, runId,
         baseSha: snapshot.policyRef,
+        overrides: settingsFor(owner, repo).flowcheck,
         repositoryPath: snapshot.repositoryPath,
         changes,
         trigger: 'manual',
         store: deps.store,
         evidence: deps.evidence,
         workRoot: deps.workRoot,
-        image: process.env.FLOWCHECK_IMAGE ?? 'open-greptile-flowcheck:local',
-        egressGateway: process.env.FLOWCHECK_EGRESS_GATEWAY || undefined,
+        image: sandboxImage.name,
+        prepareSandbox: (signal) => sandboxImage.ensure(signal),
       });
       console.info(`flowcheck ${label}: manual run ${run.status}`);
     } catch {
@@ -208,8 +224,8 @@ async function startFlowcheckRun(
 
 /** The Flowcheck dashboard API. flowcheck-routes.ts holds the rules; this maps them to HTTP. */
 async function flowcheckApi(req: IncomingMessage, res: ServerResponse, url: URL) {
-  const route = flowcheck ? flowcheckRouteFor(req.method ?? '', url.pathname) : undefined;
-  if (!flowcheck || !route) return respond(res, 404, { error: 'route_not_found' });
+  const route = flowcheckRouteFor(req.method ?? '', url.pathname);
+  if (!route) return respond(res, 404, { error: 'route_not_found' });
   const query = Object.fromEntries(url.searchParams);
   const { params } = route;
   const approvedBy = auth.kind === 'password' ? auth.username : 'dashboard';
@@ -222,6 +238,8 @@ async function flowcheckApi(req: IncomingMessage, res: ServerResponse, url: URL)
     case 'manualRunHandler': outcome = await manualRunHandler(flowcheck, await parseBody(req, z.unknown())); break;
     case 'approveHandler': outcome = await approveHandler(flowcheck, await parseBody(req, z.unknown()), approvedBy); break;
     case 'revokeHandler': outcome = await revokeHandler(flowcheck, await parseBody(req, z.unknown())); break;
+    case 'sandboxStatusHandler': outcome = await sandboxStatusHandler(flowcheck); break;
+    case 'sandboxBuildHandler': outcome = sandboxBuildHandler(flowcheck); break;
     case 'artifactHandler': {
       outcome = await artifactHandler(flowcheck, params.id, params.name);
       if (outcome.status !== 200) break;
@@ -337,12 +355,17 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     return respond(res, 200, { providers: demo ? providers.map((item) => ({ ...item, available: item.id !== 'codex-agent' && item.id !== 'claude-code' })) : providers, repositories: [...repos.values()] });
   }
   if (method === 'PATCH' && path === '/api/settings') {
-    const { owner, repo, provider, mode } = await parseBody(req, settingsSchema);
+    const { owner, repo, provider, mode, flowcheck: flowcheckSettings } = await parseBody(req, settingsSchema);
     const settings = getRepo(await dashboardRepos(), owner, repo);
     if (provider && !demo && !providers.some((entry) => entry.id === provider && entry.available)) {
       throw new WorkerError('provider_unavailable');
     }
-    const updated = { ...settings, mode: mode === null ? undefined : mode ?? settings.mode, provider: provider === null ? undefined : provider ?? settings.provider };
+    const updated = {
+      ...settings,
+      mode: mode === null ? undefined : mode ?? settings.mode,
+      provider: provider === null ? undefined : provider ?? settings.provider,
+      flowcheck: flowcheckSettings === null ? undefined : flowcheckSettings ?? settings.flowcheck,
+    };
     saveSettings(updated);
     return respond(res, 200, updated);
   }

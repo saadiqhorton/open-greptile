@@ -6,12 +6,30 @@ import { diffChangedLines } from '../flowcheck/changes.ts';
 import { EvidenceStore } from '../flowcheck/evidence.ts';
 import { renderFlowcheckComment, FLOWCHECK_COMMENT_MARKER } from '../flowcheck/publish-summary.ts';
 import { runFlowcheck, type FlowcheckRunInput } from '../flowcheck/runner.ts';
+import { SandboxImage } from '../flowcheck/sandbox/image.ts';
 import { openFlowcheckStore, type FlowcheckStore } from '../flowcheck/store.ts';
-import type { Artifact, FlowcheckRun } from '../flowcheck/types.ts';
+import type { Artifact, FlowcheckOverrides, FlowcheckRun } from '../flowcheck/types.ts';
 import { dataDir, github } from './config.ts';
 import { githubApiUrl } from './config-schema.ts';
 import { errorDetail, redact } from './redact.ts';
+import { resolvePublicUrl } from './status.ts';
 import type { Job } from './types.ts';
+
+/** The worker's one sandbox image. Runs build it when it is missing; the dashboard shows its status. */
+export const sandboxImage = new SandboxImage();
+
+/** The review's Findings tab on the public dashboard, when the worker has a public address. */
+function dashboardLink(job: Job): string | undefined {
+  const base = resolvePublicUrl(process.env);
+  if (!base || !job.id) return undefined;
+  try {
+    const url = new URL(base);
+    url.search = new URLSearchParams({ review: job.id, tab: 'findings' }).toString();
+    return url.toString();
+  } catch {
+    return undefined;
+  }
+}
 
 export interface FlowcheckHookResult {
   flowcheckStatus: 'passed' | 'failed' | 'error' | 'skipped';
@@ -116,7 +134,11 @@ async function artifactsByFlow(evidence: EvidenceStore, run: FlowcheckRun): Prom
   return byFlow;
 }
 
-/** Creates or updates the one Flowcheck comment. Never throws and never changes the run result. */
+/**
+ * Creates or updates the one Flowcheck comment. A skipped run only updates a comment an earlier
+ * run left, so a pull request where no flow ran gets no comment. Never throws and never changes
+ * the run result.
+ */
 async function postComment(
   job: Job,
   run: FlowcheckRun,
@@ -125,12 +147,13 @@ async function postComment(
 ): Promise<void> {
   try {
     const commentClient = client ?? (await installationCommentClient(job.installationId));
+    const existing = await findMarkerComment(commentClient, job);
+    if (run.status === 'skipped' && existing === undefined) return;
     const body = renderFlowcheckComment({
       run,
       artifacts: await artifactsByFlow(evidence, run),
-      dashboardUrl: process.env.FLOWCHECK_DASHBOARD_URL || undefined,
+      dashboardUrl: dashboardLink(job),
     });
-    const existing = await findMarkerComment(commentClient, job);
     if (existing !== undefined) {
       await commentClient.updateComment({ owner: job.owner, repo: job.repo, comment_id: existing, body });
     } else {
@@ -141,16 +164,12 @@ async function postComment(
   }
 }
 
-/**
- * Runs Flowcheck for one pull request job and posts its comment. Returns undefined
- * when Flowcheck is disabled. Never throws.
- */
+/** Runs Flowcheck for one pull request job and posts its comment. Never throws. */
 export async function runFlowcheckForJob(
   job: Job,
-  facts: { repositoryPath: string; baseSha: string; headSha: string },
+  facts: { repositoryPath: string; baseSha: string; headSha: string; overrides?: FlowcheckOverrides },
   options: { signal?: AbortSignal; ask?: (prompt: string) => Promise<string>; client?: FlowcheckCommentClient } = {},
-): Promise<FlowcheckHookResult | undefined> {
-  if (process.env.FLOWCHECK_ENABLED !== 'true') return undefined;
+): Promise<FlowcheckHookResult> {
   try {
     const { store, evidence, workRoot } = openStores();
     const changes = await diffChangedLines(facts.repositoryPath, facts.baseSha, facts.headSha, options.signal);
@@ -160,14 +179,15 @@ export async function runFlowcheckForJob(
       number: job.number,
       head: facts.headSha,
       baseSha: facts.baseSha,
+      overrides: facts.overrides,
       repositoryPath: facts.repositoryPath,
       changes,
       trigger: 'pull_request',
       store,
       evidence,
       workRoot,
-      image: process.env.FLOWCHECK_IMAGE ?? 'open-greptile-flowcheck:local',
-      egressGateway: process.env.FLOWCHECK_EGRESS_GATEWAY || undefined,
+      image: sandboxImage.name,
+      prepareSandbox: (signal) => sandboxImage.ensure(signal),
       ask: options.ask,
       signal: options.signal,
     };

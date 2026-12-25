@@ -26,7 +26,7 @@ const HEAD = 'a'.repeat(40);
 const BASE = 'b'.repeat(40);
 const RUN_ID = 'f0000000-0000-4000-8000-000000000001';
 const BOT = 'open-greptile[bot]';
-const ENV_KEYS = ['FLOWCHECK_ENABLED', 'GITHUB_BOT_LOGIN', 'FLOWCHECK_DASHBOARD_URL'] as const;
+const ENV_KEYS = ['GITHUB_BOT_LOGIN', 'PUBLIC_URL', 'DASHBOARD_ALLOWED_HOSTS'] as const;
 
 const job = {
   id: 'job-1',
@@ -101,9 +101,9 @@ const originalEnv = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[k
 
 beforeEach(() => {
   vi.clearAllMocks();
-  process.env.FLOWCHECK_ENABLED = 'true';
   process.env.GITHUB_BOT_LOGIN = BOT;
-  delete process.env.FLOWCHECK_DASHBOARD_URL;
+  delete process.env.PUBLIC_URL;
+  delete process.env.DASHBOARD_ALLOWED_HOSTS;
   runFlowcheck.mockResolvedValue(run());
 });
 
@@ -120,15 +120,27 @@ afterAll(async () => {
 });
 
 describe('runFlowcheckForJob', () => {
-  it('does nothing and returns undefined when Flowcheck is disabled', async () => {
-    delete process.env.FLOWCHECK_ENABLED;
+  it('runs for every job and posts no comment when the run is skipped and none exists yet', async () => {
+    runFlowcheck.mockResolvedValue(run({ status: 'skipped', reason: 'no_config', flowCount: 0, passedCount: 0, results: undefined }));
     const client = fakeClient();
 
     const result = await runFlowcheckForJob(job, facts, { client });
 
-    expect(result).toBeUndefined();
-    expect(runFlowcheck).not.toHaveBeenCalled();
+    expect(runFlowcheck).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ flowcheckStatus: 'skipped', flowcheckFlowCount: 0, flowcheckPassedCount: 0 });
     expect(client.createComment).not.toHaveBeenCalled();
+    expect(client.updateComment).not.toHaveBeenCalled();
+  });
+
+  it('updates an earlier comment when a later run is skipped, so old results do not stand', async () => {
+    runFlowcheck.mockResolvedValue(run({ status: 'skipped', reason: 'no_flows', flowCount: 0, passedCount: 0, results: undefined }));
+    const client = fakeClient([{ id: 13, body: `${FLOWCHECK_COMMENT_MARKER}\nold`, user: { login: BOT } }]);
+
+    await runFlowcheckForJob(job, facts, { client });
+
+    expect(client.createComment).not.toHaveBeenCalled();
+    expect(client.updateComment.mock.calls[0][0]).toMatchObject({ comment_id: 13 });
+    expect(client.updateComment.mock.calls[0][0].body).toContain('no flows matched this change');
   });
 
   it('creates the comment when no marker comment exists and returns the run counts', async () => {
@@ -145,9 +157,10 @@ describe('runFlowcheckForJob', () => {
     expect(client.createComment.mock.calls[0][0]).toMatchObject({ owner: 'acme', repo: 'app', issue_number: 7 });
   });
 
-  it('passes the head, base, paths and trigger to the runner', async () => {
+  it('passes the head, base, paths, trigger and dashboard settings to the runner', async () => {
     const ask = vi.fn(async () => '[]');
-    await runFlowcheckForJob(job, facts, { client: fakeClient(), ask });
+    const overrides = { start: 'npm start', readyUrl: 'http://127.0.0.1:3000' };
+    await runFlowcheckForJob(job, { ...facts, overrides }, { client: fakeClient(), ask });
 
     expect(runFlowcheck).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -159,6 +172,8 @@ describe('runFlowcheckForJob', () => {
         repositoryPath: '/unused/clone',
         trigger: 'pull_request',
         image: 'open-greptile-flowcheck:local',
+        overrides,
+        prepareSandbox: expect.any(Function),
         ask,
       }),
     );
@@ -202,13 +217,21 @@ describe('runFlowcheckForJob', () => {
     await rm(join(dataDir, 'flowcheck', 'evidence', RUN_ID), { recursive: true, force: true });
   });
 
-  it('adds the dashboard link when FLOWCHECK_DASHBOARD_URL is set', async () => {
-    process.env.FLOWCHECK_DASHBOARD_URL = 'https://dashboard.example.com/runs/1';
+  it('links to the review on the public dashboard when the worker has a public address', async () => {
+    process.env.PUBLIC_URL = 'https://review.example.com/';
     const client = fakeClient();
 
     await runFlowcheckForJob(job, facts, { client });
 
-    expect(client.createComment.mock.calls[0][0].body).toContain('https://dashboard.example.com/runs/1');
+    expect(client.createComment.mock.calls[0][0].body).toContain('https://review.example.com/?review=job-1&tab=findings');
+  });
+
+  it('leaves the link out when the worker has no public address', async () => {
+    const client = fakeClient();
+
+    await runFlowcheckForJob(job, facts, { client });
+
+    expect(client.createComment.mock.calls[0][0].body).not.toContain('dashboard');
   });
 
   it('keeps the run result when posting the comment fails, and logs one line without the body', async () => {

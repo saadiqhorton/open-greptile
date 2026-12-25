@@ -8,7 +8,7 @@ import { FlowcheckStore } from '../flowcheck/store.ts';
 import type { Flow, FlowcheckRun } from '../flowcheck/types.ts';
 import {
   approvalsHandler, approveHandler, artifactHandler, listCandidatesHandler, listRunsHandler, manualRunHandler, revokeHandler, runHandler,
-  flowcheckRouteFor, type FlowcheckRoutesDeps,
+  flowcheckRouteFor, sandboxBuildHandler, sandboxStatusHandler, type FlowcheckRoutesDeps,
 } from './flowcheck-routes.ts';
 
 const HASH = 'a'.repeat(64);
@@ -48,6 +48,10 @@ beforeEach(async () => {
     evidence: new EvidenceStore(root),
     startRun: startRun as FlowcheckRoutesDeps['startRun'],
     findDraftHash: async (owner, repo, flowId) => drafts.get(`${owner}/${repo}/${flowId}`),
+    sandbox: {
+      status: async () => ({ docker: { available: true, version: '29.0.0' }, image: { name: 'open-greptile-flowcheck:local', state: 'missing' } }),
+      startBuild: () => true,
+    },
   };
 });
 
@@ -280,6 +284,21 @@ describe('listCandidatesHandler', () => {
   });
 });
 
+describe('sandbox handlers', () => {
+  it('returns the sandbox status as the worker reports it', async () => {
+    expect(await sandboxStatusHandler(deps)).toEqual({
+      status: 200,
+      body: { docker: { available: true, version: '29.0.0' }, image: { name: 'open-greptile-flowcheck:local', state: 'missing' } },
+    });
+  });
+
+  it('answers 202 when a build starts and 409 when this worker cannot build', () => {
+    expect(sandboxBuildHandler(deps)).toEqual({ status: 202, body: { state: 'building' } });
+    deps.sandbox.startBuild = () => false;
+    expect(sandboxBuildHandler(deps)).toEqual({ status: 409, body: { error: 'build_unavailable' } });
+  });
+});
+
 describe('flowcheckRouteFor', () => {
   it('maps each route of the table', () => {
     expect(flowcheckRouteFor('GET', '/api/flowcheck/runs')).toEqual({ handler: 'listRunsHandler', params: {} });
@@ -293,6 +312,8 @@ describe('flowcheckRouteFor', () => {
     expect(flowcheckRouteFor('POST', '/api/flowcheck/flows/revoke')).toEqual({ handler: 'revokeHandler', params: {} });
     expect(flowcheckRouteFor('GET', '/api/flowcheck/approvals')).toEqual({ handler: 'approvalsHandler', params: {} });
     expect(flowcheckRouteFor('GET', '/api/flowcheck/candidates')).toEqual({ handler: 'listCandidatesHandler', params: {} });
+    expect(flowcheckRouteFor('GET', '/api/flowcheck/sandbox')).toEqual({ handler: 'sandboxStatusHandler', params: {} });
+    expect(flowcheckRouteFor('POST', '/api/flowcheck/sandbox/build')).toEqual({ handler: 'sandboxBuildHandler', params: {} });
   });
 
   it('decodes percent-encoded params', () => {

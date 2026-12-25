@@ -17,7 +17,7 @@ For a pull request, Flowcheck:
 - Flows that exist only on the PR head are **drafts** until a person approves them (approval is keyed by `contentHash`).
 - The sandbox gets no host environment. Only the `env` values from config are passed, through an env file (never argv). Tailscale auth keys are named by the config and read from the worker's environment.
 - Source, diffs, screenshots, videos, logs and findings never go to Convex. Convex gets counts and status only.
-- Flowcheck is off unless the worker sets `FLOWCHECK_ENABLED=true` and the repo config sets `enabled: true`.
+- Flowcheck is part of every review, with no worker switch (owner decision, 2026-12-25). A repository turns it off with `enabled: false`, in the dashboard or in its config file. Its setup is made in the dashboard (Settings → Repository settings → Flowcheck) and saved on the worker; those fields win over `.greptile/flowcheck.json`. The sandbox image is built by the worker when missing, and its status is shown in Settings. Nothing about Flowcheck is set in `.env`.
 
 ## Module map (`src/flowcheck/`)
 

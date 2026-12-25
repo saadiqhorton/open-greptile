@@ -51,7 +51,7 @@ the branch the PR targets:
 
 Config in `.greptile/flowcheck.json`:
 
-- `enabled: true`, with the worker also needing `FLOWCHECK_ENABLED=true`.
+- `enabled: true` (the default; `false` turns Flowcheck off for the repository).
 - `network: none`, so the sandbox has no outbound network.
 - `maxFlows` 5, `maxParallel` 2, `maxAttempts` 2, `timeoutSeconds` 600.
 - `env.PORT` is `3000`, which the app reads.

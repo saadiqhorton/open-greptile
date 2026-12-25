@@ -1,6 +1,6 @@
 # Flowcheck
 
-Flowcheck runs a pull request's user journeys in a sandbox and reports what passed. It is off by default.
+Flowcheck runs a pull request's user journeys in a sandbox and reports what passed. It is part of every review: there is no switch to turn on, and everything about it is set and shown in the dashboard.
 
 For a pull request, Flowcheck:
 
@@ -9,33 +9,25 @@ For a pull request, Flowcheck:
 3. Checks the PR's head commit out into a Docker container, runs the repo's setup, waits for the app, and runs each flow with Playwright (browser flows) or Xvfb and xdotool (desktop flows).
 4. Posts one PR comment (marked `<!-- open-greptile:flowcheck -->`) with the result of each flow. Screenshots and videos stay on the worker and are shown in the dashboard. Convex gets counts and status only.
 
-## Turn it on
+## Set it up in the dashboard
 
-On the worker:
+Open **Settings**.
 
-| Variable | Purpose |
-| --- | --- |
-| `FLOWCHECK_ENABLED=true` | Turns Flowcheck on. Without it the worker does nothing and the dashboard API returns 404. |
-| `FLOWCHECK_IMAGE` | Sandbox image. Default `open-greptile-flowcheck:local`. |
-| `FLOWCHECK_EGRESS_GATEWAY` | Host address the sandbox uses to reach the worker's egress proxy, for `network: allowlist`. Default `172.17.0.1`. |
-| `FLOWCHECK_DASHBOARD_URL` | Optional. Adds a link to the dashboard in the PR comment. |
+- **Flowcheck sandbox** shows whether Docker answers on the worker and whether the sandbox image is ready. The worker builds the image from `docker/flowcheck` the first time flows run; **Build image now** does it ahead of time. The first build downloads the browser base image and takes a few minutes.
+- Each repository under **Repository settings** has a **Flowcheck** section: on or off (on by default), the **start command**, the **ready URL** the worker waits for, an optional **install command**, and the **network** (none, only allowed domains, or open). Save it with **Save settings**.
 
-Build the image once:
+Until a repository has a start command and a ready URL, Flowcheck has no app to start: the run is recorded as skipped and the review's Flowcheck panel says what is missing. No PR comment is posted for a skipped run, unless an earlier run already left one, which is then updated so old results do not stand.
 
-```sh
-docker build -t open-greptile-flowcheck:local docker/flowcheck
-```
+Flowcheck needs Docker on the worker's machine, and the GitHub App's bot login (saved on the Setup page) so it can find and update its own comment. The PR comment links to the review when the worker has a public address.
 
-Flowcheck also needs Docker on the worker, and `GITHUB_BOT_LOGIN` set to the bot account so it can find and update its own comment.
+## Keep the setup in the repository (optional)
 
-## Configure a repository
-
-Flowcheck reads everything from the **base** branch of a pull request, so a PR cannot change its own setup or limits. Put these files on the default branch:
+A repository can also commit its setup, which is useful for options the dashboard does not show. Flowcheck reads these files from the pull request's **base** branch, so a PR cannot change its own setup or limits:
 
 - `.greptile/flowcheck.json`: the sandbox config (see `examples/flowcheck/.greptile/flowcheck.json`).
 - `.greptile/flows/<id>.json`: one file per flow (see `examples/flowcheck/.greptile/flows/`).
 
-The config keys are `enabled`, `setup` (`install`, `start`, `readyUrl`, `readyTimeoutSeconds`), `seed`, `env`, `network` (`none`, `allowlist`, `open`), `allowedDomains`, `timeoutSeconds`, `maxFlows`, `maxParallel`, `maxAttempts`, and an optional `tailnet`. Unknown keys are rejected.
+The config keys are `enabled` (default `true`), `setup` (`install`, `start`, `readyUrl`, `readyTimeoutSeconds`), `seed`, `env`, `network` (`none`, `allowlist`, `open`), `allowedDomains`, `timeoutSeconds`, `maxFlows`, `maxParallel`, `maxAttempts`, and an optional `tailnet`. Unknown keys are rejected. Each field set in the dashboard wins over the same field in this file; the rest come from the file.
 
 A flow lists its `surfaces` (glob patterns of source files it depends on) and its `steps`. Steps are `goto`, `click`, `fill`, `expect_text`, `expect_url`, `wait_ms`, `screenshot`, `caption`, and for desktop flows `desktop_click`, `desktop_type`, `desktop_key`.
 
@@ -51,6 +43,7 @@ The review's Findings tab has a Flowcheck panel with a "Run Flowcheck" button. T
 
 - The sandbox runs as uid 1000 with a read-only root filesystem, all capabilities dropped, `no-new-privileges`, and CPU, memory and process limits.
 - The sandbox gets only the `env` values from the base config, passed through a file and never on the command line. Config cannot set names that start with `FLOWCHECK_`.
+- Dashboard settings are saved on the worker, behind the dashboard sign-in, and never sent to Convex.
 - `network: none` (the default) gives no network. `allowlist` routes traffic through the worker's proxy, which only tunnels to the listed hostnames. It is best effort: it depends on the sandbox honouring the proxy variables.
 - A `tailnet` key is read from a worker environment variable that the config names. Use a single-use, ephemeral key.
 

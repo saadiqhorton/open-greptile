@@ -35,7 +35,7 @@ Out of scope for this phase: other Git hosts, SSO/SAML, hosted multi-tenant oper
 - Keep the privacy rule: Convex stores job metadata only. Diffs, source, findings text, learned memory, and notification bodies stay on the worker.
 - Keep the existing review engine contracts. Changes to prompts or the findings schema need updated tests.
 - Auto-approve must never approve changes that touch auth, secrets, or CI configuration.
-- Any feature that runs generated code (flow tests) runs only in an isolated sandbox, and is off by default.
+- Any feature that runs generated code (flow tests) runs only in an isolated sandbox. Flow tests (Flowcheck) are on by default and set up in the dashboard, not in `.env` (owner decision, 2026-12-25).
 - Frontend and backend work are separate tickets.
 
 ## Decisions to confirm before the matching ticket starts
@@ -43,7 +43,7 @@ Out of scope for this phase: other Git hosts, SSO/SAML, hosted multi-tenant oper
 These are not settled. Each ticket that depends on one is marked `blocked` in `state.md` until the owner confirms.
 
 - Auto-approve (T09): approve on a 5/5 score with zero open findings, or require a human check as well?
-- Flow tests (T22): which sandbox runtime (Docker container per run, or a microVM), and is it allowed to reach the network?
+- Flow tests (T21): settled. A Docker container per run, with no network unless the repository allows domains or open network (built in PR #26).
 - Roles (T24): is the first admin the existing dashboard owner, and do viewers see code and findings or only summaries?
 - Ticket context (T15): which Linear and Jira credentials does the worker store, and in which settings store?
 - Notifications (T16): which events are sent by default?

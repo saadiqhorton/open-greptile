@@ -706,7 +706,8 @@ test("settings show worker defaults and toggle the knowledge editor", async ({ p
   await expect(nav.getByRole("button", { name: "Reviews" })).not.toHaveAttribute("aria-current");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Settings");
   await expect(page.getByRole("button", { name: "Refresh reviews" })).toHaveCount(0);
-  await expect(page.locator(".settings-pairs dt")).toHaveText(["Connection", "Default provider", "Default publication"]);
+  await expect(page.locator(".worker-overview .settings-pairs dt")).toHaveText(["Connection", "Default provider", "Default publication"]);
+  await expect(page.locator(".flowcheck-sandbox .settings-pairs dt")).toHaveText(["Docker", "Sandbox image"]);
   await expect(page.locator(".worker-card")).toContainText("Demo mode");
 
   const repository = page.locator(".repository-section")

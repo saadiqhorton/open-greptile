@@ -1,5 +1,6 @@
+import type { FlowcheckOverrides } from "../flowcheck/types";
 import type { PullRequestComment, ReviewProgress, ReviewStageName } from "../worker/types";
-export type { PullRequestComment };
+export type { FlowcheckOverrides, PullRequestComment };
 
 export interface LiveModelSnapshot {
   stage: ReviewStageName;
@@ -202,6 +203,7 @@ export interface RepositorySettings {
   repo: string;
   provider?: string;
   mode?: PublicationMode;
+  flowcheck?: FlowcheckOverrides;
 }
 
 export interface Settings {

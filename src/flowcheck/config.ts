@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { FlowcheckConfig } from './types.ts';
+import type { FlowcheckConfig, FlowcheckOverrides } from './types.ts';
 
 export class FlowcheckConfigError extends Error {
   constructor(message: string) {
@@ -80,7 +80,7 @@ const envSchema = z
 const configSchema = z
   .strictObject(
     {
-      enabled: z.boolean({ error: 'must be true or false' }).default(false),
+      enabled: z.boolean({ error: 'must be true or false' }).default(true),
       setup: setupSchema.optional(),
       seed: text2000.optional(),
       env: envSchema.default({}),
@@ -111,21 +111,21 @@ const configSchema = z
   .superRefine((config, ctx) => {
     if (!config.enabled) return;
     if (!config.setup) {
-      ctx.addIssue({ code: 'custom', path: ['setup'], message: 'is required when enabled is true' });
+      ctx.addIssue({ code: 'custom', path: ['setup'], message: 'is required unless enabled is false' });
       return;
     }
     if (config.setup.start.length === 0) {
       ctx.addIssue({
         code: 'custom',
         path: ['setup', 'start'],
-        message: 'is required when enabled is true',
+        message: 'is required unless enabled is false',
       });
     }
     if (config.setup.readyUrl.length === 0) {
       ctx.addIssue({
         code: 'custom',
         path: ['setup', 'readyUrl'],
-        message: 'is required when enabled is true',
+        message: 'is required unless enabled is false',
       });
     }
   });
@@ -158,11 +158,54 @@ export function parseFlowcheckConfig(input: unknown): FlowcheckConfig {
 
 /** Parses the raw text of .greptile/flowcheck.json, then validates it with parseFlowcheckConfig. */
 export function parseFlowcheckConfigText(text: string): FlowcheckConfig {
-  let parsed: unknown;
+  return parseFlowcheckConfig(parseConfigJson(text));
+}
+
+/** The JSON value of .greptile/flowcheck.json, before validation. */
+export function parseConfigJson(text: string): unknown {
   try {
-    parsed = JSON.parse(text);
+    return JSON.parse(text);
   } catch {
     throw new FlowcheckConfigError('invalid JSON');
   }
-  return parseFlowcheckConfig(parsed);
+}
+
+/** An optional text field from the dashboard. A blank value means "not set". */
+const optionalText = text2000.transform((value) => value.trim() || undefined).optional();
+
+/** Flowcheck settings the dashboard saves for one repository (FlowcheckOverrides). */
+export const flowcheckOverridesSchema = z.strictObject(
+  {
+    enabled: z.boolean({ error: 'must be true or false' }).optional(),
+    install: optionalText,
+    start: optionalText,
+    readyUrl: optionalText.refine((value) => value === undefined || isHttpUrl(value), 'must be an http or https URL'),
+    network: z.enum(['none', 'allowlist', 'open'], { error: 'must be one of none, allowlist, open' }).optional(),
+    allowedDomains: z.array(hostnameSchema, { error: 'must be an array of hostnames' }).max(100, 'must have at most 100 entries').optional(),
+  },
+  'must be a JSON object',
+);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Lays the dashboard's settings over the JSON of .greptile/flowcheck.json (an empty object when the
+ * repository has none). The result still goes through parseFlowcheckConfig, so the same rules apply.
+ */
+export function applyFlowcheckOverrides(file: unknown, overrides: FlowcheckOverrides | undefined): unknown {
+  if (!overrides || !isRecord(file)) return file;
+  const setupFields = Object.fromEntries(
+    (['install', 'start', 'readyUrl'] as const).flatMap((key) => (overrides[key] === undefined ? [] : [[key, overrides[key]]])),
+  );
+  const baseSetup = isRecord(file.setup) ? file.setup : undefined;
+  const hasSetup = baseSetup !== undefined || Object.keys(setupFields).length > 0;
+  return {
+    ...file,
+    ...(overrides.enabled === undefined ? {} : { enabled: overrides.enabled }),
+    ...(hasSetup ? { setup: { ...baseSetup, ...setupFields } } : {}),
+    ...(overrides.network === undefined ? {} : { network: overrides.network }),
+    ...(overrides.allowedDomains === undefined ? {} : { allowedDomains: overrides.allowedDomains }),
+  };
 }

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { FlowcheckConfigError, parseFlowcheckConfig, parseFlowcheckConfigText } from './config.ts';
+import {
+  applyFlowcheckOverrides, FlowcheckConfigError, flowcheckOverridesSchema, parseFlowcheckConfig, parseFlowcheckConfigText,
+} from './config.ts';
 
 const validEnabled = {
   enabled: true,
@@ -33,7 +35,7 @@ function rejectWith(input: unknown, message: string) {
 
 describe('parseFlowcheckConfig defaults', () => {
   it('applies defaults when enabled is false and setup is missing', () => {
-    const config = parseFlowcheckConfig({});
+    const config = parseFlowcheckConfig({ enabled: false });
     expect(config).toEqual({
       enabled: false,
       setup: { start: '', readyUrl: '', readyTimeoutSeconds: 120 },
@@ -47,9 +49,9 @@ describe('parseFlowcheckConfig defaults', () => {
     });
   });
 
-  it('keeps a disabled setup block as written', () => {
+  it('is on by default and keeps the setup block as written', () => {
     const config = parseFlowcheckConfig({ setup: { start: 'npm start', readyUrl: 'http://x.test' } });
-    expect(config.enabled).toBe(false);
+    expect(config.enabled).toBe(true);
     expect(config.setup).toEqual({
       start: 'npm start',
       readyUrl: 'http://x.test',
@@ -65,8 +67,9 @@ describe('parseFlowcheckConfig valid config', () => {
 });
 
 describe('parseFlowcheckConfig rejections', () => {
-  it('rejects a missing setup when enabled', () => {
-    rejectWith({ enabled: true }, 'setup is required when enabled is true');
+  it('rejects a missing setup unless enabled is false', () => {
+    rejectWith({ enabled: true }, 'setup is required unless enabled is false');
+    rejectWith({}, 'setup is required unless enabled is false');
   });
 
   it('rejects a non-http readyUrl', () => {
@@ -83,7 +86,7 @@ describe('parseFlowcheckConfig rejections', () => {
   it('rejects an empty start when enabled', () => {
     rejectWith(
       { ...validEnabled, setup: { ...validEnabled.setup, start: '' } },
-      'setup.start is required when enabled is true',
+      'setup.start is required unless enabled is false',
     );
   });
 
@@ -172,5 +175,44 @@ describe('parseFlowcheckConfigText', () => {
     expect(() => parseFlowcheckConfigText('{"timeoutSeconds": 5}')).toThrow(
       'timeoutSeconds must be an integer from 60 to 3600',
     );
+  });
+});
+
+describe('flowcheckOverridesSchema', () => {
+  it('treats blank text as not set and trims the rest', () => {
+    expect(flowcheckOverridesSchema.parse({ install: '  ', start: ' npm start ', readyUrl: '' })).toEqual({ start: 'npm start' });
+  });
+
+  it('rejects a ready URL that is not http or https, an unknown network and an unknown field', () => {
+    expect(flowcheckOverridesSchema.safeParse({ readyUrl: 'ftp://x.test' }).success).toBe(false);
+    expect(flowcheckOverridesSchema.safeParse({ network: 'tailnet' }).success).toBe(false);
+    expect(flowcheckOverridesSchema.safeParse({ seed: 'npm run seed' }).success).toBe(false);
+    expect(flowcheckOverridesSchema.safeParse({ allowedDomains: ['https://x.test'] }).success).toBe(false);
+  });
+});
+
+describe('applyFlowcheckOverrides', () => {
+  it('builds a valid config from the dashboard alone', () => {
+    const config = parseFlowcheckConfig(applyFlowcheckOverrides({}, { start: 'npm start', readyUrl: 'http://127.0.0.1:3000' }));
+    expect(config.enabled).toBe(true);
+    expect(config.setup).toEqual({ start: 'npm start', readyUrl: 'http://127.0.0.1:3000', readyTimeoutSeconds: 120 });
+    expect(config.network).toBe('none');
+  });
+
+  it('lets each dashboard field win and keeps the rest of the file', () => {
+    const merged = parseFlowcheckConfig(applyFlowcheckOverrides(validEnabled, { start: 'npm run serve', network: 'open' }));
+    expect(merged.setup).toEqual({ ...validEnabled.setup, start: 'npm run serve' });
+    expect(merged.network).toBe('open');
+    expect(merged.env).toEqual(validEnabled.env);
+    expect(merged.maxFlows).toBe(5);
+  });
+
+  it('turns a file that is on into a run that is off', () => {
+    expect(parseFlowcheckConfig(applyFlowcheckOverrides(validEnabled, { enabled: false })).enabled).toBe(false);
+  });
+
+  it('returns the file unchanged without overrides, so its own errors still show', () => {
+    expect(applyFlowcheckOverrides(validEnabled, undefined)).toBe(validEnabled);
+    expect(applyFlowcheckOverrides([1], { start: 'x' })).toEqual([1]);
   });
 });
