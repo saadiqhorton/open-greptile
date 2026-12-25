@@ -1,0 +1,20 @@
+{
+  "id": "billing-upgrade",
+  "title": "Upgrade the free plan to Pro",
+  "persona": "Workspace owner, Free tier",
+  "mode": "browser",
+  "preconditions": [
+    "The workspace is on the Free tier"
+  ],
+  "surfaces": [
+    "examples/flowcheck/app/server.mjs"
+  ],
+  "steps": [
+    { "kind": "goto", "path": "/settings/billing" },
+    { "kind": "expect_text", "text": "Billing" },
+    { "kind": "caption", "text": "Selecting the paid tier" },
+    { "kind": "click", "name": "Upgrade to Pro" },
+    { "kind": "expect_text", "text": "Pro plan is active" },
+    { "kind": "screenshot", "name": "billing-after-upgrade" }
+  ]
+}

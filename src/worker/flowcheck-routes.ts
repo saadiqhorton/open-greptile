@@ -1,0 +1,186 @@
+// Flowcheck dashboard API handlers. Each takes request parts that are already parsed and
+// returns the status and body to send. Auth, origin checks and body parsing belong to main.ts.
+import { resolve } from 'node:path';
+import type { EvidenceStore } from '../flowcheck/evidence.ts';
+import { contentTypeFor } from '../flowcheck/evidence.ts';
+import type { FlowcheckStore } from '../flowcheck/store.ts';
+import type { FlowApproval } from '../flowcheck/types.ts';
+
+export interface FlowcheckRoutesDeps {
+  store: FlowcheckStore;
+  evidence: EvidenceStore;
+  /** Starts a run in the background and returns its runId. */
+  startRun: (input: { owner: string; repo: string; number: number; head: string; trigger: 'manual' }) => Promise<string>;
+  /** The sha256 of the current DRAFT flow with this id in the repo, or undefined when there is no draft. */
+  findDraftHash: (owner: string, repo: string, flowId: string) => Promise<string | undefined>;
+}
+
+export interface RouteResult {
+  status: number;
+  body: unknown;
+}
+
+const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+const REPO = /^[A-Za-z0-9._-]{1,100}$/;
+const FLOW_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
+const COMMIT = /^[0-9a-f]{40}$/;
+const CONTENT_HASH = /^[0-9a-f]{64}$/i;
+const LIMIT = /^[0-9]{1,3}$/;
+const NUMBER = /^[0-9]{1,15}$/;
+
+const INVALID: RouteResult = { status: 400, body: { error: 'invalid_request' } };
+
+function ok(body: unknown): RouteResult {
+  return { status: 200, body };
+}
+
+function repoRef(owner: unknown, repo: unknown): { owner: string; repo: string } | undefined {
+  if (typeof owner !== 'string' || typeof repo !== 'string') return undefined;
+  if (!OWNER.test(owner) || !REPO.test(repo) || repo === '.' || repo === '..') return undefined;
+  return { owner, repo };
+}
+
+function recordBody(body: unknown): Record<string, unknown> | undefined {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return undefined;
+  return body as Record<string, unknown>;
+}
+
+function positiveInteger(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+function flowId(value: unknown): string | undefined {
+  return typeof value === 'string' && FLOW_ID.test(value) ? value : undefined;
+}
+
+function commit(value: unknown): string | undefined {
+  return typeof value === 'string' && COMMIT.test(value) ? value : undefined;
+}
+
+/** GET /api/flowcheck/runs?owner&repo&number&limit */
+export async function listRunsHandler(deps: FlowcheckRoutesDeps, query: { owner?: string; repo?: string; number?: string; limit?: string }): Promise<RouteResult> {
+  const ref = repoRef(query.owner, query.repo);
+  if (!ref) return INVALID;
+  let number: number | undefined;
+  if (query.number !== undefined) {
+    if (typeof query.number !== 'string' || !NUMBER.test(query.number)) return INVALID;
+    number = positiveInteger(Number(query.number));
+    if (number === undefined) return INVALID;
+  }
+  let limit = 20;
+  if (query.limit !== undefined) {
+    if (typeof query.limit !== 'string' || !LIMIT.test(query.limit)) return INVALID;
+    limit = Number(query.limit);
+    if (limit < 1 || limit > 100) return INVALID;
+  }
+  const runs = deps.store.listRuns({ ...ref, ...(number === undefined ? {} : { number }), limit });
+  return ok({ runs });
+}
+
+/** GET /api/flowcheck/runs/:id */
+export async function runHandler(deps: FlowcheckRoutesDeps, id: string): Promise<RouteResult> {
+  const run = deps.store.loadRun(id);
+  if (!run) return { status: 404, body: { error: 'run_not_found' } };
+  const artifacts = await deps.evidence.listArtifacts(id);
+  return ok({ run, artifacts });
+}
+
+/** GET /api/flowcheck/runs/:id/artifacts/:name. Returns the file path for the server to stream. */
+export async function artifactHandler(deps: FlowcheckRoutesDeps, id: string, name: string): Promise<RouteResult> {
+  const notFound: RouteResult = { status: 404, body: { error: 'artifact_not_found' } };
+  if (typeof id !== 'string' || typeof name !== 'string') return notFound;
+  try {
+    const file = resolve(deps.evidence.resolveArtifact(id, name));
+    return ok({ file, contentType: contentTypeFor(name) });
+  } catch {
+    return notFound;
+  }
+}
+
+/** POST /api/flowcheck/flows/approve. The hash must equal the current draft hash, or the call is refused with 409. */
+export async function approveHandler(deps: FlowcheckRoutesDeps, body: unknown, approvedBy: string): Promise<RouteResult> {
+  const input = recordBody(body);
+  const ref = repoRef(input?.owner, input?.repo);
+  const id = flowId(input?.flowId);
+  const hash = typeof input?.contentHash === 'string' && CONTENT_HASH.test(input.contentHash) ? input.contentHash.toLowerCase() : undefined;
+  if (!ref || !id || !hash) return INVALID;
+  const draftHash = await deps.findDraftHash(ref.owner, ref.repo, id);
+  if (draftHash === undefined || draftHash.toLowerCase() !== hash) return { status: 409, body: { error: 'draft_mismatch' } };
+  const approval: FlowApproval = { ...ref, flowId: id, contentHash: hash, approvedBy, approvedAt: Date.now() };
+  deps.store.approveFlow(approval);
+  return ok({ approval });
+}
+
+/** POST /api/flowcheck/flows/revoke. Revoking an approval that does not exist still succeeds. */
+export async function revokeHandler(deps: FlowcheckRoutesDeps, body: unknown): Promise<RouteResult> {
+  const input = recordBody(body);
+  const ref = repoRef(input?.owner, input?.repo);
+  const id = flowId(input?.flowId);
+  if (!ref || !id) return INVALID;
+  deps.store.revokeFlow(ref.owner, ref.repo, id);
+  return ok({ ok: true });
+}
+
+/** POST /api/flowcheck/runs. Body: { owner, repo, number, head }. The worker resolves the base branch itself. */
+export async function manualRunHandler(deps: FlowcheckRoutesDeps, body: unknown): Promise<RouteResult> {
+  const input = recordBody(body);
+  const ref = repoRef(input?.owner, input?.repo);
+  const number = positiveInteger(input?.number);
+  const head = commit(input?.head);
+  if (!ref || number === undefined || !head) return INVALID;
+  const runId = await deps.startRun({ ...ref, number, head, trigger: 'manual' });
+  return { status: 202, body: { runId } };
+}
+
+/** GET /api/flowcheck/candidates?owner&repo. Head-only flows seen on PR heads, newest first. */
+export async function listCandidatesHandler(deps: FlowcheckRoutesDeps, query: { owner?: string; repo?: string }): Promise<RouteResult> {
+  const ref = repoRef(query.owner, query.repo);
+  if (!ref) return INVALID;
+  return ok({ candidates: deps.store.listCandidates(ref.owner, ref.repo) });
+}
+
+/** GET /api/flowcheck/approvals?owner&repo */
+export async function approvalsHandler(deps: FlowcheckRoutesDeps, query: { owner?: string; repo?: string }): Promise<RouteResult> {
+  const ref = repoRef(query.owner, query.repo);
+  if (!ref) return INVALID;
+  return ok({ approvals: deps.store.listApprovals(ref.owner, ref.repo) });
+}
+
+type RouteEntry = { method: string; handler: string; pattern: RegExp };
+
+// Exact paths only. Each pattern captures its params in order.
+const ROUTES: RouteEntry[] = [
+  { method: 'GET', handler: 'listRunsHandler', pattern: /^\/api\/flowcheck\/runs$/ },
+  { method: 'POST', handler: 'manualRunHandler', pattern: /^\/api\/flowcheck\/runs$/ },
+  { method: 'GET', handler: 'runHandler', pattern: /^\/api\/flowcheck\/runs\/([^/]+)$/ },
+  { method: 'GET', handler: 'artifactHandler', pattern: /^\/api\/flowcheck\/runs\/([^/]+)\/artifacts\/([^/]+)$/ },
+  { method: 'POST', handler: 'approveHandler', pattern: /^\/api\/flowcheck\/flows\/approve$/ },
+  { method: 'POST', handler: 'revokeHandler', pattern: /^\/api\/flowcheck\/flows\/revoke$/ },
+  { method: 'GET', handler: 'approvalsHandler', pattern: /^\/api\/flowcheck\/approvals$/ },
+  { method: 'GET', handler: 'listCandidatesHandler', pattern: /^\/api\/flowcheck\/candidates$/ },
+];
+
+const PARAM_NAMES: Record<string, string[]> = {
+  runHandler: ['id'],
+  artifactHandler: ['id', 'name'],
+};
+
+/** Maps a method and pathname to the Flowcheck handler that serves them, with decoded path params. */
+export function flowcheckRouteFor(method: string, pathname: string): { handler: string; params: Record<string, string> } | undefined {
+  for (const route of ROUTES) {
+    if (route.method !== method) continue;
+    const match = route.pattern.exec(pathname);
+    if (!match) continue;
+    const names = PARAM_NAMES[route.handler] ?? [];
+    const params: Record<string, string> = {};
+    for (const [index, name] of names.entries()) {
+      try {
+        params[name] = decodeURIComponent(match[index + 1] ?? '');
+      } catch {
+        return undefined;
+      }
+    }
+    return { handler: route.handler, params };
+  }
+  return undefined;
+}

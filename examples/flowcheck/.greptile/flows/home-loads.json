@@ -1,0 +1,15 @@
+{
+  "id": "home-loads",
+  "title": "Home page loads",
+  "persona": "Visitor",
+  "mode": "browser",
+  "preconditions": [],
+  "surfaces": [
+    "examples/flowcheck/app/server.mjs"
+  ],
+  "steps": [
+    { "kind": "goto", "path": "/" },
+    { "kind": "expect_text", "text": "Dashboard" },
+    { "kind": "screenshot", "name": "home" }
+  ]
+}
