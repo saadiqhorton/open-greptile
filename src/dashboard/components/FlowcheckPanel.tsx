@@ -22,7 +22,9 @@ const reasonLabels: Record<string, string> = {
   no_config: "Flowcheck has no app to start for this repository yet. Add a start command and ready URL in Settings",
   invalid_config: "The Flowcheck settings for this repository are not valid. Check them in Settings",
   sandbox_unavailable: "The sandbox image could not be prepared. Settings shows the sandbox status",
+  disabled_in_settings: "Flowcheck is turned off for this repository in Settings",
   disabled: "This repository turns Flowcheck off in .greptile/flowcheck.json",
+  cancelled: "The review was cancelled before Flowcheck finished",
   no_flows: "No flows match this pull request",
   setup_failed: "Setup failed before any flow ran",
 };

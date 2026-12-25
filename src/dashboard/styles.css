@@ -642,9 +642,10 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
 .publication-hint:empty { margin: 0; }
 .flowcheck-settings { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; min-width: 0; margin: 4px 0 0; padding: 12px 0 0; border: 0; border-top: 1px solid var(--line); }
 .flowcheck-settings legend { float: left; width: 100%; padding: 0; color: var(--text); font-size: 13px; font-weight: 600; }
-.flowcheck-settings-hint, .flowcheck-toggle, .flowcheck-domains { grid-column: 1 / -1; }
+.flowcheck-settings-hint, .flowcheck-default-hint, .flowcheck-toggle, .flowcheck-domains { grid-column: 1 / -1; }
 .flowcheck-settings-hint { margin: 0; }
-.flowcheck-settings-hint code { font-family: var(--mono); font-size: 11px; }
+.flowcheck-settings-hint code, .flowcheck-default-hint code { font-family: var(--mono); font-size: 11px; }
+.flowcheck-default-hint { margin: -6px 0 0; }
 .repo-settings .flowcheck-toggle { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 13px; }
 .flowcheck-toggle input { min-height: 0; margin: 0; }
 .repo-settings label input:not([type="checkbox"]) { width: 100%; min-width: 0; }

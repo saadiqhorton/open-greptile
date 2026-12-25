@@ -8,7 +8,9 @@ const TRUNCATED_NOTE = '\n\n_Flowcheck output was truncated to fit the comment s
 
 const REASON_WORDS = new Map<string, string>([
   ['no_config', 'this repository has no .greptile/flowcheck.json'],
+  ['disabled_in_settings', 'Flowcheck is turned off for this repository in Settings'],
   ['disabled', 'this repository turns Flowcheck off in .greptile/flowcheck.json'],
+  ['cancelled', 'the review was cancelled'],
   ['no_flows', 'no flows matched this change'],
   ['invalid_config', 'the Flowcheck settings for this repository are not valid'],
   ['sandbox_unavailable', 'the sandbox image could not be prepared on the worker'],

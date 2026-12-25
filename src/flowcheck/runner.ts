@@ -110,8 +110,9 @@ export async function runFlowcheck(input: FlowcheckRunInput): Promise<FlowcheckR
     await mkdir(layout.work, { recursive: true, mode: 0o700 });
     outcome = await execute(input, layout, spawnDocker);
   } catch (error) {
-    outcome =
-      error instanceof FlowcheckStop ? { status: 'error', reason: error.reason } : { status: 'error', reason: 'internal' };
+    // A cancelled review is reported as such, whatever step it interrupted.
+    if (input.signal?.aborted) outcome = { status: 'error', reason: 'cancelled' };
+    else outcome = error instanceof FlowcheckStop ? { status: 'error', reason: error.reason } : { status: 'error', reason: 'internal' };
   } finally {
     if (layout) await cleanup(layout);
   }
@@ -142,7 +143,7 @@ function layoutFor(input: FlowcheckRunInput, runId: string): Layout {
 async function execute(input: FlowcheckRunInput, layout: Layout, spawnDocker: SpawnDocker): Promise<Outcome> {
   const gitRepo = new Repository(input.repositoryPath, input.signal);
 
-  if (input.overrides?.enabled === false) return { status: 'skipped', reason: 'disabled' };
+  if (input.overrides?.enabled === false) return { status: 'skipped', reason: 'disabled_in_settings' };
   const configText = await readIfPresent(gitRepo, input.baseSha, CONFIG_PATH);
   if (configText === undefined && input.overrides?.start === undefined) return { status: 'skipped', reason: 'no_config' };
   const config = parseConfigOrStop(configText, input.overrides);

@@ -235,7 +235,22 @@ describe('runFlowcheck', () => {
     const run = await runFlowcheck(runInput(repo, calls, { overrides: { enabled: false } }));
 
     expect(run.status).toBe('skipped');
-    expect(run.reason).toBe('disabled');
+    expect(run.reason).toBe('disabled_in_settings');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('reports a review cancelled while the sandbox is prepared as cancelled, not as a sandbox failure', async () => {
+    const repo = makeRepo(baseFiles());
+    const calls: Call[] = [];
+    const controller = new AbortController();
+
+    const run = await runFlowcheck(runInput(repo, calls, {
+      signal: controller.signal,
+      prepareSandbox: async () => { controller.abort(); throw new Error('aborted'); },
+    }));
+
+    expect(run.status).toBe('error');
+    expect(run.reason).toBe('cancelled');
     expect(calls).toHaveLength(0);
   });
 

@@ -86,15 +86,25 @@ export class SandboxImage {
       : { docker, image: { name: this.name, state: 'failed', error: this.lastError } };
   }
 
-  /** Makes the image ready, building it when it is missing. An abort stops the wait, not a build in progress. */
+  /**
+   * Makes the image ready, building it when it is missing. A caller that is already cancelled starts
+   * no build; an abort during a build stops the wait, not the build.
+   */
   async ensure(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     if (!this.building && (await this.present())) return;
+    signal?.throwIfAborted();
     await untilAborted(this.build(), signal);
   }
 
   /** Starts a build, or joins the one already running. */
   build(): Promise<void> {
-    this.building ??= this.runBuild().finally(() => { this.building = undefined; });
+    if (!this.building) {
+      const building = this.runBuild().finally(() => { this.building = undefined; });
+      // A build nobody waits for any more must not fail the worker; its error stays in status().
+      building.catch(() => {});
+      this.building = building;
+    }
     return this.building;
   }
 

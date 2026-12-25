@@ -88,4 +88,25 @@ describe('SandboxImage.ensure', () => {
     await image.build();
     expect((await image.status()).image.state).toBe('ready');
   });
+
+  it('starts no build for a caller that is already cancelled', async () => {
+    const docker = fakeDocker();
+    const controller = new AbortController();
+    controller.abort();
+    await expect(new SandboxImage(docker.exec).ensure(controller.signal)).rejects.toThrow();
+    expect(docker.calls).toEqual([]);
+  });
+
+  it('keeps the worker up when a build nobody waits for fails', async () => {
+    const docker = fakeDocker({ build: { code: 1, stdout: '', stderr: 'no space left on device' } });
+    const image = new SandboxImage(docker.exec);
+    const controller = new AbortController();
+    const waiting = image.ensure(controller.signal);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    controller.abort();
+    await expect(waiting).rejects.toThrow('aborted');
+    docker.release();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect((await image.status()).image).toMatchObject({ state: 'failed', error: 'no space left on device' });
+  });
 });
