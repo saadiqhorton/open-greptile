@@ -127,20 +127,25 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
     request<{ findings?: MemoryFinding[] }>(`/api/memory?${params}`, { signal: controller.signal })
       .then((result) => {
         if (controller.signal.aborted) return;
+        // A discussion URL carries its pull request number, so this pull request's own row can be
+        // told apart from another one that happens to flag the same path and title. This pull
+        // request's newest state wins; a row from elsewhere is only a fallback, because the list
+        // covers the whole repository and an unrelated `open` must not relabel a resolved finding.
+        const own = new RegExp(`/pull/${job.number}(?:[/?#]|$)`);
         const next: Partial<Record<string, FindingState>> = {};
-        // The worker answers newest first, so the first row for a key is this pull request's
-        // latest state. Keeping it stops an older pull request's `open` row from overwriting a
-        // newer `addressed` one for the same path and title.
+        const fallback: Partial<Record<string, FindingState>> = {};
         for (const finding of result.findings ?? []) {
           const key = `${finding.path}:${finding.title}`.toLowerCase();
-          if (next[key] === undefined) next[key] = finding.state;
+          const target = own.test(finding.url) ? next : fallback;
+          if (target[key] === undefined) target[key] = finding.state;
         }
+        for (const [key, state] of Object.entries(fallback)) next[key] ??= state;
         setMemoryStates(next);
       })
       // The state is an annotation, never a gate: an unavailable memory route leaves the cards unlabelled.
       .catch(() => undefined);
     return () => controller.abort();
-  }, [findingCount, job.owner, job.repo]);
+  }, [findingCount, job.owner, job.repo, job.number]);
 
   // A finding's state is keyed by `path:title` lowercased, the same key the worker uses in `findingStates`.
   // The review's own map is scoped to this pull request, so it wins over the repository-wide memory list.
