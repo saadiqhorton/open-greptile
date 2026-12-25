@@ -57,6 +57,11 @@ export function loadReview(id: string): StoredReview | undefined {
   return migrateReviewSeverities(JSON.parse(String(row.result)) as StoredReview);
 }
 
+export function isDurablePreview(id: string): boolean {
+  return db().prepare("SELECT json_extract(result, '$.durablePreview') AS preview FROM reviews WHERE id = ?")
+    .get(id)?.preview === 1;
+}
+
 export function settingsFor(owner: string, repo: string): RepoSettings {
   const row = db().prepare('SELECT settings FROM repositories WHERE name = ?').get(repoKey(owner, repo));
   return row ? JSON.parse(String(row.settings)) as RepoSettings : { owner, repo };

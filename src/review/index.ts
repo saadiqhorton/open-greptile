@@ -96,6 +96,29 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
   await policy.load(repository, rulesTree);
   const knowledgeOverview = trackedOverview(head, [...headTree.keys()]
     .filter((path) => sourceAllowed(path) && policy.allowed(path)));
+  if (options.durable && options.provider.kind === "openai-compatible") {
+    const { investigateChanges } = await import("./durable-review.ts");
+    const result = await investigateChanges({
+      run: options.durable, options, repository, base, head, policyRef, policy, changes, baseTree, headTree, rulesTree,
+    });
+    const verified = verifyResult(
+      result.inspectedPatches, result.snippets, result.response, policy, 0, 0, options.extras === true, result.summarySettings,
+    );
+    return {
+      ...verified,
+      ...(result.skipped || result.incomplete ? {
+        summary: result.skipped
+          ? `${verified.summary} Coverage remains incomplete for ${result.skipped} changed files.`
+          : `${verified.summary} The investigation did not finish within its configured limits.`,
+        verdict: "incomplete",
+        confidence: Math.min(3, verified.confidence),
+      } : {}),
+      filesReviewed: result.reviewed,
+      coverage: result.coverage,
+      knowledgeOverview,
+      diff: buildReviewDiff(result.patches, result.skipped),
+    };
+  }
   const patches: Patch[] = [];
   let skipped = 0;
 

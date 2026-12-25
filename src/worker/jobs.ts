@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { defaultProvider, getProvider, mode } from './config.ts';
+import { dataDir, defaultProvider, getProvider, mode } from './config.ts';
+import { join } from 'node:path';
 import { answerThread, fetchRepository, publishReview, reportReviewCheck, supersedeReviewCheckFor, syncSummaryDescription, WorkerError } from './github.ts';
 import { request } from './remote.ts';
 import {
@@ -70,6 +71,7 @@ export async function processJob(job: Job) {
   const key = runKey(job);
   const progress: ReviewProgress = { stage: 'fetch', completed: [], automatic: false };
   const active = { attempt: job.attempts, progress };
+  let durablePreviewRun = false;
   const activeForPull = activeReviewControllers.get(pullKey(job)) ?? new Set<AbortController>();
   activeForPull.add(controller);
   activeReviewControllers.set(pullKey(job), activeForPull);
@@ -93,8 +95,13 @@ export async function processJob(job: Job) {
   });
   try {
     const settings = settingsFor(job.owner, job.repo);
-    const provider = getProvider(settings.provider ?? defaultProvider);
-    const publicationMode = settings.mode ?? mode;
+    const providerName = settings.provider ?? defaultProvider;
+    const provider = getProvider(providerName);
+    const configuredMode = settings.mode ?? mode;
+    const durablePreview = !job.commentId && process.env.REVIEW_ENGINE === 'pi-durable-preview' &&
+      providerName === 'opencode' && process.env.OPENCODE_PLAN === 'go';
+    durablePreviewRun = durablePreview;
+    const publicationMode = durablePreview ? 'preview' : configuredMode;
     progress.automatic = publicationMode === 'automatic';
     if (job.commentId) {
       beginStage('model');
@@ -135,17 +142,24 @@ export async function processJob(job: Job) {
     clearFilterReason(job.id);
     const indexPath = keywordIndexPath(job.owner, job.repo);
     beginStage('index');
-    // Optional and worker-local. Failures are logged and leave FTS5 as the only retrieval.
-    await updateSemanticIndex(job.owner, job.repo, snapshot, { signal: controller.signal });
+    if (!durablePreview) await updateSemanticIndex(job.owner, job.repo, snapshot, { signal: controller.signal });
     const notes = getKnowledge(job.owner, job.repo);
     const feedback = reviewFeedback(job.owner, job.repo, previousDiscussion.feedback);
     const knowledge = notes ? [{ title: 'Maintainer notes', content: notes }] : [];
     if (feedback.length) knowledge.push({ title: 'Prior review feedback (up/down counts)', content: JSON.stringify(feedback) });
+    if (durablePreview) await renew();
     const result = await runReview({
       ...snapshot, provider, signal: controller.signal,
+      ...(durablePreview ? {
+        durable: {
+          storageRoot: join(dataDir, 'durable-reviews'),
+          scope: JSON.stringify([repoKey(job.owner, job.repo), job.id]),
+          generation: job.generation,
+        },
+      } : {}),
       indexPath,
       // Hybrid retrieval when an embedding provider is configured; keyword search otherwise.
-      semantic: semanticRetriever(job.owner, job.repo, snapshotKey(snapshot.head)),
+      semantic: durablePreview ? undefined : semanticRetriever(job.owner, job.repo, snapshotKey(snapshot.head)),
       knowledge,
       relatedRepositories: relatedRepositories[repoKey(job.owner, job.repo)] ?? [],
       extras: process.env.REVIEW_EXTRAS === 'true',
@@ -167,7 +181,8 @@ export async function processJob(job: Job) {
     const seen = new Set(previousDiscussion.unresolved.map((entry) => `${entry.path}:${entry.title.toLowerCase()}`));
     result.findings = result.findings.filter((entry) => !seen.has(`${entry.path}:${entry.title.toLowerCase()}`));
     const finalReview: StoredReview = {
-      ...result, unresolved: previousDiscussion.unresolved.map(({ path, title, url }) => ({ path, title, url })), checks,
+      ...result, ...(durablePreview ? { durablePreview: true } : {}),
+      unresolved: previousDiscussion.unresolved.map(({ path, title, url }) => ({ path, title, url })), checks,
     };
     await renew();
     saveReview(key, finalReview);
@@ -216,7 +231,7 @@ export async function processJob(job: Job) {
     );
     // A newer head replaced this revision: close the older head's check run so
     // the pull request does not keep a stale verdict (P2-02).
-    if (disposition.code === 'stale_revision') await supersedeReviewCheckFor(job);
+    if (disposition.code === 'stale_revision' && !durablePreviewRun) await supersedeReviewCheckFor(job);
     try {
       await request('finish', {
         ...lease,

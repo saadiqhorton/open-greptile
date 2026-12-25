@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Job } from './types.ts';
 
 const mocks = vi.hoisted(() => ({
@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   clearFailureReason: vi.fn(),
   settings: vi.fn(),
   fetch: vi.fn(),
+  semanticIndex: vi.fn(),
 }));
 vi.mock('node:fs', () => ({ mkdirSync: vi.fn() }));
 vi.mock('./config.ts', () => ({ dataDir: '/tmp', getProvider: vi.fn() }));
@@ -53,6 +54,12 @@ vi.mock('./store.ts', () => ({
   saveFailureReason: mocks.failureReason,
   clearFailureReason: mocks.clearFailureReason,
 }));
+vi.mock('./semantic.ts', () => ({
+  keywordIndexPath: (owner: string, repo: string) => `/tmp/index/${owner.toLowerCase()}.${repo.toLowerCase()}.sqlite`,
+  semanticRetriever: () => undefined,
+  snapshotKey: (head: string) => head,
+  updateSemanticIndex: mocks.semanticIndex,
+}));
 vi.mock('../review/index.ts', () => ({
   runReview: mocks.review,
   reviewPreflight: mocks.preflight,
@@ -71,8 +78,18 @@ const finding = {
   title: 'Bad total', side: 'RIGHT', line: 12,
 };
 
+// The durable preview gate reads process env directly, so tests that opt in must
+// leave the variables exactly as they found them for the rest of the file.
+const savedEnv = { engine: process.env.REVIEW_ENGINE, plan: process.env.OPENCODE_PLAN };
+const enableDurablePreview = () => {
+  process.env.REVIEW_ENGINE = 'pi-durable-preview';
+  process.env.OPENCODE_PLAN = 'go';
+};
+
 beforeEach(() => {
   vi.clearAllMocks();
+  delete process.env.REVIEW_ENGINE;
+  delete process.env.OPENCODE_PLAN;
   mocks.settings.mockReturnValue({ provider: 'ollama', mode: 'preview' });
   mocks.fetch.mockResolvedValue({
     repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
@@ -86,6 +103,14 @@ beforeEach(() => {
   mocks.request.mockResolvedValue({ ok: true });
   mocks.publish.mockResolvedValue(12);
   mocks.preflight.mockResolvedValue(undefined);
+});
+
+afterEach(() => {
+  // Leave the durable gate exactly as this file found it for the other suites.
+  if (savedEnv.engine === undefined) delete process.env.REVIEW_ENGINE;
+  else process.env.REVIEW_ENGINE = savedEnv.engine;
+  if (savedEnv.plan === undefined) delete process.env.OPENCODE_PLAN;
+  else process.env.OPENCODE_PLAN = savedEnv.plan;
 });
 
 describe('worker and coordinator boundary', () => {
@@ -255,5 +280,66 @@ describe('worker and coordinator boundary', () => {
     await processJob(job);
     expect(mocks.publish).toHaveBeenCalledOnce();
     expect(mocks.request).toHaveBeenLastCalledWith('finish', expect.objectContaining({ status: 'completed', reviewId: 12 }));
+  });
+
+  it('runs the opt-in durable preview as a private preview without indexing or publishing', async () => {
+    mocks.settings.mockReturnValue({ provider: 'opencode', mode: 'automatic' });
+    enableDurablePreview();
+    await processJob(job);
+
+    const [options] = mocks.review.mock.calls[0] as [{ durable?: { storageRoot: string; scope: string; generation: number } }];
+    // The run key is scoped to this repository and job, and the ledger lives under the worker data dir.
+    expect(options.durable?.storageRoot).toBe('/tmp/durable-reviews');
+    expect(JSON.parse(options.durable?.scope ?? 'null')).toEqual(['acme/app', 'job']);
+    expect(options.durable?.generation).toBe(job.generation);
+    // The opt-in forces preview even when the repository publishes automatically.
+    expect(mocks.publish).not.toHaveBeenCalled();
+    expect(mocks.reportCheck).not.toHaveBeenCalled();
+    expect(mocks.syncDescription).not.toHaveBeenCalled();
+    expect(mocks.request).toHaveBeenLastCalledWith('finish', expect.objectContaining({ status: 'completed', reviewId: undefined }));
+    // The stored review is marked so the worker refuses to publish it later.
+    expect(mocks.save).toHaveBeenCalledWith('job:1', expect.objectContaining({ durablePreview: true }));
+    // The durable run never rebuilds the semantic index.
+    expect(mocks.semanticIndex).not.toHaveBeenCalled();
+    // Private content still never crosses to the coordinator.
+    const coordinatorTraffic = JSON.stringify(mocks.request.mock.calls);
+    expect(coordinatorTraffic).not.toContain('private diff line');
+    expect(coordinatorTraffic).not.toContain('src/private.ts');
+  });
+
+  it('does not start a durable preview when the provider is not opencode', async () => {
+    mocks.settings.mockReturnValue({ provider: 'ollama', mode: 'preview' });
+    enableDurablePreview();
+    await processJob(job);
+    const [options] = mocks.review.mock.calls[0] as [Record<string, unknown>];
+    expect(options).not.toHaveProperty('durable');
+    expect(mocks.semanticIndex).toHaveBeenCalledOnce();
+  });
+
+  it('never runs the durable preview for a comment job', async () => {
+    mocks.settings.mockReturnValue({ provider: 'opencode', mode: 'automatic' });
+    enableDurablePreview();
+    await processJob({ ...job, commentId: 7, parentCommentId: 6 });
+    // The comment path answers in the thread and returns before any review starts.
+    expect(mocks.review).not.toHaveBeenCalled();
+    // A comment job keeps the configured automatic behaviour; the preview gate does not leak into it.
+    expect(mocks.answerThread).toHaveBeenCalledOnce();
+    expect(mocks.save).not.toHaveBeenCalled();
+    expect(mocks.request).toHaveBeenLastCalledWith('finish', { id: 'job', lease: 'lease', status: 'completed' });
+  });
+
+  it('leaves a stale check run open for the durable run but closes it otherwise', async () => {
+    const { WorkerError } = await import('./github.ts');
+    mocks.settings.mockReturnValue({ provider: 'opencode', mode: 'automatic' });
+    enableDurablePreview();
+    // A durable run can resume on a newer head, so it must not close the check run it no longer owns.
+    mocks.review.mockRejectedValue(new WorkerError('stale_revision'));
+    await processJob(job);
+    expect(mocks.supersedeCheck).not.toHaveBeenCalled();
+    expect(mocks.request).toHaveBeenLastCalledWith('finish', expect.objectContaining({ status: 'superseded', errorCode: 'stale_revision' }));
+
+    delete process.env.REVIEW_ENGINE;
+    await processJob({ ...job, generation: 2 });
+    expect(mocks.supersedeCheck).toHaveBeenCalledWith(expect.objectContaining({ generation: 2 }));
   });
 });

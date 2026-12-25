@@ -14,7 +14,7 @@ import { listJobs, request } from './remote.ts';
 import { errorDetail, redact } from './redact.ts';
 import { answerForReview } from './chat.ts';
 import {
-  clearFailureReason, getKnowledge, getOverview, loadBadge, loadFailureReason, loadFilterReason, loadReview, saveSettings,
+  clearFailureReason, getKnowledge, getOverview, loadBadge, loadFailureReason, loadFilterReason, isDurablePreview, loadReview, saveSettings,
   setKnowledge, settingsFor,
 } from './store.ts';
 import { reviewFiles } from './review-files.ts';
@@ -180,6 +180,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
       }
       const progress = reviewProgress(job);
       const { lifecycle, ...summaryFields } = summary ?? {};
+      const durablePreview = job.status === 'completed' && !job.reviewId && (job.findingCount ?? 0) > 0 && isDurablePreview(runKey(job));
       return {
         ...job,
         ...(summary ? summaryFields : {}),
@@ -191,6 +192,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
         // so the dashboard says Waiting, not Reviewing. With several workers, each dashboard
         // shows the jobs its peers run this way too.
         ...(job.status === 'running' && !progress && !cancelledByLifecycle ? { idle: true } : {}),
+        ...(durablePreview ? { durablePreview } : {}),
       };
     }));
     return respond(res, 200, {
@@ -390,6 +392,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     } else {
       const result = loadReview(runKey(job));
       if (!result) return respond(res, 404, { error: 'review_not_found' });
+      if (result.durablePreview) return respond(res, 409, { error: 'preview_not_publishable' });
       const reviewId = await publishReview(job, result, async () => {
         const fresh = (await history()).find((item) => item.id === id);
         if (!fresh || fresh.generation !== job.generation || fresh.status !== 'completed') throw new WorkerError('job_changed');

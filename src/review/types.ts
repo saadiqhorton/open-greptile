@@ -47,7 +47,12 @@ export interface InlineFinding extends Finding {
   side: "RIGHT" | "LEFT";
 }
 
+export type ReviewCoverage =
+  | { path: string; kind: "reviewed" }
+  | { path: string; kind: "excluded" | "unresolved"; reason: string };
+
 export interface ReviewResult {
+  coverage?: ReviewCoverage[];
   summary: string;
   verdict: "clean" | "findings" | "incomplete";
   confidence: number;
@@ -114,7 +119,20 @@ export interface ReviewerProgress {
 
 export type ReviewerProgressCallback = (progress: ReviewerProgress) => void;
 
+export interface DurableReviewLimits {
+  calls: number;
+  elapsedMs: number;
+  tokens: number;
+  toolBytes: number;
+}
+
 export interface ReviewOptions {
+  durable?: {
+    storageRoot: string;
+    scope: string;
+    generation: number;
+    limits?: Partial<DurableReviewLimits>;
+  };
   repositoryPath: string;
   base: string;
   head: string;
