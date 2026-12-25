@@ -22,7 +22,7 @@ services:
     build: .
     restart: unless-stopped
     ports:
-      - "127.0.0.1:4311:4311"
+      - "127.0.0.1:${DASHBOARD_HOST_PORT:-4311}:4311"
     environment:
       # The container has to bind all interfaces for the published port to work;
       # on the host only loopback is published.

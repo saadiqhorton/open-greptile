@@ -230,7 +230,28 @@ Provider selection and its variables are [step 6](#6-model-provider) above. What
 - **Claude Code** runs the native CLI review agent with your existing Anthropic sign-in. Sign in on the always-on host with `claude auth login`. The worker uses print mode with tools disabled and validates its structured output. Set `CLAUDE_REVIEW_MODEL` to override the model. Anthropic says end users may run the unmodified Claude Code binary with their own subscription, and forbids third-party SDKs from collecting or routing subscription credentials.
 - **Local CLI** reviews committed branch changes using the same engine. Run `npm run review -- --base main`. Add `--json` for structured output or `--agent` for an editor handoff.
 
-The worker reads trusted rules from the base revision. Place project instructions in `AGENTS.md` or `.greptile/rules.md`. See the dashboard for locally editable maintainer notes. Set `REVIEW_EXTRAS=true` to request diagrams and draft tests. Use `REVIEW_RELATED_REPOS_JSON` to map a GitHub repository to explicitly selected local related checkouts on the worker machine. The example env file shows the expected format.
+The worker reads trusted rules from the base revision. Place project instructions in `AGENTS.md` or `.greptile/rules.md`. See the dashboard for locally editable maintainer notes. Set `REVIEW_EXTRAS=true` to request diagrams and draft tests. `REVIEW_BATCH_WORKERS` controls concurrent bounded model batches (1–8, default 2). Use `REVIEW_RELATED_REPOS_JSON` to map a GitHub repository to explicitly selected local related checkouts on the worker machine. The example env file shows the expected format.
+
+### Pi Durable review preview
+
+An opt-in preview runs one durable investigator instead of the batch reviewers. Enable it only with `REVIEW_ENGINE=pi-durable-preview`, `MODEL_PROVIDER=opencode` and `OPENCODE_PLAN=go`. Pull request comment jobs stay on the existing engine, and so does a repository whose effective provider (its settings override, else `MODEL_PROVIDER`) is not `opencode`.
+
+The investigator works over read-only snapshot tools: `list_changes`, `read_diff`, `read_source` and `search_source`. A file counts as reviewed only when the served `read_diff` offsets cover every changed line. A file with coverage gaps stays unresolved.
+
+Tool results and progress are committed under `DATA_DIR/durable-reviews/<run-key>/`. The key hashes the scope (repository and job, or the CLI checkout), the generation, base and head, policy ref, model endpoint and headers, limits, instructions and prompt. When the coordinator's retry claims the same job and generation, the run resumes from that state; a new generation, head or prompt starts a fresh session. One session holds an exclusive SQLite lock, so two attempts never share it.
+
+The preview cannot publish. Publication mode is forced to `preview`, `POST /api/publish` answers `409 preview_not_publishable` for a stored preview review, and the dashboard hides the publish action.
+
+Default limits: 40 model calls, 180 seconds elapsed, 160,000 tokens, and 180,000 bytes of tool output. Session state is swept 30 days after its last write.
+
+The local CLI takes the same path, and only under the same provider and plan; with any other provider or plan the flag is ignored and the default engine runs:
+
+```sh
+npm run review -- --base main --durable-preview
+npm run review -- --base main --durable-preview --durable-generation 2
+```
+
+A new generation starts a fresh session. A known limitation: a large diff whose served `read_diff` output would exceed the tool-output budget ends `incomplete` instead of returning a clean review.
 
 ### Review output on GitHub
 

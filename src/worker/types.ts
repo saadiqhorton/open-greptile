@@ -79,6 +79,8 @@ export interface PullRequestComment {
 }
 
 export type StoredReview = import('../review/index.ts').ReviewResult & {
+  /** Prevents the dashboard from publishing an experimental Pi preview run. */
+  durablePreview?: true;
   unresolved?: ReviewLink[];
   checks?: CheckEvidence[];
 };

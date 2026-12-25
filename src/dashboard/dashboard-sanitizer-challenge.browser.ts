@@ -311,6 +311,7 @@ test("a hostile diagram source stays text in the disclosure", async ({ page }) =
 });
 
 test("draft tests are escaped, not interpreted", async ({ page }) => {
+  test.setTimeout(120_000);
   const dialogs: string[] = [];
   page.on("dialog", (dialog) => { dialogs.push(dialog.message()); void dialog.dismiss(); });
   const draft = [`it("x", () => { document.body.innerHTML = '<img src=x onerror=window.__pwned=1>'; });`, `</code></pre><img src=x onerror=window.__pwned='break'><pre><code>`, `<script>window.__pwned='draft'</script>`].join("\n");

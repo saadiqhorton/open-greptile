@@ -14,7 +14,7 @@ afterEach(async () => {
   for (const server of servers.splice(0)) await new Promise<void>((done) => server.close(() => done()));
 });
 
-const validReview = { summary: 'ok', findings: [], diagram: null, draftTests: null };
+const validReview = { summary: 'ok', findings: [], reviewReadiness: 5, diagram: null, draftTests: null };
 
 /** A fake Ollama that answers with each scripted content in turn. */
 async function ollama(...contents: unknown[]) {
@@ -144,8 +144,90 @@ describe('a provider that refuses the request', () => {
     const provider: Provider = { kind: 'ollama', model: 'm', baseUrl: 'http://127.0.0.1:1' };
     const failure = await modelReview(provider, '{"patches":[]}').catch((error: unknown) => error);
     expect(failure).toMatchObject({ code: 'provider_unavailable' });
-    expect((failure as ReviewEngineError).detail).toContain('did not answer');
+    expect((failure as ReviewEngineError).detail).toContain('request failed');
+    expect((failure as ReviewEngineError).detail).not.toContain('480 s');
     expect((failure as ReviewEngineError).detail).toContain('http://127.0.0.1:1');
+  });
+});
+
+describe('empty OpenAI-compatible completions', () => {
+  it('retries an empty completed message through the coordinator and records only its safe shape', async () => {
+    const server = createServer((_incoming, outgoing) => {
+      outgoing.setHeader('content-type', 'application/json');
+      outgoing.end(JSON.stringify({
+        choices: [{ finish_reason: 'stop', message: { role: 'assistant', reasoning_content: 'private reasoning omitted' } }],
+      }));
+    });
+    servers.push(server);
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('bad address');
+    const provider: Provider = { kind: 'openai-compatible', model: 'fixture', baseUrl: 'http://127.0.0.1:' + address.port };
+
+    const failure = await modelReview(provider, '{}', undefined, { repair: false }).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ code: 'provider_unavailable' });
+    expect((failure as ReviewEngineError).detail).toContain('finish_reason=stop');
+    expect((failure as ReviewEngineError).detail).toContain('response_fields=choices');
+    expect((failure as ReviewEngineError).detail).toContain('choice_fields=finish_reason,message');
+    expect((failure as ReviewEngineError).detail).toContain('message_fields=role,reasoning_content');
+    expect((failure as ReviewEngineError).detail).not.toContain('private reasoning omitted');
+  });
+
+  it('retries a successful envelope missing the message object with safe shape details', async () => {
+    const server = createServer((_incoming, outgoing) => {
+      outgoing.setHeader('content-type', 'application/json');
+      outgoing.end(JSON.stringify({ choices: [{ finish_reason: 'stop' }] }));
+    });
+    servers.push(server);
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('bad address');
+    const provider: Provider = { kind: 'openai-compatible', model: 'fixture', baseUrl: 'http://127.0.0.1:' + address.port };
+
+    const failure = await modelReview(provider, '{}', undefined, { repair: false }).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ code: 'provider_unavailable' });
+    expect((failure as ReviewEngineError).detail).toContain('response_fields=choices');
+    expect((failure as ReviewEngineError).detail).toContain('choice_fields=finish_reason');
+  });
+
+  it('classifies an empty successful stream as retryable and records the delta shape', async () => {
+    const server = createServer((_incoming, outgoing) => {
+      outgoing.writeHead(200, { 'content-type': 'text/event-stream' });
+      outgoing.end(
+        `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: 'private reasoning omitted' } }] })}\n\n` +
+        `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n` +
+        'data: [DONE]\n\n',
+      );
+    });
+    servers.push(server);
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('bad address');
+    const provider: Provider = { kind: 'openai-compatible', model: 'fixture', baseUrl: 'http://127.0.0.1:' + address.port };
+
+    const failure = await modelReview(provider, '{}', undefined, { repair: false, onModelText: () => {} }).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ code: 'provider_unavailable' });
+    expect((failure as ReviewEngineError).detail).toContain('finish_reason=stop');
+    expect((failure as ReviewEngineError).detail).toContain('delta_fields=');
+    expect((failure as ReviewEngineError).detail).not.toContain('private reasoning omitted');
+  });
+
+  it('keeps an explicit model refusal non-retryable', async () => {
+    const server = createServer((_incoming, outgoing) => {
+      outgoing.setHeader('content-type', 'application/json');
+      outgoing.end(JSON.stringify({
+        choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: null, refusal: 'private refusal text' } }],
+      }));
+    });
+    servers.push(server);
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('bad address');
+    const provider: Provider = { kind: 'openai-compatible', model: 'fixture', baseUrl: 'http://127.0.0.1:' + address.port };
+
+    const failure = await modelReview(provider, '{}', undefined, { repair: false }).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ code: 'provider_response' });
+    expect((failure as ReviewEngineError).detail).not.toContain('private refusal text');
   });
 });
 

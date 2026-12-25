@@ -126,7 +126,7 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSele
   const selectedJobs = matching.filter((job) => checked.has(job.id));
   const shownChecked = selectedJobs.length;
   const rerunnableJobs = selectedJobs.filter((job) => job.pullState !== "closed" && job.pullState !== "merged" && ["completed", "failed", "filtered"].includes(job.status));
-  const publishableJobs = selectedJobs.filter((job) => job.status === "completed" && (job.findingCount ?? 0) > 0 && !job.reviewId && job.pullState !== "closed" && job.pullState !== "merged");
+  const publishableJobs = selectedJobs.filter((job) => job.status === "completed" && (job.findingCount ?? 0) > 0 && !job.reviewId && job.pullState !== "closed" && job.pullState !== "merged" && !job.durablePreview);
   const filters = [
     { id: "all" as const, label: "All", count: pullJobs.length },
     { id: "attention" as const, label: "Needs attention", count: attention },
