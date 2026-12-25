@@ -19,15 +19,30 @@ const statusLabels: Record<string, string> = {
   filtered: "Filtered",
 };
 
+/**
+ * Convex lists the job as running, but no worker is reviewing it: the lease belongs to a
+ * worker that stopped. The worker says so with `idle`; an older worker sends only
+ * `progress`, which it attaches to the one job it is reviewing.
+ */
+export function isIdle(job: Job): boolean {
+  return job.status === "running" && (job.idle ?? !job.progress);
+}
+
+/** Running in Convex and actually being reviewed, not a stopped worker's leftover lease. */
+export function isReviewing(job: Job): boolean {
+  return (job.status === "running" || job.status === "leased") && !isIdle(job);
+}
+
 export function jobStatus(job: Job): string {
   if (job.reviewId) return "Published";
+  if (isIdle(job)) return "Waiting";
   return statusLabels[job.status] ?? job.status;
 }
 
 export function statusTone(job: Job): string {
   if (job.reviewId || job.status === "completed") return "success";
   if (job.status === "failed") return "error";
-  if (job.status === "cancelled") return "neutral";
+  if (job.status === "cancelled" || isIdle(job)) return "neutral";
   if (job.status === "running" || job.status === "leased" || job.status === "retry") return "attention";
   return "neutral";
 }

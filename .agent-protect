@@ -1,0 +1,7 @@
+# Gate inputs, CI enforcement and runner configuration.
+(^|/)AGENTS\.md$
+(^|/)package\.json$
+(^|/)tools/quality-gate/project-gate\.sh$
+(^|/)tools/quality-gate/scripts/
+(^|/)src/dashboard/playwright\.config\.ts$
+(^|/)\.github/workflows/ci\.yml$

@@ -126,4 +126,28 @@ describe("stored review migration (P1-05)", () => {
     expect(store.loadBadge("ACME", "App", 7)).toEqual({ verdict: "findings", findings: 2, highest: "P1" });
     expect(store.loadBadge("acme", "app", 8)).toBeUndefined();
   });
+
+  it("saves failure reasons when an existing database has an additional nullable column", () => {
+    store.initializeStore();
+    const db = new DatabaseSync(join(state.dataDir, "worker.sqlite"));
+    db.exec("ALTER TABLE failure_reasons ADD COLUMN repo TEXT");
+    db.close();
+
+    store.saveFailureReason("legacy-job", "provider request timed out");
+    expect(store.loadFailureReason("legacy-job")).toBe("provider request timed out");
+  });
+
+  it("saves reviews and filter reasons when a database shared with another worker version has extra columns", () => {
+    // The live database had reviews (id, result, repo, saved_at) and filter_reasons (id, reason, repo),
+    // and positional inserts failed every review at save: "table reviews has 4 columns but 2 values were supplied".
+    store.initializeStore();
+    const db = new DatabaseSync(join(state.dataDir, "worker.sqlite"));
+    db.exec("ALTER TABLE reviews ADD COLUMN repo TEXT; ALTER TABLE reviews ADD COLUMN saved_at INTEGER; ALTER TABLE filter_reasons ADD COLUMN repo TEXT");
+    db.close();
+
+    store.saveReview("shared-review", review());
+    expect(store.loadReview("shared-review")?.summary).toBe(review().summary);
+    store.saveFilterReason("shared-job", "draft pull request");
+    expect(store.loadFilterReason("shared-job")).toBe("draft pull request");
+  });
 });

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Job } from './types.ts';
 import {
   appendLiveModelText, clearLiveModel, LIVE_MODEL_CHANNEL_LIMIT, liveModelKey, liveModelSnapshot,
-  liveModelSnapshotForJob, setLiveModelStage, startLiveModel,
+  liveModelSnapshotForJob, setLiveModelStage, startLiveModel, updateLiveModelReviewerProgress,
 } from './live-model.ts';
 
 const job: Job = {
@@ -96,5 +96,24 @@ describe('worker-local live model state', () => {
     expect(Object.hasOwn(snapshot, 'reasoning')).toBe(false);
     expect(snapshot.content).toBe('content [redacted TEST_API_KEY] suffix');
     expect(snapshot.content).not.toContain('super-secret-value-123');
+  });
+
+  it('keeps exact file coverage while bounding the path list', () => {
+    const key = liveModelKey(job);
+    startLiveModel(key, 2);
+    const paths = Array.from({ length: 301 }, (_, index) => `src/file-${index}.ts`);
+    updateLiveModelReviewerProgress(key, {
+      totalFiles: paths.length,
+      files: paths,
+      activeFiles: [],
+      reviewedFileCount: paths.length,
+      reviewedFiles: paths,
+      draftFindings: [],
+      activeDiffs: [],
+    });
+
+    const snapshot = liveModelSnapshot(key)!;
+    expect(snapshot.reviewerProgress?.reviewedFileCount).toBe(301);
+    expect(snapshot.reviewerProgress?.reviewedFiles).toHaveLength(300);
   });
 });

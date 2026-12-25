@@ -19,6 +19,7 @@ interface LivePayload {
     totalFiles: number;
     files: string[];
     activeFiles: string[];
+    reviewedFileCount: number;
     reviewedFiles: string[];
     draftFindings: Array<{ path: string; line: number; severity: string; title: string; body: string; suggestion?: string }>;
     activeDiffs: Array<{ path: string; diff: string }>;
@@ -43,6 +44,7 @@ function snapshot(overrides: Partial<LivePayload> = {}): LivePayload {
       totalFiles: 2,
       files: ["src/retry.ts", "src/orders.ts"],
       activeFiles: ["src/retry.ts"],
+      reviewedFileCount: 0,
       reviewedFiles: [],
       draftFindings: [],
       activeDiffs: [{ path: "src/retry.ts", diff: "diff --git a/src/retry.ts b/src/retry.ts\n+return charge(order);" }],

@@ -6,6 +6,7 @@ import { buildLiveDraft, formatElapsed, type LiveDraftFinding } from "../live-tr
 
 const POLL_MS = 600;
 const LIVE_DIFF_LIMIT = 12_000;
+/** Stable fallback so memoised values keyed on file lists don't recompute on every render. */
 const NO_FILES: string[] = [];
 
 function useNow(active: boolean) {
@@ -129,7 +130,7 @@ export function LiveModelOutput({ job, active = true, compact = false }: { job: 
   const activeFiles = reviewerProgress?.activeFiles ?? NO_FILES;
   const reviewedFiles = reviewerProgress?.reviewedFiles ?? NO_FILES;
   const totalFiles = reviewerProgress?.totalFiles ?? 0;
-  const coveredCount = Math.min(totalFiles, new Set(reviewedFiles).size);
+  const coveredCount = Math.min(totalFiles, reviewerProgress?.reviewedFileCount ?? new Set(reviewedFiles).size);
   const activeDiff = reviewerProgress?.activeDiffs.find((diff) => activeFiles.includes(diff.path)) ?? reviewerProgress?.activeDiffs[0];
   const diffText = activeDiff?.diff ?? "";
   const diffTruncated = diffText.length > LIVE_DIFF_LIMIT;

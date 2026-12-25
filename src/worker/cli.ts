@@ -2,6 +2,7 @@ import { parseArgs } from 'node:util';
 import { execFileSync } from 'node:child_process';
 import { dataDir, getProvider, defaultProvider } from './config.ts';
 import { join, resolve } from 'node:path';
+import { parseReviewBatchChars, parseReviewBatchWorkers } from './config-schema.ts';
 import { runReview } from '../review/index.ts';
 
 const { values } = parseArgs({
@@ -28,6 +29,7 @@ if (values.help || !values.base) {
     if (durablePreview && (!Number.isSafeInteger(generation) || generation < 1)) {
       throw new Error('Invalid durable generation');
     }
+    // The same batching the worker uses, so a local run takes as long as a real review.
     const result = await runReview({
       base, head, repositoryPath: values.repo, provider,
       ...(durablePreview ? {
@@ -38,6 +40,8 @@ if (values.help || !values.base) {
         },
       } : {}),
       extras: values.extras,
+      batchConcurrency: parseReviewBatchWorkers(process.env.REVIEW_BATCH_WORKERS),
+      batchChars: parseReviewBatchChars(process.env.REVIEW_BATCH_CHARS),
     });
     if (values.json) {
       console.log(JSON.stringify(result, null, 2));

@@ -33,7 +33,7 @@ This block is maintained by the `adopt-project` skill. When refreshing it, repla
   - TypeScript 7 strict
 - Typecheck: `npm run check`
 - Test: `npm test` (Vitest) and `npm run test:browser` (Playwright, demo mode)
-- Lint / format: none configured
+- Lint: `npm run lint` (oxlint, React hooks dependency rule only). Format: none configured.
 - Build: `npm run build`
 - Run / dev:
   - `npm start` (worker)

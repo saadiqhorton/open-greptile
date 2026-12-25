@@ -1,0 +1,14 @@
+# Maintainer review for tests and the machinery that enforces them.
+/src/**/*.test.ts @saadiqhorton
+/src/**/*.browser.ts @saadiqhorton
+/convex/**/*.test.ts @saadiqhorton
+/.agent-gate @saadiqhorton
+/.agent-protect @saadiqhorton
+/AGENTS.md @saadiqhorton
+/package.json @saadiqhorton
+/tools/quality-gate/ @saadiqhorton
+/.github/workflows/ci.yml @saadiqhorton
+/.claude/settings.json @saadiqhorton
+/.codex/hooks.json @saadiqhorton
+/src/dashboard/playwright.config.ts @saadiqhorton
+/CODEOWNERS @saadiqhorton

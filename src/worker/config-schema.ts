@@ -46,14 +46,66 @@ export function parseReviewMode(value: string | undefined): ReviewMode {
   return value === 'automatic' ? 'automatic' : 'preview';
 }
 
+/**
+ * REVIEW_BATCH_WORKERS: model calls a review runs at once (1-8, default 6). Wall time
+ * is rounds of calls, so parallel small batches are the main lever on large PRs.
+ */
 export function parseReviewBatchWorkers(value: string | undefined): number {
-  const raw = value?.trim() || '2';
+  const raw = value?.trim() || '6';
   const workers = Number(raw);
   if (!Number.isSafeInteger(workers) || workers < 1 || workers > 8) {
     throw new Error('REVIEW_BATCH_WORKERS must be an integer from 1 to 8.');
   }
   return workers;
 }
+
+/**
+ * REVIEW_BATCH_CHARS: most changed-line characters per model call, or undefined for the
+ * engine's 8,000. Larger batches make a reasoning model think disproportionately longer.
+ */
+export function parseReviewBatchChars(value: string | undefined): number | undefined {
+  const raw = value?.trim();
+  if (!raw) return undefined;
+  const chars = Number(raw);
+  if (!Number.isSafeInteger(chars) || chars < 2_000 || chars > 200_000) {
+    throw new Error('REVIEW_BATCH_CHARS must be an integer from 2000 to 200000.');
+  }
+  return chars;
+}
+
+const reasoningEfforts = ['none', 'minimal', 'low', 'medium', 'high', 'max'] as const;
+
+/**
+ * REVIEW_REASONING_EFFORT, or `fallback` when it is unset. `default` sends nothing and
+ * leaves the provider's own default, which for DeepSeek on OpenCode Go is high effort.
+ */
+export function parseReasoningEffort(value: string | undefined, fallback?: (typeof reasoningEfforts)[number]) {
+  const raw = value?.trim().toLowerCase();
+  if (!raw) return fallback;
+  if (raw === 'default') return undefined;
+  if (!(reasoningEfforts as readonly string[]).includes(raw)) {
+    throw new Error(`REVIEW_REASONING_EFFORT must be one of ${reasoningEfforts.join(', ')} or default.`);
+  }
+  return raw as (typeof reasoningEfforts)[number];
+}
+
+/** REVIEW_MAX_OUTPUT_TOKENS: reasoning plus answer tokens one model call may produce. */
+export function parseMaxOutputTokens(value: string | undefined, fallback?: number): number | undefined {
+  const raw = value?.trim();
+  if (!raw) return fallback;
+  const tokens = Number(raw);
+  if (!Number.isSafeInteger(tokens) || tokens < 1_000 || tokens > 200_000) {
+    throw new Error('REVIEW_MAX_OUTPUT_TOKENS must be an integer from 1000 to 200000.');
+  }
+  return tokens;
+}
+
+/**
+ * One OpenCode session for the life of this worker process. Go routes and caches by
+ * x-opencode-session, and a session's first request waits far longer than later ones,
+ * so a new id per review paid that cost on every review.
+ */
+const opencodeSession = randomUUID();
 
 export const coordinatorSchema = z.object({
   url: z.url(),
@@ -149,29 +201,44 @@ export function providerFromEnv(
       return { kind: 'ollama', model: defaultModel('ollama', env), baseUrl: env.OLLAMA_URL };
     case 'openai':
       if (env.OPENAI_API_KEY) {
-        return { kind: 'openai', model: defaultModel('openai', env), apiKey: env.OPENAI_API_KEY, baseUrl: env.OPENAI_BASE_URL };
+        return {
+          kind: 'openai', model: defaultModel('openai', env), apiKey: env.OPENAI_API_KEY, baseUrl: env.OPENAI_BASE_URL,
+          // Only when set: non-reasoning OpenAI models reject a reasoning effort.
+          ...limits(parseReasoningEffort(env.REVIEW_REASONING_EFFORT), parseMaxOutputTokens(env.REVIEW_MAX_OUTPUT_TOKENS), hostedStallMs),
+        };
       }
       return undefined;
     case 'anthropic':
       if (env.ANTHROPIC_API_KEY && env.ANTHROPIC_MODEL) {
-        return { kind: 'anthropic', model: env.ANTHROPIC_MODEL, apiKey: env.ANTHROPIC_API_KEY, baseUrl: env.ANTHROPIC_BASE_URL };
+        return { kind: 'anthropic', model: env.ANTHROPIC_MODEL, apiKey: env.ANTHROPIC_API_KEY, baseUrl: env.ANTHROPIC_BASE_URL, stallMs: hostedStallMs };
       }
       return undefined;
     case 'openai-compatible': {
       const baseUrl = compatibleBaseUrl(env.OPENAI_COMPATIBLE_BASE_URL);
       const model = env.OPENAI_COMPATIBLE_MODEL?.trim();
       if (!baseUrl || !model) return undefined;
-      return { kind: 'openai-compatible', model, baseUrl, ...(env.OPENAI_COMPATIBLE_API_KEY ? { apiKey: env.OPENAI_COMPATIBLE_API_KEY } : {}) };
+      return {
+        kind: 'openai-compatible', model, baseUrl, ...(env.OPENAI_COMPATIBLE_API_KEY ? { apiKey: env.OPENAI_COMPATIBLE_API_KEY } : {}),
+        // Only when set: a local server may not know reasoning_effort, and a fixed max_tokens
+        // can exceed a small context window.
+        ...limits(parseReasoningEffort(env.REVIEW_REASONING_EFFORT), parseMaxOutputTokens(env.REVIEW_MAX_OUTPUT_TOKENS)),
+      };
     }
     case 'opencode': {
       // OpenCode (Zen or Go) speaks OpenAI Chat Completions for every paid text model, so it reuses that path.
       const { key, model } = opencodeCredentials(env);
       if (!key || !model) return undefined;
-      // OpenCode Go asks clients for their own user agent and a stable x-opencode-session per conversation
-      // (opencode.ai/docs/go); one review, including its schema-repair retry, is one conversation.
+      // OpenCode Go asks clients for their own user agent and a stable x-opencode-session
+      // (opencode.ai/docs/go) so it can route and cache requests together.
+      // Its DeepSeek models think at high effort when no effort is sent: a measured
+      // review call spent 11,445 of 11,640 output tokens thinking (65 s); at low it took 17 s.
       return {
         kind: 'openai-compatible', model, baseUrl: opencodeBaseUrl(env), apiKey: key,
-        headers: { 'user-agent': 'open-greptile', 'x-opencode-session': randomUUID() },
+        headers: { 'user-agent': 'open-greptile', 'x-opencode-session': opencodeSession },
+        // Thinking length varies widely between calls (2,780 to 6,446 tokens for the same input), and a
+        // review waits for its slowest call. A call that thinks to the provider's 64K ceiling took about
+        // 5.5 minutes; this cap ends it after about 2, and modelRequest resends it without thinking.
+        ...limits(parseReasoningEffort(env.REVIEW_REASONING_EFFORT, 'low'), parseMaxOutputTokens(env.REVIEW_MAX_OUTPUT_TOKENS, 24_000), hostedStallMs),
       };
     }
     case 'codex-agent':
@@ -180,6 +247,17 @@ export function providerFromEnv(
       return { kind: 'claude-code', model: env.CLAUDE_REVIEW_MODEL };
   }
 }
+
+function limits(reasoningEffort: ReturnType<typeof parseReasoningEffort>, maxOutputTokens: number | undefined, stallMs?: number) {
+  return { ...(reasoningEffort ? { reasoningEffort } : {}), ...(maxOutputTokens ? { maxOutputTokens } : {}), ...(stallMs ? { stallMs } : {}) };
+}
+
+/**
+ * Hosted APIs start streaming within seconds, so 90 s of silence means the request is
+ * stuck in the provider's queue; resending it usually starts at once. Before this a
+ * stuck call held its review for the whole 480 s budget, then the whole review reran.
+ */
+const hostedStallMs = 90_000;
 
 /**
  * An OpenAI-compatible base URL, normalised: http or https only, no credentials,

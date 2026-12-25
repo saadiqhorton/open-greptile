@@ -187,6 +187,11 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
         ...(lifecycle ? { pullState, mergedAt } : {}),
         ...(cancelledByLifecycle ? { status: 'cancelled', updatedAt: Date.now() } : {}),
         ...(progress ? { progress } : {}),
+        // Running in Convex with no progress on this worker: the lease belongs to a worker
+        // that stopped (this worker reviews one job at a time). It waits to be claimed again,
+        // so the dashboard says Waiting, not Reviewing. With several workers, each dashboard
+        // shows the jobs its peers run this way too.
+        ...(job.status === 'running' && !progress && !cancelledByLifecycle ? { idle: true } : {}),
         ...(durablePreview ? { durablePreview } : {}),
       };
     }));

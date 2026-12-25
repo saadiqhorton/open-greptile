@@ -197,7 +197,10 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
             {mergeStatus && <span className="diff-stat">{mergeStatus.changedFiles} files <span className="diff-additions">+{mergeStatus.additions}</span> <span className="diff-deletions">−{mergeStatus.deletions}</span></span>}
             {!mergeStatus && <time dateTime={new Date(job.createdAt).toISOString()}>{dateFormat.format(job.createdAt)}</time>}
           </p>
-          {job.errorCode && <p className="message error-message" role="alert">Review could not complete · {job.errorCode.replaceAll("_", " ")}</p>}
+          {/* A job claimed again keeps its last attempt's errorCode; only a job that stopped has failed. */}
+          {job.errorCode && (job.status === "running" || job.status === "queued"
+            ? <p className="message" role="status">Retrying · the last attempt ended with {job.errorCode.replaceAll("_", " ")}</p>
+            : <p className="message error-message" role="alert">Review could not complete · {job.errorCode.replaceAll("_", " ")}</p>)}
           {job.status === "failed" && job.failureReason && <p className="message error-message" role="alert">{job.failureReason}. Fix the configuration and rerun; <code>npm run doctor</code> checks every setting this worker needs.</p>}
           {review?.durablePreview && <p className="message" role="status">Pi Durable preview. Publishing is disabled for this review.</p>}
           {job.status === "cancelled" && <p className="message" role="status">Review stopped because this pull request was {job.pullState === "merged" ? "merged" : "closed"}.</p>}
