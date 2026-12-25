@@ -1,7 +1,7 @@
 const identifier = '(?:[\\w$]+|"[^"]+"|`[^`]+`|\\[[^\\]]+\\])';
 const table = `${identifier}(?:\\s*\\.\\s*${identifier})?`;
 const positionalInsert = new RegExp(
-  `\\b(?:INSERT(?:\\s+OR\\s+\\w+)?|REPLACE)\\s+INTO\\s+(${table})\\s+(?:VALUES|SELECT|WITH|DEFAULT)\\b`,
+  `\\b(?:INSERT(?:\\s+OR\\s+\\w+)?|REPLACE)\\s+INTO\\s+(${table})\\s+(?:VALUES|SELECT|WITH)\\b`,
   "i",
 );
 

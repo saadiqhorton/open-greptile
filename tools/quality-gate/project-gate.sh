@@ -14,7 +14,7 @@ steps=(
   "bash tools/quality-gate/scripts/check-worktree.sh"
   "npm run check"
   "npm run lint"
-  "npx vitest run --maxWorkers=4 --exclude '.claude/**'"
+  "npm test"
   "npm run build"
 )
 failed=0
