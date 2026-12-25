@@ -22,8 +22,10 @@ const mocks = vi.hoisted(() => ({
   semanticIndex: vi.fn(),
   saveFindingStates: vi.fn(),
   listFindingStates: vi.fn(),
+  deleteFindingStatesByPrefix: vi.fn(),
   savePreferences: vi.fn(),
   listPreferences: vi.fn(),
+  isPreferenceKeyManual: vi.fn(),
   purgeReviewsBefore: vi.fn(),
   getWorkerSetting: vi.fn(),
 }));
@@ -61,8 +63,10 @@ vi.mock('./store.ts', () => ({
   clearFailureReason: mocks.clearFailureReason,
   saveFindingStates: mocks.saveFindingStates,
   listFindingStates: mocks.listFindingStates,
+  deleteFindingStatesByPrefix: mocks.deleteFindingStatesByPrefix,
   savePreferences: mocks.savePreferences,
   listPreferences: mocks.listPreferences,
+  isPreferenceKeyManual: mocks.isPreferenceKeyManual,
   purgeReviewsBefore: mocks.purgeReviewsBefore,
   getWorkerSetting: mocks.getWorkerSetting,
 }));
@@ -118,6 +122,8 @@ beforeEach(() => {
   // Memory: no prior findings, no learned preferences, no retention override.
   mocks.listFindingStates.mockReturnValue([]);
   mocks.listPreferences.mockReturnValue([]);
+  mocks.deleteFindingStatesByPrefix.mockReturnValue(0);
+  mocks.isPreferenceKeyManual.mockReturnValue(false);
   mocks.purgeReviewsBefore.mockReturnValue(0);
   mocks.getWorkerSetting.mockReturnValue(undefined);
   delete process.env.REVIEW_RETENTION_DAYS;
@@ -443,6 +449,69 @@ describe('durable memory wiring', () => {
 
     const titles = (reviewOptions().knowledge ?? []).map((entry) => entry.title);
     expect(titles).not.toContain('Learnings from past reviews');
+  });
+
+  it('keeps a maintainer-edited preference against a review that derives the same key', async () => {
+    // An addressed finding on src/orders.ts derives `area:src` as "keep reviewing",
+    // but the maintainer rewrote that statement; their wording must survive.
+    mocks.fetch.mockResolvedValue({
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
+      previousDiscussion: priorDiscussion({ resolved: true }),
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
+    });
+    mocks.listFindingStates.mockReturnValue([
+      { ...prior, state: 'addressed', observedAt: 1, resolved: true, lineChanged: false },
+    ]);
+    mocks.listPreferences.mockReturnValue([
+      { key: 'area:src', statement: 'Prefer small focused helpers in src', evidence: 9, manual: true, updatedAt: 1 },
+    ]);
+    await processJob(job);
+
+    const learnings = reviewOptions().knowledge?.find((entry) => entry.title === 'Learnings from past reviews');
+    expect(learnings?.content).toBe('Prefer small focused helpers in src');
+    // The stored row keeps the maintainer's wording and evidence, and stays manual.
+    expect(mocks.savePreferences).toHaveBeenCalledWith('acme/app', [
+      { key: 'area:src', statement: 'Prefer small focused helpers in src', evidence: 9, manual: true },
+    ]);
+  });
+
+  it('does not derive back a preference whose manual row a maintainer deleted', async () => {
+    mocks.fetch.mockResolvedValue({
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
+      previousDiscussion: priorDiscussion({ resolved: true }),
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
+    });
+    mocks.listFindingStates.mockReturnValue([
+      { ...prior, state: 'addressed', observedAt: 1, resolved: true, lineChanged: false },
+    ]);
+    // The maintainer wrote this statement and then deleted it; the addressed
+    // finding would otherwise re-derive `area:src` in the old wording.
+    mocks.isPreferenceKeyManual.mockImplementation((_repo: string, key: string) => key === 'area:src');
+    await processJob(job);
+
+    const titles = (reviewOptions().knowledge ?? []).map((entry) => entry.title);
+    expect(titles).not.toContain('Learnings from past reviews');
+    expect(mocks.savePreferences).toHaveBeenCalledWith('acme/app', []);
+    expect(mocks.isPreferenceKeyManual).toHaveBeenCalledWith('acme/app', 'area:src');
+  });
+
+  it('drops the pending row for a finding once its discussion URL arrives', async () => {
+    mocks.fetch.mockResolvedValue({
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
+      previousDiscussion: priorDiscussion({ resolved: true }),
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
+    });
+    await processJob(job);
+
+    // The placeholder written when the finding was posted goes before the real
+    // URL is recorded, so the panel holds one row per finding.
+    expect(mocks.deleteFindingStatesByPrefix).toHaveBeenCalledWith('acme/app', 'pending:acme/app#42:');
+    const deletedAt = mocks.deleteFindingStatesByPrefix.mock.invocationCallOrder[0];
+    expect(deletedAt).toBeLessThan(mocks.saveFindingStates.mock.invocationCallOrder[0]);
+    // The finding this run posted last time was keyed under exactly that prefix, so
+    // the sweep takes its placeholder and the real URL replaces it.
+    const rows = mocks.saveFindingStates.mock.calls[0]?.[1] as Array<Record<string, unknown>>;
+    expect(rows.every(({ url }) => String(url).startsWith('https://github.com/acme/app/pull/42#'))).toBe(true);
   });
 
   it('never exceeds eight knowledge entries or eight learnings statements', async () => {

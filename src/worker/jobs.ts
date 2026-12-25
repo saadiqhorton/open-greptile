@@ -4,9 +4,9 @@ import { join } from 'node:path';
 import { answerThread, fetchRepository, publishReview, reportReviewCheck, supersedeReviewCheckFor, syncSummaryDescription, WorkerError } from './github.ts';
 import { request } from './remote.ts';
 import {
-  getKnowledge, clearFailureReason, clearFilterReason, getWorkerSetting, listFindingStates, listPreferences, purgeReviewsBefore,
-  reviewFeedback, saveBadge, saveFailureReason, saveFilterReason, saveFindingStates, saveOverview, savePreferences, saveReview,
-  settingsFor,
+  getKnowledge, clearFailureReason, clearFilterReason, deleteFindingStatesByPrefix, getWorkerSetting, isPreferenceKeyManual,
+  listFindingStates, listPreferences, purgeReviewsBefore, reviewFeedback, saveBadge, saveFailureReason, saveFilterReason,
+  saveFindingStates, saveOverview, savePreferences, saveReview, settingsFor,
 } from './store.ts';
 import { errorDetail, redact } from './redact.ts';
 import { recordReviewTimings, stageTimer } from './timings.ts';
@@ -85,18 +85,30 @@ function approvalByUrl(feedback: Array<{ url: string; up: number; down: number }
 const findingKey = (finding: { path: string; title: string }) => `${finding.path}:${finding.title.toLowerCase()}`;
 
 /**
- * Merges what this run derived with what the repo already learned, this run's
- * statement winning on the same key, then keeps the strongest statements by
- * absolute evidence so a strongly negative one is not lost behind weak positives.
+ * Merges what this run derived with what the repo already learned, then keeps
+ * the strongest statements by absolute evidence so a strongly negative one is
+ * not lost behind weak positives. A `manual` row is the maintainer's own
+ * wording, so a derived statement never replaces it and the cap never drops
+ * one; a key the maintainer deleted (`removed`) is not derived back at all.
  */
-function mergePreferences(stored: LearnedPreference[], derived: DerivedPreference[]) {
-  const merged = new Map(stored.map((preference) => [preference.key, {
+function mergePreferences(stored: LearnedPreference[], derived: DerivedPreference[], removed: ReadonlySet<string>) {
+  const merged = new Map<string, DerivedPreference & { manual?: true }>(stored.map((preference) => [preference.key, {
     key: preference.key, statement: preference.statement, evidence: preference.evidence,
+    // Only a manual row carries the flag, so a derived write stays flag-free.
+    ...(preference.manual ? { manual: true as const } : {}),
   }]));
-  for (const preference of derived) merged.set(preference.key, preference);
-  return [...merged.values()]
-    .sort((a, b) => Math.abs(b.evidence) - Math.abs(a.evidence) || a.key.localeCompare(b.key))
+  for (const preference of derived) {
+    if (merged.get(preference.key)?.manual || removed.has(preference.key)) continue;
+    merged.set(preference.key, preference);
+  }
+  const byStrength = (a: DerivedPreference, b: DerivedPreference) =>
+    Math.abs(b.evidence) - Math.abs(a.evidence) || a.key.localeCompare(b.key);
+  const ordered = [...merged.values()].sort(byStrength);
+  // A hand-written statement outranks a derived one even at zero evidence, since
+  // nothing else here is the maintainer speaking for themselves.
+  const kept = [...ordered.filter((preference) => preference.manual), ...ordered.filter((preference) => !preference.manual)]
     .slice(0, learningsCap);
+  return kept.sort(byStrength);
 }
 
 /**
@@ -203,6 +215,10 @@ export async function processJob(job: Job) {
     const repository = repoKey(job.owner, job.repo);
     const approval = approvalByUrl(previousDiscussion.feedback);
     const priorFindings = previousDiscussion.findings ?? [];
+    // A finding this run posted earlier is keyed `pending:` until GitHub exposes
+    // its discussion URL. Now that the real URL is known, that placeholder row is
+    // replaced rather than left beside it as a second entry for one finding.
+    deleteFindingStatesByPrefix(repository, `pending:${repository}#${job.number}:`);
     // Persist how each earlier finding stands before the model looks at the diff,
     // so a state this run cannot re-derive (a dismissed thread) survives.
     saveFindingStates(repository, priorFindings.map((finding) => ({
@@ -216,10 +232,12 @@ export async function processJob(job: Job) {
     const feedback = reviewFeedback(job.owner, job.repo, previousDiscussion.feedback);
     const knowledge = notes ? [{ title: 'Maintainer notes', content: notes }] : [];
     if (feedback.length) knowledge.push({ title: 'Prior review feedback (up/down counts)', content: JSON.stringify(feedback) });
-    const learnings = mergePreferences(
-      listPreferences(repository),
-      derivePreferences({ findings: listFindingStates(repository), feedback: previousDiscussion.feedback }),
-    );
+    const stored = listPreferences(repository);
+    const derived = derivePreferences({ findings: listFindingStates(repository), feedback: previousDiscussion.feedback });
+    // A key whose manual row the maintainer deleted stays deleted, however strong
+    // the evidence gets; only a manual edit brings it back.
+    const removed = new Set(derived.map(({ key }) => key).filter((key) => isPreferenceKeyManual(repository, key)));
+    const learnings = mergePreferences(stored, derived, removed);
     savePreferences(repository, learnings);
     if (learnings.length) {
       knowledge.push({ title: learningsTitle, content: learnings.map(({ statement }) => statement).join('\n') });

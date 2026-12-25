@@ -21,7 +21,7 @@ import {
 import { reviewFiles } from './review-files.ts';
 import { projectClosedStatus, projectOpenStatus, receiveWebhook } from './webhook.ts';
 import { parseBody, rawBody, respond } from './http-util.ts';
-import { configuredEmbedder, semanticIndexPath } from './semantic.ts';
+import { configuredEmbedder, keywordIndexPath, semanticIndexPath } from './semantic.ts';
 import { slowReviewMs, summarizeTimings, timingStats } from './timings.ts';
 import { repoKey, type Job } from './types.ts';
 import { ReviewPolicy } from '../review/policy.ts';
@@ -71,7 +71,9 @@ const repoSchema = z.object({ owner: z.string(), repo: z.string() });
 const settingsSchema = repoSchema.extend({ mode: z.enum(['preview', 'automatic']).nullish(), provider: z.enum(['ollama', 'openai', 'anthropic', 'openai-compatible', 'opencode', 'codex-agent', 'claude-code']).nullish() });
 const knowledgeSchema = repoSchema.extend({ content: z.string().max(30_000) });
 const previewSchema = repoSchema.extend({ diff: z.string().trim().min(1).max(40_000) });
-const memoryKey = z.string().regex(/^[\w.:-]{1,100}$/);
+// A key the deriver can emit: `area:<path segment>` or `type:<category>`, where either side
+// may carry non-ASCII letters (`area:café`). Letters and digits of any script, plus the separators.
+const memoryKey = z.string().regex(/^[\p{L}\p{N}.:_-]{1,200}$/u);
 const memorySchema = repoSchema.extend({ key: memoryKey, statement: z.string().trim().min(1).max(500) });
 const memoryDeleteSchema = repoSchema.extend({ key: memoryKey });
 // `0` disables expiry and a non-numeric value falls back to the default, so the body accepts
@@ -267,9 +269,10 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     const { owner: knownOwner, repo: knownRepo } = getRepo(await dashboardRepos(), owner, repo);
     const name = repoKey(knownOwner, knownRepo);
     // Editing a statement keeps the evidence count it was derived from; a hand-written statement starts at zero.
+    // `manual` makes it sticky: the next review merges derived statements around it instead of overwriting it.
     const evidence = listPreferences(name).find((pref) => pref.key === key)?.evidence ?? 0;
-    savePreferences(name, [{ key, statement, evidence }]);
-    return respond(res, 200, listPreferences(name).find((pref) => pref.key === key) ?? { key, statement, evidence, updatedAt: Date.now() });
+    savePreferences(name, [{ key, statement, evidence, manual: true }]);
+    return respond(res, 200, listPreferences(name).find((pref) => pref.key === key) ?? { key, statement, evidence, manual: true, updatedAt: Date.now() });
   }
   if (path === '/api/memory' && method === 'DELETE') {
     const { owner, repo, key } = await parseBody(req, memoryDeleteSchema);
@@ -282,12 +285,16 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     const { owner: knownOwner, repo: knownRepo } = getRepo(await dashboardRepos(), owner, repo);
     const name = repoKey(knownOwner, knownRepo);
     const counts = deleteRepositoryData(name);
-    // The semantic index holds source excerpts, so it goes with the rest of the repository's data.
+    // Both indexes hold source excerpts — the semantic one embedded chunks, the keyword one
+    // the FTS5 text — so they go with the rest of the repository's data.
     await rm(semanticIndexPath(knownOwner, knownRepo), { force: true });
+    await rm(keywordIndexPath(knownOwner, knownRepo), { force: true });
     return respond(res, 200, counts);
   }
   if (path === '/api/retention' && method === 'GET') {
-    return respond(res, 200, { days: retentionDays(getWorkerSetting('retentionDays')) });
+    // The window a review would actually honour: the dashboard's stored setting, else the
+    // environment fallback `jobs.ts` uses.
+    return respond(res, 200, { days: retentionDays(getWorkerSetting('retentionDays') ?? process.env.REVIEW_RETENTION_DAYS) });
   }
   if (path === '/api/retention' && method === 'PATCH') {
     const { days } = await parseBody(req, retentionSchema);

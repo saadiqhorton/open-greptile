@@ -95,11 +95,14 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
     };
   }, [needsDiff, diff, job.id]);
 
-  // Finding states come from the worker's reconciled history. Only a review with unresolved findings asks, so a
-  // review without them makes exactly the requests it made before; a failed request leaves the cards as they were.
-  const unresolvedCount = review?.unresolved?.length ?? 0;
+  // Finding states come from the worker's reconciled history. The gate is on findings rather than unresolved
+  // threads because a review whose threads are all resolved is exactly when `Addressed` matters, and the worker
+  // only fills `findingStates` while it is reconciling threads: with nothing unresolved it leaves the map empty,
+  // so the memory list is the only source of the state. A review with no findings has nothing to label and makes
+  // no request; a failed request leaves the cards as they were.
+  const findingCount = (review?.findings.length ?? 0) + (review?.outsideDiff?.length ?? 0);
   useEffect(() => {
-    if (!unresolvedCount) return;
+    if (!findingCount) return;
     const controller = new AbortController();
     const params = new URLSearchParams({ owner: job.owner, repo: job.repo });
     request<{ findings?: MemoryFinding[] }>(`/api/memory?${params}`, { signal: controller.signal })
@@ -112,7 +115,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
       // The state is an annotation, never a gate: an unavailable memory route leaves the cards unlabelled.
       .catch(() => undefined);
     return () => controller.abort();
-  }, [unresolvedCount, job.owner, job.repo]);
+  }, [findingCount, job.owner, job.repo]);
 
   // A finding's state is keyed by `path:title` lowercased, the same key the worker uses in `findingStates`.
   // The review's own map is scoped to this pull request, so it wins over the repository-wide memory list.

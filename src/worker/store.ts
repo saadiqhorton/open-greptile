@@ -47,13 +47,30 @@ function db() {
   );
   CREATE TABLE IF NOT EXISTS preferences (
     repo TEXT NOT NULL, key TEXT NOT NULL, statement TEXT NOT NULL, evidence INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL, PRIMARY KEY (repo, key)
+    updated_at INTEGER NOT NULL, manual INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (repo, key)
   );
+  -- Keys a maintainer wrote or edited and then deleted. Without it, the next
+  -- review cannot tell "the maintainer removed this" from "this was never
+  -- learned" and would derive the statement straight back.
+  CREATE TABLE IF NOT EXISTS preferences_deleted (repo TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY (repo, key));
   -- When each review row was written, kept apart so retention never has to
   -- ALTER an existing reviews table.
   CREATE TABLE IF NOT EXISTS review_times (id TEXT PRIMARY KEY, saved_at INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS worker_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `);
+  // A preferences table created before the `manual` flag lacks the column, and
+  // CREATE TABLE IF NOT EXISTS leaves it alone. Add it so a stored statement can
+  // carry "a maintainer wrote this"; rows from before are derived, so 0 is right.
+  const preferenceColumns = () => opened.prepare('PRAGMA table_info(preferences)').all().map((row) => String(row.name));
+  if (!preferenceColumns().includes('manual')) {
+    try {
+      opened.exec('ALTER TABLE preferences ADD COLUMN manual INTEGER NOT NULL DEFAULT 0');
+    } catch (error) {
+      // Two workers can open the same store at once; the one that lost the race
+      // only needs to find the column there.
+      if (!preferenceColumns().includes('manual')) throw error;
+    }
+  }
   // Reviews written before review_times existed cannot prove their age. Stamp
   // them at first open, which grants each one a full retention window and lets
   // the next sweep reach it; INSERT OR IGNORE keeps this to a no-op after that.
@@ -233,29 +250,70 @@ export function listFindingStates(repo: string): FindingStateRow[] {
   }));
 }
 
-/** Stores derived preference statements for a repo (T03). Upserts by key. */
-export function savePreferences(repo: string, prefs: Array<Omit<LearnedPreference, 'updatedAt'>>) {
+/**
+ * Removes this pull request's placeholder finding states, returning how many
+ * went. A finding posted without GitHub handing back its discussion URL is
+ * keyed `pending:<repo>#<number>:<path>:<title>`; once the real URL arrives the
+ * row would otherwise sit beside it as a second, older entry. `urlPrefix` is
+ * matched exactly, with `%` and `_` escaped so a title cannot widen the match.
+ */
+export function deleteFindingStatesByPrefix(repo: string, urlPrefix: string): number {
+  const pattern = urlPrefix.replace(/[\\%_]/g, (character) => `\\${character}`) + '%';
+  return Number(db().prepare("DELETE FROM finding_states WHERE repo = ? AND url LIKE ? ESCAPE '\\'")
+    .run(repoName(repo), pattern).changes);
+}
+
+/**
+ * Stores preference statements for a repo (T03). Upserts by key, with `manual`
+ * deciding whether a later review may rewrite the wording: a row a maintainer
+ * wrote or edited stays as it is until they change it themselves, and a row that
+ * omits the flag is derived and stays fair game for the next review.
+ */
+export function savePreferences(repo: string, prefs: Array<Omit<LearnedPreference, 'updatedAt' | 'manual'> & { manual?: boolean }>) {
   const name = repoName(repo);
-  const upsert = db().prepare('INSERT OR REPLACE INTO preferences (repo, key, statement, evidence, updated_at) VALUES (?, ?, ?, ?, ?)');
+  const upsert = db().prepare('INSERT OR REPLACE INTO preferences (repo, key, statement, evidence, updated_at, manual) VALUES (?, ?, ?, ?, ?, ?)');
+  const forgetDeleted = db().prepare('DELETE FROM preferences_deleted WHERE repo = ? AND key = ?');
   const now = Date.now();
-  for (const pref of prefs) upsert.run(name, pref.key, pref.statement, pref.evidence, now);
+  for (const pref of prefs) {
+    const manual = pref.manual === true;
+    upsert.run(name, pref.key, pref.statement, pref.evidence, now, manual ? 1 : 0);
+    // The row exists again, so it is no longer a key the maintainer removed.
+    forgetDeleted.run(name, pref.key);
+  }
 }
 
 /** The stored preferences for a repo, strongest evidence first. */
 export function listPreferences(repo: string): LearnedPreference[] {
-  const rows = db().prepare('SELECT key, statement, evidence, updated_at FROM preferences WHERE repo = ? ORDER BY evidence DESC, key')
+  const rows = db().prepare('SELECT key, statement, evidence, updated_at, manual FROM preferences WHERE repo = ? ORDER BY evidence DESC, key')
     .all(repoName(repo));
   return rows.map((row) => ({
     key: String(row.key),
     statement: String(row.statement),
     evidence: Number(row.evidence),
+    manual: Number(row.manual) === 1,
     updatedAt: Number(row.updated_at),
   }));
 }
 
-/** Forgets one learned preference. The next review derives it again only if the evidence returns. */
+/**
+ * Forgets one learned preference. The next review derives it again only if the
+ * evidence returns, unless the maintainer had edited it: their deletion is
+ * remembered so the statement does not come back in the old wording.
+ */
 export function deletePreference(repo: string, key: string) {
-  db().prepare('DELETE FROM preferences WHERE repo = ? AND key = ?').run(repoName(repo), key);
+  const name = repoName(repo);
+  const database = db();
+  const existing = database.prepare('SELECT manual FROM preferences WHERE repo = ? AND key = ?').get(name, key);
+  database.prepare('DELETE FROM preferences WHERE repo = ? AND key = ?').run(name, key);
+  if (Number(existing?.manual ?? 0) === 1) {
+    database.prepare('INSERT OR REPLACE INTO preferences_deleted (repo, key) VALUES (?, ?)').run(name, key);
+  }
+}
+
+/** Whether the maintainer deleted this key, so a review must not derive it again. */
+export function isPreferenceKeyManual(repo: string, key: string): boolean {
+  return db().prepare('SELECT 1 AS found FROM preferences_deleted WHERE repo = ? AND key = ?')
+    .get(repoName(repo), key) !== undefined;
 }
 
 /**
@@ -315,6 +373,9 @@ export function deleteRepositoryData(repo: string): {
     removeTime.run(id);
   }
   const count = (sql: string) => Number(database.prepare(sql).run(name).changes);
+  // The tombstones go with the preferences they belong to: a data deletion is
+  // not a partial forget, so nothing may keep a key suppressed afterwards.
+  database.prepare('DELETE FROM preferences_deleted WHERE repo = ?').run(name);
   return {
     reviews,
     states: count('DELETE FROM finding_states WHERE repo = ?'),

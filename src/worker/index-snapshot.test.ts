@@ -35,6 +35,8 @@ vi.mock('./store.ts', () => ({
   loadFailureReason: () => undefined,
   saveFindingStates: vi.fn(),
   listFindingStates: () => [],
+  deleteFindingStatesByPrefix: () => 0,
+  isPreferenceKeyManual: () => false,
   savePreferences: vi.fn(),
   listPreferences: () => [],
   purgeReviewsBefore: () => 0,

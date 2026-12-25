@@ -6,6 +6,7 @@ import type { Page } from "@playwright/test";
 // blur, and deleting a repository's data prints the worker's counts and reloads
 // both lists. The demo worker serves the page and its settings list; every memory,
 // retention and repo-data request is stubbed so the tests never write demo data.
+// The last test guards the same labels on a finding card in the review pane.
 
 const PREFERENCE = {
   key: "src",
@@ -177,4 +178,65 @@ test("deleting a repository's data asks for confirmation, prints the counts and 
 
   // The panel reloads its lists after the deletion.
   await expect.poll(() => log.gets).toBe(2);
+});
+
+/**
+ * Stubs the demo review so that its threads are all resolved — no `unresolved` list and no
+ * `findingStates`, the way the worker leaves a review it did not reconcile — and one finding
+ * remains on the card list. The review payload is fetched from the demo worker and patched, so
+ * the test tracks the demo fixture instead of duplicating it.
+ */
+async function stubResolvedReview(page: Page, patch: (review: Record<string, unknown>) => Record<string, unknown>) {
+  await page.route("**/api/reviews/demo-1", async (route) => {
+    const response = await route.fetch();
+    const review = await response.json() as Record<string, unknown>;
+    delete review.unresolved;
+    delete review.findingStates;
+    await route.fulfill({ response, json: patch(review) });
+  });
+}
+
+test("a review with no unresolved threads still labels its finding card from the memory list", async ({ page, request }) => {
+  const review = await (await request.get("/api/reviews/demo-1")).json() as { findings: Array<{ path: string; title: string }> };
+  const finding = review.findings[0];
+  expect(finding, "the demo review has a finding to label").toBeTruthy();
+  const memoryRequests: string[] = [];
+
+  await stubResolvedReview(page, (patched) => patched);
+  await page.route("**/api/memory**", async (route) => {
+    memoryRequests.push(route.request().url());
+    await route.fulfill({ json: { preferences: [], findings: [{
+      url: "https://github.com/northstar/web-console/pull/88#c1",
+      path: finding.path,
+      title: finding.title,
+      state: "addressed",
+      observedAt: 0,
+    }] } });
+  });
+
+  await page.goto("/?review=demo-1");
+  const card = page.locator(".findings .finding-card").first();
+  await expect(card).toContainText(finding.title);
+  // The finding's card carries the state the memory route reported, though the review itself has none.
+  await expect(card.locator(".memory-state")).toHaveText("Addressed");
+
+  await expect.poll(() => memoryRequests).toHaveLength(1);
+  const query = new URL(memoryRequests[0]).searchParams;
+  expect(query.get("owner")).toBe("northstar");
+  expect(query.get("repo")).toBe("web-console");
+});
+
+test("a review with no findings makes no memory request", async ({ page }) => {
+  const memoryRequests: string[] = [];
+  await stubResolvedReview(page, (review) => ({ ...review, verdict: "clean", findings: [], outsideDiff: [] }));
+  await page.route("**/api/memory**", async (route) => {
+    memoryRequests.push(route.request().url());
+    await route.fulfill({ json: { preferences: [], findings: [] } });
+  });
+
+  await page.goto("/?review=demo-1");
+  await expect(page.locator(".clean-review-state")).toBeVisible();
+  // Nothing to label means nothing to ask for; the request would only arrive after this wait.
+  await page.waitForTimeout(300);
+  expect(memoryRequests).toEqual([]);
 });

@@ -99,6 +99,8 @@ describe('memory, repo-data and retention routes', () => {
       DASHBOARD_USERNAME: 'owner',
       DASHBOARD_PASSWORD_HASH: await hashPassword(password, { logN: 14, r: 8, p: 1 }),
       DASHBOARD_SESSION_SECRET: 'x'.repeat(64),
+      // The retention fallback `jobs.ts` honours when the dashboard has not written a window.
+      REVIEW_RETENTION_DAYS: '7',
     });
     origin = `http://127.0.0.1:${worker.port}`;
     const signIn = await call(worker.port, '/login', {
@@ -152,6 +154,25 @@ describe('memory, repo-data and retention routes', () => {
     expect(JSON.parse(listed.body).preferences).toEqual([]);
   });
 
+  it('edits and deletes a preference key with a non-ASCII path', async () => {
+    // `derivePreferences` builds `area:<first path segment>`, so a path like `café/index.ts`
+    // legitimately yields a non-ASCII key.
+    const saved = await json(worker!.port, '/api/memory', 'PATCH', {
+      owner: 'northstar', repo: 'billing', key: 'area:café', statement: 'Keep reviewing café changes closely',
+    });
+    expect(saved.status).toBe(200);
+    expect(JSON.parse(saved.body)).toMatchObject({ key: 'area:café', statement: 'Keep reviewing café changes closely' });
+
+    const listed = await call(worker!.port, '/api/memory?owner=northstar&repo=billing', { headers: { cookie } });
+    expect(JSON.parse(listed.body).preferences).toEqual([expect.objectContaining({ key: 'area:café' })]);
+
+    const removed = await json(worker!.port, '/api/memory', 'DELETE', { owner: 'northstar', repo: 'billing', key: 'area:café' });
+    expect(removed.status).toBe(200);
+    expect(JSON.parse(removed.body)).toEqual({ ok: true });
+    const cleared = await call(worker!.port, '/api/memory?owner=northstar&repo=billing', { headers: { cookie } });
+    expect(JSON.parse(cleared.body).preferences).toEqual([]);
+  });
+
   it('404s memory routes for an unknown repository', async () => {
     const read = await call(worker!.port, '/api/memory?owner=ghost&repo=nothing', { headers: { cookie } });
     expect(read.status).toBe(404);
@@ -162,6 +183,21 @@ describe('memory, repo-data and retention routes', () => {
     const remove = await json(worker!.port, '/api/memory', 'DELETE', { owner: 'ghost', repo: 'nothing', key: 'k' });
     expect(remove.status).toBe(404);
     expect(JSON.parse(remove.body)).toEqual({ error: 'repository_not_found' });
+  });
+
+  it('reports the REVIEW_RETENTION_DAYS fallback before the dashboard writes a window', async () => {
+    // Nothing has been saved yet, so the effective value is the environment fallback
+    // `jobs.ts` uses, not the built-in default.
+    const read = await call(worker!.port, '/api/retention', { headers: { cookie } });
+    expect(read.status).toBe(200);
+    expect(JSON.parse(read.body)).toEqual({ days: 7 });
+
+    // Once written, the stored setting wins over the fallback.
+    const saved = await json(worker!.port, '/api/retention', 'PATCH', { days: 21 });
+    expect(saved.status).toBe(200);
+    expect(JSON.parse(saved.body)).toEqual({ days: 21 });
+    const stored = await call(worker!.port, '/api/retention', { headers: { cookie } });
+    expect(JSON.parse(stored.body)).toEqual({ days: 21 });
   });
 
   it('persists the retention window and reports it back', async () => {
@@ -196,22 +232,27 @@ describe('memory, repo-data and retention routes', () => {
     expect(JSON.parse(after.body)).toEqual({ preferences: [], findings: [] });
   });
 
-  it('deletes the repository semantic index along with its rows', async () => {
-    // The index holds source excerpts, so it must go with the rest of the data.
+  it('deletes both repository indexes along with its rows', async () => {
+    // Both indexes hold source text — embedded chunks and the FTS5 copy — so they must go
+    // with the rest of the data.
     const indexDir = join(worker!.dataDir, 'index');
-    const indexFile = join(indexDir, 'northstar.billing.semantic.sqlite');
     mkdirSync(indexDir, { recursive: true });
-    writeFileSync(indexFile, 'placeholder');
-    expect(existsSync(indexFile)).toBe(true);
+    const semanticFile = join(indexDir, 'northstar.billing.semantic.sqlite');
+    const keywordFile = join(indexDir, 'northstar.billing.sqlite');
+    writeFileSync(semanticFile, 'placeholder');
+    writeFileSync(keywordFile, 'placeholder');
+    // Another repository's indexes are untouched by the deletion.
+    const otherSemantic = join(indexDir, 'northstar.web-console.semantic.sqlite');
+    const otherKeyword = join(indexDir, 'northstar.web-console.sqlite');
+    writeFileSync(otherSemantic, 'placeholder');
+    writeFileSync(otherKeyword, 'placeholder');
 
     const removed = await json(worker!.port, '/api/repo-data', 'DELETE', { owner: 'northstar', repo: 'billing' });
     expect(removed.status).toBe(200);
-    expect(existsSync(indexFile)).toBe(false);
-    // Another repository's index is untouched.
-    const other = join(indexDir, 'northstar.web-console.semantic.sqlite');
-    writeFileSync(other, 'placeholder');
-    await json(worker!.port, '/api/repo-data', 'DELETE', { owner: 'northstar', repo: 'billing' });
-    expect(existsSync(other)).toBe(true);
+    expect(existsSync(semanticFile)).toBe(false);
+    expect(existsSync(keywordFile)).toBe(false);
+    expect(existsSync(otherSemantic)).toBe(true);
+    expect(existsSync(otherKeyword)).toBe(true);
   });
 
   it('404s a repo-data deletion for an unknown repository', async () => {

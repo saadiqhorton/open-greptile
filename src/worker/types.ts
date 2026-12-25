@@ -105,6 +105,8 @@ export interface LearnedPreference {
   key: string;
   statement: string;
   evidence: number;
+  /** A maintainer wrote or edited this statement, so a review never rewrites it. */
+  manual: boolean;
   updatedAt: number;
 }
 

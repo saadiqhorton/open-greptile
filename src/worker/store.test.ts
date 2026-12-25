@@ -207,6 +207,130 @@ describe("learned preferences (T03)", () => {
 
     expect(store.listPreferences("acme/app")).toEqual([expect.objectContaining({ key: "area:src", statement: "second", evidence: 4 })]);
   });
+
+  it("persists the manual flag a maintainer's edit carries", () => {
+    store.savePreferences("acme/app", [{ key: "area:src", statement: "Prefer small focused helpers", evidence: 3, manual: true }]);
+    store.savePreferences("acme/app", [{ key: "type:style", statement: "Raise fewer style comments", evidence: 1 }]);
+
+    expect(store.listPreferences("acme/app").map(({ key, statement, manual }) => [key, statement, manual])).toEqual([
+      ["area:src", "Prefer small focused helpers", true],
+      ["type:style", "Raise fewer style comments", false],
+    ]);
+  });
+
+  it("remembers a manual deletion and forgets it once the key is saved again", () => {
+    store.savePreferences("acme/app", [{ key: "area:src", statement: "Keep reviewing src changes closely", evidence: 2, manual: true }]);
+    expect(store.isPreferenceKeyManual("acme/app", "area:src")).toBe(false);
+
+    store.deletePreference("acme/app", "area:src");
+    expect(store.listPreferences("acme/app")).toEqual([]);
+    expect(store.isPreferenceKeyManual("Acme/App", "area:src")).toBe(true);
+
+    store.savePreferences("acme/app", [{ key: "area:src", statement: "Keep reviewing src changes closely", evidence: 2, manual: true }]);
+    expect(store.isPreferenceKeyManual("acme/app", "area:src")).toBe(false);
+  });
+
+  it("does not leave a tombstone for a derived row the review drops", () => {
+    // Only a maintainer's own statement is worth remembering a deletion for; a
+    // derived one is expected to come back when the evidence does.
+    store.savePreferences("acme/app", [{ key: "area:src", statement: "Keep reviewing src changes closely", evidence: 2 }]);
+    store.deletePreference("acme/app", "area:src");
+
+    expect(store.isPreferenceKeyManual("acme/app", "area:src")).toBe(false);
+  });
+
+  it("deletes this pull request's pending finding states only", () => {
+    const state = (url: string) => ({
+      url, path: "src/charge.ts", title: "Bad total", resolved: false, lineChanged: false, state: "open" as const,
+    });
+    const own = "pending:acme/app#7:src/charge.ts:bad total";
+    store.saveFindingStates("acme/app", [
+      state(own),
+      state("pending:acme/app#8:src/charge.ts:bad total"),
+      state("pending:acme/other#7:src/charge.ts:bad total"),
+      state("https://github.com/acme/app/pull/7#discussion_r1"),
+    ]);
+
+    expect(store.deleteFindingStatesByPrefix("Acme/App", "pending:acme/app#7:")).toBe(1);
+    expect(store.listFindingStates("acme/app").map(({ url }) => url).sort()).toEqual([
+      "https://github.com/acme/app/pull/7#discussion_r1",
+      "pending:acme/app#8:src/charge.ts:bad total",
+      "pending:acme/other#7:src/charge.ts:bad total",
+    ]);
+    // A second sweep finds nothing left to remove.
+    expect(store.deleteFindingStatesByPrefix("acme/app", "pending:acme/app#7:")).toBe(0);
+  });
+
+  it("leaves one row per finding after a posted finding gets its real URL", () => {
+    // What a review writes when GitHub has not handed back the discussion URL yet.
+    store.saveFindingStates("acme/app", [{
+      url: "pending:acme/app#7:src/charge.ts:bad total",
+      path: "src/charge.ts", title: "Bad total", severity: "P1",
+      resolved: false, lineChanged: false, state: "open",
+    }]);
+
+    // The next review reads the thread, so the real URL is known: the placeholder
+    // goes before the reconciled row is written.
+    expect(store.deleteFindingStatesByPrefix("acme/app", "pending:acme/app#7:")).toBe(1);
+    store.saveFindingStates("acme/app", [{
+      url: "https://github.com/acme/app/pull/7#discussion_r1",
+      path: "src/charge.ts", title: "Bad total", severity: "P1",
+      resolved: true, lineChanged: false, state: "addressed",
+    }]);
+
+    expect(store.listFindingStates("acme/app")).toEqual([
+      expect.objectContaining({
+        url: "https://github.com/acme/app/pull/7#discussion_r1", path: "src/charge.ts", title: "Bad total", state: "addressed",
+      }),
+    ]);
+  });
+
+  it("treats LIKE wildcards in the prefix as literal characters", () => {
+    // A repository name may hold `_`, which LIKE would read as "any character",
+    // so a prefix has to be escaped before it selects rows.
+    const state = (url: string) => ({
+      url, path: "src/charge.ts", title: "Bad total", resolved: false, lineChanged: false, state: "open" as const,
+    });
+    store.saveFindingStates("acme/my_app", [state("pending:acme/my_app#7:src/a.ts:bad")]);
+    store.saveFindingStates("acme/myXapp", [state("pending:acme/myXapp#7:src/a.ts:bad")]);
+
+    expect(store.deleteFindingStatesByPrefix("acme/my_app", "pending:acme/my_app#7:")).toBe(1);
+    expect(store.listFindingStates("acme/my_app")).toEqual([]);
+    expect(store.listFindingStates("acme/myXapp")).toHaveLength(1);
+  });
+});
+
+describe("preferences created before the manual flag", () => {
+  it("adds the column and keeps the rows", () => {
+    // The shape before this ticket: a preferences table without `manual`, and a
+    // preferences_deleted table that did not exist yet.
+    const path = join(state.dataDir, "worker.sqlite");
+    const legacy = new DatabaseSync(path);
+    legacy.exec(`
+      CREATE TABLE preferences (
+        repo TEXT NOT NULL, key TEXT NOT NULL, statement TEXT NOT NULL, evidence INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL, PRIMARY KEY (repo, key)
+      );
+    `);
+    legacy.prepare("INSERT INTO preferences VALUES (?, ?, ?, ?, ?)")
+      .run("acme/app", "area:src", "Keep reviewing src changes closely", 3, 1_000);
+    legacy.close();
+
+    store.initializeStore();
+
+    expect(store.listPreferences("acme/app")).toEqual([
+      { key: "area:src", statement: "Keep reviewing src changes closely", evidence: 3, manual: false, updatedAt: 1_000 },
+    ]);
+    // The added column has a default, so a review can write a derived row.
+    store.savePreferences("acme/app", [{ key: "type:style", statement: "Raise fewer style comments", evidence: 1 }]);
+    expect(store.listPreferences("acme/app").map(({ key, manual }) => [key, manual]))
+      .toEqual([["area:src", false], ["type:style", false]]);
+
+    const reopened = new DatabaseSync(path);
+    const columns = reopened.prepare("PRAGMA table_info(preferences)").all().map((row) => String(row.name));
+    reopened.close();
+    expect(columns).toContain("manual");
+  });
 });
 
 describe("retention (T25)", () => {
