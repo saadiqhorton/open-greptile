@@ -16,6 +16,8 @@ import { repositoriesCommand } from './cli/repositories.ts';
 import { rulesCommand } from './cli/rules.ts';
 import { versionCommand } from './cli/version.ts';
 import { installInterruptHandler } from './cli/interrupt.ts';
+import { changedPathsBetween, heldBackSensitivePaths } from './cli/review-sensitive.ts';
+import { restReviewOf } from './cli/rest-review.ts';
 
 // Exit codes: 0 = review completed, 1 = review failed or incomplete, 2 = usage error.
 const EXIT_INCOMPLETE = 1;
@@ -29,6 +31,7 @@ const context: CliContext = {
   stderr: (text) => process.stderr.write(text),
   fetch,
   isTTY: process.stdout.isTTY === true,
+  stdinIsTTY: process.stdin.isTTY === true,
   readStdin: async () => {
     // At a terminal there is no end of file to wait for: ask, and take one line.
     if (process.stdin.isTTY) {
@@ -43,6 +46,14 @@ const context: CliContext = {
     process.stdin.setEncoding('utf8');
     for await (const chunk of process.stdin) text += chunk;
     return text;
+  },
+  ask: async (question) => {
+    const lines = createInterface({ input: process.stdin, output: process.stderr });
+    try {
+      return await lines.question(question);
+    } finally {
+      lines.close();
+    }
   },
 };
 
@@ -134,6 +145,9 @@ async function review(argv: string[]): Promise<void> {
       const sha = (ref: string) => execFileSync('git', [...gitArgs, ref + '^{commit}'], { cwd: values.repo, encoding: 'utf8' }).trim();
       const headSha = sha(`refs/heads/${head}`);
       const mergeBase = execFileSync('git', ['merge-base', sha(base), headSha], { cwd: values.repo, encoding: 'utf8' }).trim();
+      // CLI-132: changed files that look like secrets are never sent to the model; name them on stderr.
+      const held = heldBackSensitivePaths(changedPathsBetween(values.repo, mergeBase, headSha));
+      if (held.length > 0) console.error(`Held back as sensitive, not sent to review: ${held.join(', ')}`);
       const provider = getProvider(defaultProvider);
       const durablePreview = values['durable-preview'] === true && defaultProvider === 'opencode' && process.env.OPENCODE_PLAN === 'go';
       const generation = Number(values['durable-generation']);
@@ -155,7 +169,8 @@ async function review(argv: string[]): Promise<void> {
         batchConcurrency: parseReviewBatchWorkers(process.env.REVIEW_BATCH_WORKERS),
         batchChars: parseReviewBatchChars(process.env.REVIEW_BATCH_CHARS),
       });
-      context.stdout(formatReview(result, format.options));
+      // CLI-85: --json prints the REST Review object; the other layouts come from formatReview.
+      context.stdout(format.options.mode === 'json' ? JSON.stringify(restReviewOf(result), null, 2) : formatReview(result, format.options));
       if (result.verdict === 'incomplete') {
         // The review ran, but some coverage is missing; a nonzero exit marks the run incomplete.
         console.error('Review incomplete: some changed files were not fully reviewed.');

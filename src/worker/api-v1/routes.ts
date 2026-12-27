@@ -16,7 +16,8 @@ const repositoryQuery = z.object({
 type RepositoryQuery = z.infer<typeof repositoryQuery>;
 
 // github.com/acme/api, optionally with a scheme, `www.` or a `.git` suffix.
-const remoteUrlPattern = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i;
+// https, bare host, scp-like `git@host:owner/repo` and `ssh://git@host/owner/repo`, as git writes remotes.
+const remoteUrlPattern = /^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i;
 
 /** The owner and repo a GitHub remote URL names, lowercased; undefined for any other text. */
 export function parseRemoteUrl(text: string): { owner: string; repo: string } | undefined {

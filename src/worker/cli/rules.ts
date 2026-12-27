@@ -92,7 +92,8 @@ function namespacePayload(raw: string | undefined): { namespaceId?: string | nul
 async function readInput(source: string, context: CliContext): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false; message: string }> {
   let text: string;
   if (source === '-') {
-    if (context.readStdin === undefined) return { ok: false, message: '--input - needs stdin.' };
+    // At a terminal there is no document to read, only a person to keep waiting.
+    if (context.readStdin === undefined || context.stdinIsTTY === true) return { ok: false, message: '--input - needs a piped JSON document.' };
     text = await context.readStdin();
   } else {
     try {
@@ -234,14 +235,16 @@ async function ruleUpdate(argv: string[], context: CliContext): Promise<number> 
 }
 
 async function ruleDelete(argv: string[], context: CliContext): Promise<number> {
-  const parsed = parse(argv, { ...jsonFlag, ...dryRunFlag, force: { type: 'boolean' } });
+  const parsed = parse(argv, { ...jsonFlag, ...dryRunFlag, force: { type: 'boolean' }, 'no-input': { type: 'boolean' } });
   const id = parsed?.positionals[0];
   if (!parsed || id === undefined || parsed.positionals.length !== 1) return usage(context, deleteUsage);
   const dryRun = parsed.values['dry-run'] === true;
   const json = parsed.values.json === true;
   if (!dryRun && parsed.values.force !== true) {
     // Without a terminal nobody can answer the prompt, and --json output must stay machine-readable, so --force is required.
-    if (json || !context.isTTY) return usage(context, `rules delete ${id} needs --force when run with --json or without a terminal.`);
+    if (json || parsed.values['no-input'] === true || !context.isTTY || context.stdinIsTTY === false) {
+      return usage(context, `rules delete ${id} needs --force when run with --json or --no-input, or without a terminal.`);
+    }
     if (!(await confirm(`Delete rule ${id}? [y/N] `))) {
       context.stderr('Not deleted.\n');
       return 0;

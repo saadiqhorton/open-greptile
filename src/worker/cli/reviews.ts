@@ -93,7 +93,7 @@ function toFormattable(result: { body: string; confidenceScore: number | null },
   return { summary: result.body, confidence: result.confidenceScore, findings: mapped, outsideDiff: [] };
 }
 
-async function reviewList(argv: string[], context: CliContext): Promise<number> {
+async function reviewList(argv: string[], context: CliContext, cursorOverride?: string): Promise<number> {
   const parsed = parse(argv, {
     json: { type: 'boolean' },
     status: { type: 'string' },
@@ -118,20 +118,29 @@ async function reviewList(argv: string[], context: CliContext): Promise<number> 
     keep = (review) => `${review.owner}/${review.repo}`.toLowerCase() === wanted;
   }
   // The review list has no repository filter on the server, so a repository walks every page.
-  const result = await collect<Review>(context, '/v1/code-reviews', { status, cursor: parsed.values.cursor }, repositoryId !== undefined, keep);
+  const result = await collect<Review>(context, '/v1/code-reviews', { status, cursor: cursorOverride ?? parsed.values.cursor }, repositoryId !== undefined, keep);
   if (!result.ok) {
     context.stderr(`${result.message}\n`);
     return 1;
   }
   if (parsed.values.json) {
-    printJson(context, { items: result.items, nextCursor: result.nextCursor });
+    // CLI-108: each item matches GET /v1/code-reviews; `result` carries the score once the review completed.
+    printJson(context, {
+      items: result.items.map((review) => ({ ...review, result: review.status === 'COMPLETED' ? { confidenceScore: review.confidenceScore ?? null } : null })),
+      nextCursor: result.nextCursor,
+    });
     return 0;
   }
   context.stdout('ID\tSTATUS\tSCORE\tREPOSITORY\tHEAD\tCREATED\n');
   for (const review of result.items) {
     context.stdout(`${review.id}\t${review.status}\t${review.confidenceScore ?? '-'}\t${review.owner}/${review.repo}${review.number === null ? '' : `#${review.number}`}\t${review.head ?? '-'}\t${review.createdAt}\n`);
   }
-  if (result.nextCursor !== null) context.stderr(`More reviews available. Next page: opengreptile review list --cursor ${result.nextCursor}\n`);
+  if (result.nextCursor !== null) {
+    // CLI-84: a terminal asks for the next page; piped output keeps the hint on stderr.
+    const answer = context.isTTY && context.ask ? await context.ask('More reviews available. Enter for next page, q to quit: ') : undefined;
+    if (answer === undefined) context.stderr(`More reviews available. Next page: opengreptile review list --cursor ${result.nextCursor}\n`);
+    else if (answer.trim().toLowerCase() !== 'q') return reviewList(argv, context, result.nextCursor);
+  }
   return 0;
 }
 

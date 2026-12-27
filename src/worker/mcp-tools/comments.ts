@@ -111,6 +111,8 @@ async function pullComments(deps: CommentDeps, pull: ResolvedPull): Promise<Pull
   // A rerun posts nothing again and does not repeat open findings, so every run is read and repeats are dropped.
   const seen = new Set<string>();
   for (const entry of ordered) {
+    // Only an earlier run suppresses a repeat: two findings with one title in a single run are two comments.
+    const thisRun: string[] = [];
     const review = loadReview(entry.id);
     if (!review) continue;
     const reviewId = entry.id.replace(/:\d+$/, '');
@@ -122,7 +124,7 @@ async function pullComments(deps: CommentDeps, pull: ResolvedPull): Promise<Pull
       findings.forEach((finding, index) => {
         const identity = `${reviewId}:${kind}:${finding.path}:${finding.title}`.toLowerCase();
         if (seen.has(identity)) return;
-        seen.add(identity);
+        thisRun.push(identity);
         const state = stateFor(finding.path, finding.title)?.state ?? null;
         const suggestion = typeof finding.suggestion === 'string' && finding.suggestion.trim() !== '' ? finding.suggestion : null;
         rows.push({
@@ -147,6 +149,7 @@ async function pullComments(deps: CommentDeps, pull: ResolvedPull): Promise<Pull
         });
       });
     }
+    for (const identity of thisRun) seen.add(identity);
   }
   // Only a comment with a known time and file can be proven addressed by a later commit.
   const dated = rows.flatMap((row) => (row.savedAt !== null && row.comment.filePath !== null && !row.comment.addressed

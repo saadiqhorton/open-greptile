@@ -86,7 +86,7 @@ function customRuleTools(): McpTool[] {
   return [
     defineTool({
       name: 'create_custom_rule',
-      description: 'Create a custom instruction rule. Status defaults to ACTIVE and type to CUSTOM_INSTRUCTION; Omit namespaceId for organization-wide. Send scopeRequest (everywhere, TypeScript files, an api folder, or owner/repo) instead of scopes; omit both for everywhere.',
+      description: 'Create a custom instruction or PATTERN rule. Status defaults to ACTIVE and type to CUSTOM_INSTRUCTION; omit namespaceId for organization-wide. Send scopeRequest (everywhere, TypeScript files, an api folder, or owner/repo) instead of scopes; omit both for everywhere.',
       input: {
         ...createFields,
         scopeRequest: z.string().min(1).max(200).optional(),

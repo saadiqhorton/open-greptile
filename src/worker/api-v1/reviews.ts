@@ -116,6 +116,27 @@ function detailOf(job: Job) {
 }
 
 /**
+ * A rerun does not repeat findings that are still open, so every run of a job counts, newest first, and a finding
+ * a newer run already reports is left out of the older ones.
+ */
+function everyRun(job: Job): Pick<StoredReview, 'findings' | 'outsideDiff'> {
+  const merged: Pick<StoredReview, 'findings' | 'outsideDiff'> = { findings: [], outsideDiff: [] };
+  const seen = new Set<string>();
+  for (let generation = job.generation; generation >= 1; generation--) {
+    const review = loadReview(runKey({ ...job, generation }));
+    if (!review) continue;
+    const fresh = <T extends { path: string; title: string }>(findings: T[]) =>
+      findings.filter((finding) => !seen.has(`${finding.path}:${finding.title}`));
+    const inline = fresh(review.findings);
+    const outside = fresh(review.outsideDiff);
+    merged.findings.push(...inline);
+    merged.outsideDiff.push(...outside);
+    for (const finding of [...inline, ...outside]) seen.add(`${finding.path}:${finding.title}`);
+  }
+  return merged;
+}
+
+/**
  * API-38: the findings of one merge request's reviews, newest review first and each review's
  * findings in the order it stored them. Jobs and created reviews both count.
  */
@@ -123,7 +144,7 @@ function mergeRequestFindings(jobs: Job[], repositoryId: string, mergeRequestKey
   const runs = [
     ...jobs
       .filter((job) => !isCommentReply(job) && repositoryIdFor(job) === repositoryId && String(job.number) === mergeRequestKey)
-      .map((job) => ({ id: job.id, createdAt: job.createdAt, stored: loadReview(runKey(job)) })),
+      .map((job) => ({ id: job.id, createdAt: job.createdAt, stored: everyRun(job) })),
     ...listCreatedReviews()
       .filter((review) => review.repositoryId === repositoryId && review.number !== null && String(review.number) === mergeRequestKey)
       .map((review) => ({ id: review.id, createdAt: Date.parse(review.createdAt), stored: findCreatedReviewFindings(review.id) })),
