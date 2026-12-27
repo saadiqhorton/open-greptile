@@ -1,4 +1,4 @@
-import { ReviewPolicy } from '../review/policy.ts';
+import { ReviewPolicy, type ReviewSettings } from '../review/policy.ts';
 import { Repository } from '../review/git.ts';
 import { WorkerError } from './github.ts';
 import { errorDetail, redact } from './redact.ts';
@@ -8,7 +8,7 @@ const ownerPattern = /^[\w-]+$/;
 const repoPattern = /^[\w.-]+$/;
 
 /**
- * Which commit the rule tester reads a repository's `.greptile/config.json` from.
+ * Which commit the rule tester reads a repository's `.opengreptile/config.json` from.
  *
  * A reviewed head first, because that is the configuration a review just used.
  * Before the repository's first review there is no job to take a head from, so
@@ -23,6 +23,8 @@ export async function repositoryPolicy(options: {
   repositoryPath: string;
   /** Resolves the default branch head into the clone; absent when it cannot be asked. */
   defaultBranch?: () => Promise<string>;
+  /** Dashboard default layers, lowest precedence first; repository files still override them. */
+  defaults?: readonly ReviewSettings[];
 }): Promise<ReviewPolicy> {
   if (!ownerPattern.test(options.owner) || !repoPattern.test(options.repo) || ['.', '..'].includes(options.repo)) {
     throw new WorkerError('preview_unavailable', false, 'owner and repo must name a GitHub repository');
@@ -39,7 +41,7 @@ export async function repositoryPolicy(options: {
     try {
       const head = await candidate();
       const policy = new ReviewPolicy();
-      await policy.load(repository, await repository.tree(head));
+      await policy.load(repository, await repository.tree(head), options.defaults);
       return policy;
     } catch (error) {
       lastError = error;

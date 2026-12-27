@@ -1,7 +1,12 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { currentPullLifecycle, invalidatePullRequestSummary } from './github.ts';
 import { cancelActiveReviewForPull } from './jobs.ts';
-import { request } from './remote.ts';
+import { projectIssueComment, type IssueCommentCommand } from './comment-command.ts';
+import { startFlowcheckForPull } from './flowcheck-hook.ts';
+import { getFlowcheckService } from './flowcheck-service.ts';
+import { listJobs, request } from './remote.ts';
+import { clearFailureReason } from './store.ts';
+import { errorDetail, redact } from './redact.ts';
 
 const maxWebhookBytes = 1_048_576;
 const githubName = /^[A-Za-z0-9_.-]{1,100}$/;
@@ -170,7 +175,7 @@ export async function receiveWebhook(input: {
   // GitHub sends these when the App is installed, removed, or given different repositories;
   // the caller drops its cached repository list so the dashboard sees the change.
   if (input.event === 'installation' || input.event === 'installation_repositories') return { status: 204 as const, accessChanged: true as const };
-  if (input.event !== 'pull_request' && input.event !== 'pull_request_review_comment') {
+  if (input.event !== 'pull_request' && input.event !== 'pull_request_review_comment' && input.event !== 'issue_comment') {
     return { status: 204 as const };
   }
   let raw: unknown;
@@ -178,6 +183,21 @@ export async function receiveWebhook(input: {
     raw = JSON.parse(new TextDecoder().decode(input.bytes));
   } catch {
     return { status: 400 as const };
+  }
+  if (input.event === 'issue_comment') {
+    const configuredBot = process.env.GITHUB_BOT_LOGIN?.replace(/\[bot\]$/i, '');
+    if (!configuredBot) return { status: 204 as const };
+    const command = projectIssueComment(raw, input.allowedInstallationId, configuredBot);
+    if (command?.command === 'flowcheck') {
+      await startFlowcheckForPull({
+        owner: command.owner,
+        repo: command.repo,
+        number: command.number,
+        commentId: command.commentId,
+      });
+    }
+    if (command?.command === 'review') await retryFailedReview(command);
+    return { status: 204 as const };
   }
   if (input.event === 'pull_request') {
     const closed = projectClosedEvent(raw, input.allowedInstallationId);
@@ -199,8 +219,43 @@ export async function receiveWebhook(input: {
   }
   const projection = projectEvent(raw, input.allowedInstallationId, input.event === 'pull_request_review_comment');
   if (projection) {
-    if (input.event === 'pull_request') invalidatePullRequestSummary(projection.owner, projection.repo, projection.number);
+    if (input.event === 'pull_request') {
+      const event = object(raw)?.action;
+      if (event === 'opened' || event === 'synchronize' || event === 'reopened' || event === 'ready_for_review') {
+        getFlowcheckService().recordPullEvent({
+          owner: projection.owner,
+          repo: projection.repo,
+          number: projection.number,
+          head: projection.head,
+          event,
+          sourceAt: projection.sourceAt,
+        });
+      }
+      invalidatePullRequestSummary(projection.owner, projection.repo, projection.number);
+    }
     await request('enqueue', projection);
   }
   return { status: 204 as const };
+}
+
+/**
+ * An @-mention of the bot retries the pull request's failed review, but only the one for its current head.
+ * The trusted-author check is in projectIssueComment. A retry problem only logs: the webhook still acknowledges.
+ */
+async function retryFailedReview(command: IssueCommentCommand) {
+  try {
+    const current = await currentPullLifecycle(command.installationId, command.owner, command.repo, command.number);
+    if (current.state !== 'open') return;
+    const failed = (await listJobs()).find((job) => job.repositoryId === command.repositoryId &&
+      job.number === command.number && job.head === current.headSha && job.status === 'failed' && job.commentId === undefined);
+    if (!failed) return;
+    // A rerun starts from a clean diagnostic slate, as the dashboard's rerun route does.
+    clearFailureReason(failed.id);
+    await request('rerun', { id: failed.id });
+  } catch (error) {
+    console.warn(
+      `The review of ${command.owner}/${command.repo}#${command.number} could not be retried from a mention ` +
+      `(${redact(errorDetail(error))}).`,
+    );
+  }
 }

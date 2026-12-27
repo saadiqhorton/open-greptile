@@ -8,7 +8,6 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -19,16 +18,6 @@ const password = 'correct horse battery';
 
 type Reply = { status: number; headers: Record<string, string | string[] | undefined>; body: string };
 
-function freePort() {
-  return new Promise<number>((resolvePort, reject) => {
-    const server = createServer();
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address() as { port: number };
-      server.close(() => resolvePort(port));
-    });
-  });
-}
 
 function call(port: number, path: string, options: { method?: string; headers?: Record<string, string>; body?: string } = {}) {
   return new Promise<Reply>((resolveReply, reject) => {
@@ -50,7 +39,7 @@ function call(port: number, path: string, options: { method?: string; headers?: 
 const spawnedWorkers = new Set<ChildProcess>();
 
 async function startWorker(env: Record<string, string>, reuseDataDir?: string, waitFor: string[] = []) {
-  const port = await freePort();
+  let port = 0;
   const dataDir = reuseDataDir ?? mkdtempSync(join(tmpdir(), 'og-auth-'));
   const child = spawn(process.execPath, ['--experimental-strip-types', 'src/worker/main.ts', '--demo'], {
     env: {
@@ -70,14 +59,19 @@ async function startWorker(env: Record<string, string>, reuseDataDir?: string, w
     const timer = setTimeout(() => reject(new Error(`worker did not start:\n${output}`)), 20_000);
     const onData = (chunk: Buffer) => {
       output += chunk.toString();
-      if (['Review dashboard listening', ...waitFor].every((marker) => output.includes(marker))) {
+      const listening = output.match(/Review dashboard listening on http:\/\/127\.0\.0\.1:(\d+)/);
+      if (listening) port = Number(listening[1]);
+      if (port > 0 && ['Review dashboard listening', ...waitFor].every((marker) => output.includes(marker))) {
         clearTimeout(timer);
         resolveReady();
       }
     };
     child.stdout!.on('data', onData);
     child.stderr!.on('data', onData);
-    child.once('exit', (code) => reject(new Error(`worker exited ${code}:\n${output}`)));
+    child.once('exit', (code) => {
+      clearTimeout(timer);
+      reject(new Error(`worker exited ${code}:\n${output}`));
+    });
   });
   return { port, child, dataDir, output: () => output };
 }

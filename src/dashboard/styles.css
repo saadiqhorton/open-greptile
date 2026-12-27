@@ -1,5 +1,5 @@
-/* Open Greptile dashboard: one dark theme, 4 px radius, hairlines only. No shadows, no gradients, no nested cards.
-   Source of truth: audit/greptile-parity/DESIGN-SYSTEM.md. DM Sans (UI) and Space Mono (code, identifiers, PR
+/* OpenGreptile dashboard: one dark theme, 4 px radius, hairlines only. No shadows, no gradients, no nested cards.
+   Source of truth: the dashboard design system. DM Sans (UI) and Space Mono (code, identifiers, PR
    numbers, paths, counts) are self-hosted from ./fonts. Type scale 11 / 12 / 13 / 14 / 15 / 20 / 32, weights 400 / 500 / 600
    (700 only for mono severity and the confidence score). Every text colour is >= 4.6:1 on every surface it sits on. */
 @font-face { font-family: "DM Sans"; font-style: normal; font-weight: 100 1000; font-display: block; src: url("./fonts/DMSans-100-1000.woff2") format("woff2"); }
@@ -648,7 +648,13 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
 .flowcheck-default-hint { margin: -6px 0 0; }
 .repo-settings .flowcheck-toggle { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 13px; }
 .flowcheck-toggle input { min-height: 0; margin: 0; }
+.summary-section-controls { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; min-width: 0; }
+.rules-item { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--r); }
+.rules-item legend { padding: 0 4px; color: var(--text); font-size: 12px; font-weight: 600; }
+.rules-item-actions, .rules-editor-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
 .repo-settings label input:not([type="checkbox"]) { width: 100%; min-width: 0; }
+.repo-settings label.review-settings-wide { grid-column: 1 / -1; }
+.repo-settings label textarea { width: 100%; min-width: 0; resize: vertical; }
 .flowcheck-sandbox-values { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .flowcheck-sandbox-values dd[data-state="ready"] { color: var(--ok); }
 .flowcheck-sandbox-values dd[data-state="failed"] { color: var(--err); }
@@ -684,7 +690,7 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
 #settings-rule-tester .policy-tester select { max-width: 440px; }
 
 @container (max-width: 390px) {
-  .repo-settings, .flowcheck-settings { grid-template-columns: minmax(0, 1fr); }
+  .repo-settings, .flowcheck-settings, .summary-section-controls, .rules-item { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Empty, selection and first-run states */

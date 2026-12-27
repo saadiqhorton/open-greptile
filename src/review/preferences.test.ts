@@ -59,6 +59,8 @@ describe("derivePreferences (T03)", () => {
     expect(derived).toEqual([
       { key: "area:lib", statement: "Keep reviewing lib changes closely", evidence: 2 },
       { key: "area:src", statement: "Skip src changes unless they are clearly needed", evidence: -2 },
+      // A thumbs-down also stops that comment pattern being raised again (LEARN-2).
+      { key: "pattern:nit", statement: 'Do not raise comments like "Nit" unless they are P0', evidence: -2 },
     ]);
   });
 

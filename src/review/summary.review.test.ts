@@ -27,7 +27,7 @@ function fixture(config?: object) {
   git("init", "--quiet");
   write("src/queue.ts", "export function enqueue(id: string) {\n  return id;\n}\n");
   write("src/charge.ts", "export function charge(key: string) {\n  return key;\n}\n");
-  if (config) write(".greptile/config.json", JSON.stringify(config));
+  if (config) write(".opengreptile/config.json", JSON.stringify(config));
   git("add", ".");
   git("commit", "--quiet", "-m", "base");
   const base = git("rev-parse", "HEAD");

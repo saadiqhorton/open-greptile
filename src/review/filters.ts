@@ -1,7 +1,7 @@
 /**
  * Per-pull-request filters (P2-03).
  *
- * `.greptile/config.json` can skip a pull request before any review work. The
+ * `.opengreptile/config.json` can skip a pull request before any review work. The
  * patterns follow the same shape as `ignorePatterns`: a match means "do not
  * review", `*` and `?` are wildcards, and a leading `!` re-includes a value that
  * an earlier pattern skipped. The last matching pattern in a field wins.
@@ -10,6 +10,15 @@
  * matching is case-sensitive, the way `.gitignore` is on Linux.
  */
 export type FilterField = "labels" | "authors" | "baseBranches" | "title" | "description";
+
+/**
+ * The list filters from the top-level contract keys (`disabledLabels`, `labels`,
+ * `excludeAuthors`, ...). They are evaluated by `matchListFilters` in policy.ts,
+ * which owns their defaults and case-insensitive matching.
+ */
+export type ListFilterField =
+  | "disabledLabels" | "includeLabels" | "excludeAuthors" | "includeAuthors"
+  | "excludeBranches" | "includeBranches" | "ignoreKeywords" | "includeKeywords";
 
 export interface PullRequestFacts {
   labels?: string[];
@@ -22,7 +31,7 @@ export interface PullRequestFacts {
 export type FilterPatterns = Partial<Record<FilterField, string[]>>;
 
 export interface MatchedFilter {
-  field: FilterField;
+  field: FilterField | ListFilterField;
   /** The pattern that decided the skip, including a leading `!` when it was involved. */
   pattern: string;
   /** The label, author, branch, title or description that matched. */
@@ -86,12 +95,20 @@ export function matchFilter(patterns: FilterPatterns | undefined, facts: PullReq
 
 /** The dashboard line: which rule skipped the pull request. */
 export function filterReason(match: MatchedFilter) {
-  const label = {
+  const labels = {
     labels: "label",
     authors: "author",
     baseBranches: "base branch",
     title: "title",
     description: "description",
-  }[match.field];
-  return `${label}: ${match.pattern}`;
+    disabledLabels: "excluded label",
+    includeLabels: "label not included",
+    excludeAuthors: "excluded author",
+    includeAuthors: "author not included",
+    excludeBranches: "excluded base branch",
+    includeBranches: "base branch not included",
+    ignoreKeywords: "ignored keyword",
+    includeKeywords: "keyword not included",
+  } satisfies Record<FilterField | ListFilterField, string>;
+  return `${labels[match.field]}: ${match.pattern}`;
 }

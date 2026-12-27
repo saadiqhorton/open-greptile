@@ -5,6 +5,7 @@ import { githubUrl, update } from "../api";
 import type { Job } from "../api";
 import { jobOutcome, shortTime } from "../format";
 import type { ReviewTab } from "../location";
+import type { FlowSelection } from "../flow-viewer-state";
 import { ReviewDetail } from "./ReviewDetail";
 import { PanelResize, usePanelWidth } from "./PanelResize";
 
@@ -17,6 +18,8 @@ interface ReviewTableProps {
   /** The file and line a deep link asks the diff tab to open. */
   file?: string;
   line?: number;
+  flowSelection?: FlowSelection;
+  onFlowSelectionChange: (selection: FlowSelection) => void;
   onSelect: (id: string, mode?: "push" | "replace") => void;
   onTabChange: (tab: ReviewTab) => void;
   onOpenFinding: (review: string, file: string, line?: number) => void;
@@ -47,7 +50,7 @@ export function BoardSkeleton() {
   );
 }
 
-export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSelect, onTabChange, onOpenFinding, resolving, hasMore, loadingMore, onLoadMore, windowLimit, onConnect }: ReviewTableProps) {
+export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, flowSelection, onFlowSelectionChange, onSelect, onTabChange, onOpenFinding, resolving, hasMore, loadingMore, onLoadMore, windowLimit, onConnect }: ReviewTableProps) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "attention" | "active" | "clean">("all");
   const [pullFilter, setPullFilter] = useState<"open" | "closed">("open");
@@ -270,7 +273,7 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSele
       </aside>
       <PanelResize panelId="inbox-column" label="Resize review inbox" min={220} max={560} fraction={0.48} onResize={inboxPanel.resize} />
       <div className="review-pane" ref={paneRef} role="region" aria-label="Selected pull request">
-        {selected ? <ReviewDetail key={selected.id} job={selected} refresh={refresh} tab={tab} onTabChange={onTabChange} file={file} line={line} onOpenFinding={onOpenFinding} /> : <div className="review-select-state"><h3>Select a pull request</h3><p>Choose a review from the list to see its readiness, findings, code tour and chat.</p></div>}
+        {selected ? <ReviewDetail key={selected.id} job={selected} refresh={refresh} tab={tab} onTabChange={onTabChange} file={file} line={line} flowSelection={flowSelection} onFlowSelectionChange={onFlowSelectionChange} onOpenFinding={onOpenFinding} /> : <div className="review-select-state"><h3>Select a pull request</h3><p>Choose a review from the list to see its readiness, findings, code tour and chat.</p></div>}
       </div>
     </section>
   );

@@ -1,6 +1,11 @@
 #!/bin/sh
 set -eu
 
+# In driver mode stdout carries only replies, so everything printed here goes to stderr.
+if [ "${FLOWCHECK_MODE:-}" = "driver" ]; then
+  exec 3>&1 1>&2
+fi
+
 # Optional virtual display for desktop flows (xdotool and ImageMagick import).
 if [ "${FLOWCHECK_DESKTOP:-0}" = "1" ]; then
   mkdir -p /tmp/.X11-unix
@@ -44,6 +49,10 @@ unset TS_AUTHKEY
 if [ "$ts_rc" -ne 0 ]; then
   echo "flowcheck: tailscale up failed" >&2
   exit "$ts_rc"
+fi
+
+if [ "${FLOWCHECK_MODE:-}" = "driver" ]; then
+  exec node /opt/flowcheck/driver.mjs 1>&3 3>&-
 fi
 
 exec node /opt/flowcheck/run-flow.mjs "$@"

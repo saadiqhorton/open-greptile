@@ -1,59 +1,121 @@
 import { parseArgs } from 'node:util';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { homedir } from 'node:os';
 import { dataDir, getProvider, defaultProvider } from './config.ts';
 import { join, resolve } from 'node:path';
 import { parseReviewBatchChars, parseReviewBatchWorkers } from './config-schema.ts';
 import { runReview } from '../review/index.ts';
+import { loginCommand, logoutCommand, whoamiCommand } from './cli/auth.ts';
+import type { CliCommand, CliContext } from './cli/context.ts';
+import { formatReview, parseFormatFlags } from './cli/format.ts';
+import { readSettings, settingsCommand, type SavedSettings } from './cli/settings.ts';
 
-const { values } = parseArgs({
-  options: {
-    base: { type: 'string' }, head: { type: 'string', default: 'HEAD' },
-    repo: { type: 'string', default: '.' }, json: { type: 'boolean' },
-    agent: { type: 'boolean' }, extras: { type: 'boolean' }, 'durable-preview': { type: 'boolean' },
-    'durable-generation': { type: 'string', default: '1' }, help: { type: 'boolean' },
-  },
-});
+// Exit codes: 0 = review completed, 1 = review failed or incomplete, 2 = usage error.
+const EXIT_INCOMPLETE = 1;
+const EXIT_USAGE = 2;
 
-if (values.help || !values.base) {
-  console.log('Usage: npm run review -- --base <ref> [--head HEAD] [--repo .] [--json | --agent] [--extras] [--durable-preview [--durable-generation 1]]');
-  process.exitCode = values.help ? 0 : 2;
+const context: CliContext = {
+  env: process.env,
+  configDir: process.env.OPENGREPTILE_CONFIG_DIR || join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'opengreptile'),
+  stdout: (text) => process.stdout.write(text),
+  stderr: (text) => process.stderr.write(text),
+  fetch,
+  isTTY: process.stdout.isTTY === true,
+};
+
+const commands: Record<string, CliCommand> = {
+  settings: settingsCommand,
+  login: loginCommand,
+  logout: logoutCommand,
+  whoami: whoamiCommand,
+};
+
+const [command = '', ...commandArgs] = process.argv.slice(2);
+if (Object.hasOwn(commands, command)) {
+  process.exitCode = await commands[command]!(commandArgs, context);
 } else {
+  // `review` is optional, so `npm run review -- --base main` keeps working.
+  await review(command === 'review' ? commandArgs : process.argv.slice(2));
+}
+
+async function review(argv: string[]): Promise<void> {
+  let saved: SavedSettings;
   try {
-    const gitArgs = ['rev-parse', '--verify', '--end-of-options'];
-    const sha = (ref: string) => execFileSync('git', [...gitArgs, ref + '^{commit}'], { cwd: values.repo, encoding: 'utf8' }).trim();
-    const head = sha(values.head);
-    const base = execFileSync('git', ['merge-base', sha(values.base), head], { cwd: values.repo, encoding: 'utf8' }).trim();
-    const provider = getProvider(defaultProvider);
-    const durablePreview = values['durable-preview'] === true && defaultProvider === 'opencode' && process.env.OPENCODE_PLAN === 'go';
-    const generation = Number(values['durable-generation']);
-    if (durablePreview && (!Number.isSafeInteger(generation) || generation < 1)) {
-      throw new Error('Invalid durable generation');
-    }
-    // The same batching the worker uses, so a local run takes as long as a real review.
-    const result = await runReview({
-      base, head, repositoryPath: values.repo, provider,
-      ...(durablePreview ? {
-        durable: {
-          storageRoot: join(dataDir, 'durable-reviews'),
-          scope: JSON.stringify(['cli', resolve(values.repo)]),
-          generation,
-        },
-      } : {}),
-      extras: values.extras,
-      batchConcurrency: parseReviewBatchWorkers(process.env.REVIEW_BATCH_WORKERS),
-      batchChars: parseReviewBatchChars(process.env.REVIEW_BATCH_CHARS),
-    });
-    if (values.json) {
-      console.log(JSON.stringify(result, null, 2));
-    } else {
-      console.log(values.agent ? 'Review these findings and propose patches for maintainer approval.' : result.summary);
-      for (const finding of [...result.findings, ...result.outsideDiff]) {
-        console.log(`\n${finding.path}:${finding.line} [${finding.severity}] ${finding.title}\n${finding.body}`);
-        if (finding.suggestion) console.log(finding.suggestion);
-      }
-    }
+    saved = readSettings(context.configDir);
   } catch {
+    console.error(`The settings file in ${context.configDir} is invalid. Fix or remove settings.json.`);
+    process.exitCode = 1;
+    return;
+  }
+  const format = parseFormatFlags(argv, saved, context);
+  if ('error' in format) {
+    console.error(format.error);
+    process.exitCode = EXIT_USAGE;
+    return;
+  }
+  const { values } = parseArgs({
+    args: format.rest,
+    options: {
+      base: { type: 'string' }, head: { type: 'string' },
+      repo: { type: 'string', default: '.' }, extras: { type: 'boolean' }, 'durable-preview': { type: 'boolean' },
+      'durable-generation': { type: 'string', default: '1' }, help: { type: 'boolean' },
+    },
+  });
+
+  // `git symbolic-ref -q HEAD` exits 1 only when HEAD is detached; other failures are left to the review.
+  const symbolic = spawnSync('git', ['symbolic-ref', '-q', 'HEAD'], { cwd: values.repo, encoding: 'utf8' });
+  const detachedHead = symbolic.status === 1;
+  // The default --head is the current branch; an explicit --head must name a local branch.
+  const currentBranch = symbolic.status === 0 ? symbolic.stdout.trim().replace(/^refs\/heads\//, '') : undefined;
+  const head = values.head ?? currentBranch;
+
+  if (values.help || !values.base) {
+    console.log('Usage: npm run review -- --base <ref> [--head <branch>] [--repo .] [--json | --agent | --text] [--color | --no-color] [--context 0-60] [--layout comments|diff] [--width 40-240] [--extras] [--durable-preview [--durable-generation 1]]\n       npm run review -- settings|login|logout|whoami ...');
+    process.exitCode = values.help ? 0 : EXIT_USAGE;
+  } else if (values.head === undefined && detachedHead) {
+    console.error('HEAD is detached. Pass --head <branch> to review a named branch.');
+    process.exitCode = EXIT_USAGE;
+  } else if (head === undefined) {
     console.error('Review failed. Check the Git references and worker provider configuration.');
     process.exitCode = 1;
+  } else if (spawnSync('git', ['show-ref', '--verify', '--quiet', `refs/heads/${head}`], { cwd: values.repo }).status === 1) {
+    console.error(`--head must name a local branch, like feature/login. "${head}" is not a local branch; SHAs, remote refs and detached HEAD are rejected.`);
+    process.exitCode = EXIT_USAGE;
+  } else {
+    try {
+      const gitArgs = ['rev-parse', '--verify', '--end-of-options'];
+      const sha = (ref: string) => execFileSync('git', [...gitArgs, ref + '^{commit}'], { cwd: values.repo, encoding: 'utf8' }).trim();
+      const headSha = sha(`refs/heads/${head}`);
+      const base = execFileSync('git', ['merge-base', sha(values.base), headSha], { cwd: values.repo, encoding: 'utf8' }).trim();
+      const provider = getProvider(defaultProvider);
+      const durablePreview = values['durable-preview'] === true && defaultProvider === 'opencode' && process.env.OPENCODE_PLAN === 'go';
+      const generation = Number(values['durable-generation']);
+      if (durablePreview && (!Number.isSafeInteger(generation) || generation < 1)) {
+        throw new Error('Invalid durable generation');
+      }
+      // The same batching the worker uses, so a local run takes as long as a real review.
+      const result = await runReview({
+        base, head: headSha, repositoryPath: values.repo, provider,
+        ...(durablePreview ? {
+          durable: {
+            storageRoot: join(dataDir, 'durable-reviews'),
+            scope: JSON.stringify(['cli', resolve(values.repo)]),
+            generation,
+          },
+        } : {}),
+        extras: values.extras,
+        batchConcurrency: parseReviewBatchWorkers(process.env.REVIEW_BATCH_WORKERS),
+        batchChars: parseReviewBatchChars(process.env.REVIEW_BATCH_CHARS),
+      });
+      context.stdout(formatReview(result, format.options));
+      if (result.verdict === 'incomplete') {
+        // The review ran, but some coverage is missing; a nonzero exit marks the run incomplete.
+        console.error('Review incomplete: some changed files were not fully reviewed.');
+        process.exitCode = EXIT_INCOMPLETE;
+      }
+    } catch {
+      console.error('Review failed. Check the Git references and worker provider configuration.');
+      process.exitCode = 1;
+    }
   }
 }

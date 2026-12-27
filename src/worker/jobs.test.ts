@@ -28,9 +28,12 @@ const mocks = vi.hoisted(() => ({
   isPreferenceKeyManual: vi.fn(),
   purgeReviewsBefore: vi.fn(),
   getWorkerSetting: vi.fn(),
+  flowcheck: vi.fn(),
+  eventFor: vi.fn(),
 }));
 vi.mock('node:fs', () => ({ mkdirSync: vi.fn() }));
 vi.mock('./config.ts', () => ({ dataDir: '/tmp', getProvider: vi.fn() }));
+vi.mock('./api-v1/rules-store.ts', async (importOriginal) => ({ ...await importOriginal<typeof import('./api-v1/rules-store.ts')>(), listStoredRules: () => [] }));
 vi.mock('./remote.ts', () => ({ request: mocks.request }));
 vi.mock('./github.ts', () => ({
   publishReview: mocks.publish,
@@ -38,6 +41,7 @@ vi.mock('./github.ts', () => ({
   reportReviewCheck: mocks.reportCheck,
   supersedeReviewCheckFor: mocks.supersedeCheck,
   answerThread: mocks.answerThread,
+  reactToPull: vi.fn(async () => {}),
   fetchRepository: mocks.fetch,
   WorkerError: class extends Error {
     code: string;
@@ -53,6 +57,8 @@ vi.mock('./store.ts', () => ({
   getKnowledge: () => 'Private repo rule',
   reviewFeedback: () => [],
   settingsFor: mocks.settings,
+  reviewDefaults: () => [],
+  priorReviewCount: () => 0,
   saveReview: mocks.save,
   saveBadge: mocks.saveBadge,
   saveTimings: mocks.timings,
@@ -81,6 +87,10 @@ vi.mock('../review/index.ts', () => ({
   reviewPreflight: mocks.preflight,
   ReviewEngineError: class extends Error {},
 }));
+vi.mock('./flowcheck-hook.ts', () => ({ runFlowcheckForJob: mocks.flowcheck }));
+vi.mock('./flowcheck-service.ts', () => ({
+  getFlowcheckService: () => ({ eventFor: mocks.eventFor }),
+}));
 
 import { cancelActiveReviewForPull, processJob, reviewProgress } from './jobs.ts';
 import { liveModelKey, liveModelSnapshot } from './live-model.ts';
@@ -108,7 +118,7 @@ beforeEach(() => {
   delete process.env.OPENCODE_PLAN;
   mocks.settings.mockReturnValue({ provider: 'ollama', mode: 'preview' });
   mocks.fetch.mockResolvedValue({
-    repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
+    repositoryPath: '/tmp/private', base: '0'.repeat(40), policyRef: '2'.repeat(40), head: job.head,
     previousDiscussion: { unresolved: [], feedback: [], findings: [], readFailed: false },
     facts: { labels: ['wip'], author: 'octocat', baseBranch: 'main', title: 'Fix the total', description: 'Body', draft: false },
   });
@@ -117,6 +127,10 @@ beforeEach(() => {
     diff: { files: [{ path: 'src/private.ts', status: 'M', additions: 1, deletions: 1, patch: 'diff --git a/src/private.ts b/src/private.ts\n+private diff line that must stay local' }], skipped: 0 },
   });
   mocks.request.mockResolvedValue({ ok: true });
+  mocks.flowcheck.mockResolvedValue({
+    flowcheckStatus: 'passed', flowcheckFlowCount: 2, flowcheckPassedCount: 2,
+  });
+  mocks.eventFor.mockReturnValue('synchronize');
   mocks.publish.mockResolvedValue(12);
   mocks.preflight.mockResolvedValue(undefined);
   // Memory: no prior findings, no learned preferences, no retention override.
@@ -152,21 +166,31 @@ describe('worker and coordinator boundary', () => {
       findings: [finding],
       // The reviewed diff is stored on the worker so the dashboard can show it (P1-01).
       diff: expect.objectContaining({ files: [expect.objectContaining({ path: 'src/private.ts', status: 'M' })] }),
-    }));
+    }), { repo: 'acme/app', number: 42 });
     expect(mocks.saveBadge).toHaveBeenCalledWith('acme', 'app', 42, { verdict: 'findings', findings: 1, highest: 'P1' });
     expect(mocks.publish).not.toHaveBeenCalled();
-    expect(mocks.request.mock.calls).toEqual([
-      ['renew', { id: 'job', lease: 'lease' }],
-      ['finish', {
-        id: 'job', lease: 'lease', status: 'completed', findingCount: 1,
-        severityCounts: { p0: 0, p1: 1, p2: 0 }, reviewId: undefined,
-      }],
+    const finish = mocks.request.mock.calls.find(([route]) => route === 'finish')?.[1];
+    expect(finish).toMatchObject({
+      id: 'job', lease: 'lease', status: 'completed', findingCount: 1,
+      severityCounts: { p0: 0, p1: 1, p2: 0 }, reviewId: undefined,
+    });
+    // Only the explicit metadata contract may cross this privacy boundary.
+    expect(Object.keys(finish).sort()).toEqual([
+      'findingCount', 'flowcheckFlowCount', 'flowcheckPassedCount', 'flowcheckStatus',
+      'id', 'lease', 'reviewId', 'severityCounts', 'status',
     ]);
     // No patch, source line or finding text crosses to the coordinator, not even inside a summary.
     const coordinatorTraffic = JSON.stringify(mocks.request.mock.calls);
     expect(coordinatorTraffic).not.toContain('private diff line');
     expect(coordinatorTraffic).not.toContain('diff --git');
     expect(coordinatorTraffic).not.toContain('src/private.ts');
+  });
+
+
+  it('does not let Flowcheck failure fail the review', async () => {
+    mocks.flowcheck.mockRejectedValue(new Error('Flowcheck failed'));
+    await processJob(job);
+    expect(mocks.request).toHaveBeenLastCalledWith('finish', expect.objectContaining({ status: 'completed' }));
   });
 
   it('keeps clean automatic PRs quiet and reports a completed job', async () => {
@@ -330,7 +354,7 @@ describe('worker and coordinator boundary', () => {
     expect(mocks.syncDescription).not.toHaveBeenCalled();
     expect(mocks.request).toHaveBeenLastCalledWith('finish', expect.objectContaining({ status: 'completed', reviewId: undefined }));
     // The stored review is marked so the worker refuses to publish it later.
-    expect(mocks.save).toHaveBeenCalledWith('job:1', expect.objectContaining({ durablePreview: true }));
+    expect(mocks.save).toHaveBeenCalledWith('job:1', expect.objectContaining({ durablePreview: true }), undefined);
     // The durable run never rebuilds the semantic index.
     expect(mocks.semanticIndex).not.toHaveBeenCalled();
     // Private content still never crosses to the coordinator.
@@ -391,7 +415,7 @@ describe('durable memory wiring', () => {
 
   it('persists a resolved thread as addressed', async () => {
     mocks.fetch.mockResolvedValue({
-      repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), policyRef: '2'.repeat(40), head: job.head,
       previousDiscussion: priorDiscussion({ resolved: true }),
       facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
     });
@@ -404,7 +428,7 @@ describe('durable memory wiring', () => {
 
   it('persists a moved line on an unresolved thread as outdated, not open', async () => {
     mocks.fetch.mockResolvedValue({
-      repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), policyRef: '2'.repeat(40), head: job.head,
       previousDiscussion: priorDiscussion({ resolved: false, lineChanged: true }),
       facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
     });
@@ -455,7 +479,7 @@ describe('durable memory wiring', () => {
     // An addressed finding on src/orders.ts derives `area:src` as "keep reviewing",
     // but the maintainer rewrote that statement; their wording must survive.
     mocks.fetch.mockResolvedValue({
-      repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), policyRef: '2'.repeat(40), head: job.head,
       previousDiscussion: priorDiscussion({ resolved: true }),
       facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
     });
@@ -477,7 +501,7 @@ describe('durable memory wiring', () => {
 
   it('does not derive back a preference whose manual row a maintainer deleted', async () => {
     mocks.fetch.mockResolvedValue({
-      repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), policyRef: '2'.repeat(40), head: job.head,
       previousDiscussion: priorDiscussion({ resolved: true }),
       facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
     });
@@ -497,7 +521,7 @@ describe('durable memory wiring', () => {
 
   it('drops the pending row for a finding once its discussion URL arrives', async () => {
     mocks.fetch.mockResolvedValue({
-      repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), policyRef: '2'.repeat(40), head: job.head,
       previousDiscussion: priorDiscussion({ resolved: true }),
       facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
     });
@@ -530,7 +554,7 @@ describe('durable memory wiring', () => {
     // The query threw, so the empty lists say nothing about the pull request's
     // real findings; the comments are still on GitHub.
     mocks.fetch.mockResolvedValue({
-      repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), policyRef: '2'.repeat(40), head: job.head,
       previousDiscussion: { unresolved: [], feedback: [], findings: [], readFailed: true },
       facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
     });

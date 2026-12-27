@@ -6,6 +6,7 @@ import { dateFormat } from "../format";
 import { snippetRows, languageForPath } from "../diff";
 import { useHotkeys } from "../hotkeys";
 import type { ReviewTab } from "../location";
+import type { FlowSelection } from "../flow-viewer-state";
 import { CodeTour } from "./CodeTour";
 import { DiffViewer } from "./DiffViewer";
 import { FindingCard } from "./FindingCard";
@@ -24,9 +25,10 @@ const reviewTabs = [
   ["diff", "Code"],
   ["tour", "Tour"],
   ["chat", "Chat"],
+  ["flowcheck", "Flowcheck"],
 ] as const;
 
-export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setActiveTab, file, line, onOpenFinding }: {
+export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setActiveTab, file, line, flowSelection, onFlowSelectionChange, onOpenFinding }: {
   job: Job;
   refresh: () => Promise<void>;
   tab: ReviewTab;
@@ -34,6 +36,8 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
   /** The file and line the URL deep-links to on the diff tab. */
   file?: string;
   line?: number;
+  flowSelection?: FlowSelection;
+  onFlowSelectionChange?: (selection: FlowSelection) => void;
   onOpenFinding: (review: string, file: string, line?: number) => void;
 }) {
   const [review, setReview] = useState<Review>();
@@ -155,7 +159,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
   const allFindings = review ? [...review.findings, ...(review.outsideDiff ?? [])] : [];
   const inlineCount = review?.findings.length ?? 0;
   const verdicts: Record<string, string> = { clean: "No issues found", findings: "Findings to review", incomplete: "Incomplete review" };
-  const baseTabs = review ? reviewTabs : reviewTabs.slice(0, 1);
+  const baseTabs: ReadonlyArray<readonly [ReviewTab, string]> = review ? reviewTabs : [reviewTabs[0], reviewTabs[5]];
   const tabs: ReadonlyArray<readonly [ReviewTab, string]> = job.status === "running"
     ? [...baseTabs, ["live", "Live"] as const]
     : baseTabs;
@@ -249,7 +253,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
           {job.status === "failed" && job.failureReason && <p className="message error-message" role="alert">{job.failureReason}. Fix the configuration and rerun; <code>npm run doctor</code> checks every setting this worker needs.</p>}
           {review?.durablePreview && <p className="message" role="status">Pi Durable preview. Publishing is disabled for this review.</p>}
           {job.status === "cancelled" && <p className="message" role="status">Review stopped because this pull request was {job.pullState === "merged" ? "merged" : "closed"}.</p>}
-          {job.status === "filtered" && <p className="message" role="status"><span className="badge" data-tone="neutral">Filtered</span>{" "}Not reviewed · {job.filterReason ?? "a review filter matched"}. Change <code>.greptile/config.json</code> and rerun to review this pull request.</p>}
+          {job.status === "filtered" && <p className="message" role="status"><span className="badge" data-tone="neutral">Filtered</span>{" "}Not reviewed · {job.filterReason ?? "a review filter matched"}. Change <code>.opengreptile/config.json</code> and rerun to review this pull request.</p>}
         </div>
         <div className="detail-actions">
           <a className="button" href={githubUrl(job)} target="_blank" rel="noreferrer">Open PR <span aria-hidden="true">↗</span></a>
@@ -275,6 +279,16 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
         ))}
       </div>
       <ReviewOverview job={job} status={mergeStatus} hidden={visibleTab !== "overview"} onOpenLive={() => setActiveTab("live")} />
+      {job.flowcheckStatus && (
+        <p className="review-evidence" hidden={visibleTab !== "overview"}>
+          Flowcheck {job.flowcheckStatus}
+          {job.flowcheckFlowCount !== undefined && <> · {job.flowcheckPassedCount ?? 0} of {job.flowcheckFlowCount} flows passed</>}
+          {" "}<button className="button" type="button" onClick={() => setActiveTab("flowcheck")}>View Flowcheck</button>
+        </p>
+      )}
+      <section className="review-tab-panel" id={`flowcheck-panel-${job.id}`} role="tabpanel" aria-labelledby={`flowcheck-tab-${job.id}`} tabIndex={0} hidden={visibleTab !== "flowcheck"}>
+        <FlowcheckPanel owner={job.owner} repo={job.repo} number={job.number} head={job.head} flowSelection={flowSelection} onFlowSelectionChange={onFlowSelectionChange} />
+      </section>
       {job.status === "running" && (
         <section className="review-tab-panel live-panel" id={`live-panel-${job.id}`} role="tabpanel" aria-labelledby={`live-tab-${job.id}`} tabIndex={0} hidden={visibleTab !== "live"}>
           <LiveReviewPanel job={job} />
@@ -312,7 +326,6 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
               ))}
             </ul>
             <ReviewExtras review={review} />
-            <FlowcheckPanel owner={job.owner} repo={job.repo} number={job.number} head={job.head} />
           </section>
           <section className="diff-panel" id={`diff-panel-${job.id}`} role="tabpanel" aria-labelledby={`diff-tab-${job.id}`} tabIndex={0} hidden={activeTab !== "diff"}>
             {diffError && <p className="message error-message" role="alert">{diffError}</p>}

@@ -2,7 +2,13 @@ import http from 'node:http';
 import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { type EgressProxy, startEgressProxy } from './egress.ts';
+import {
+  type EgressProxy,
+  READY_LINE,
+  parseAllowedDomains,
+  startEgressProxy,
+  startEgressProxyCli,
+} from '../../../docker/flowcheck/egress-proxy.mjs';
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -166,5 +172,77 @@ describe('startEgressProxy', () => {
     await expect(proxy.close()).resolves.toBeUndefined();
     await tunnelClosed;
     await expect(getThroughProxy(proxy.port, 'http://127.0.0.1/')).rejects.toThrow();
+  });
+});
+
+describe('parseAllowedDomains', () => {
+  it('accepts a JSON array of hostnames and wildcards', () => {
+    expect(parseAllowedDomains('["127.0.0.1","*.example.com"]')).toEqual([
+      '127.0.0.1',
+      '*.example.com',
+    ]);
+  });
+
+  it('rejects a missing, empty, malformed or non-array value', () => {
+    expect(() => parseAllowedDomains(undefined)).toThrow();
+    expect(() => parseAllowedDomains('')).toThrow();
+    expect(() => parseAllowedDomains('not json')).toThrow();
+    expect(() => parseAllowedDomains('{"a":1}')).toThrow();
+    expect(() => parseAllowedDomains('[]')).toThrow();
+  });
+
+  it('rejects entries that are not bare hostnames', () => {
+    expect(() => parseAllowedDomains('["example.com/path"]')).toThrow();
+    expect(() => parseAllowedDomains('["example.com:443"]')).toThrow();
+    expect(() => parseAllowedDomains('[""]')).toThrow();
+    expect(() => parseAllowedDomains('[42]')).toThrow();
+  });
+});
+
+describe('startEgressProxyCli', () => {
+  function captureStdout(): { writes: string[]; stream: { write(chunk: string): boolean } } {
+    const writes: string[] = [];
+    return {
+      writes,
+      stream: {
+        write(chunk: string): boolean {
+          writes.push(chunk);
+          return true;
+        },
+      },
+    };
+  }
+
+  it('prints the ready line only after the proxy is listening', async () => {
+    const { writes, stream } = captureStdout();
+    const proxy = await startEgressProxyCli({
+      env: { FLOWCHECK_ALLOWED_DOMAINS: '["127.0.0.1"]' },
+      host: '127.0.0.1',
+      port: 0,
+      stdout: stream,
+    });
+    cleanups.push(() => proxy.close());
+
+    expect(writes).toEqual([`${READY_LINE}\n`]);
+    expect(proxy.port).toBeGreaterThan(0);
+    // The line is a readiness signal: the proxy is already serving when it is written.
+    const reply = await getThroughProxy(proxy.port, 'http://example.com/');
+    expect(reply.status).toBe(403);
+  });
+
+  it('rejects an invalid allowlist without printing the ready line', async () => {
+    const { writes, stream } = captureStdout();
+    await expect(
+      startEgressProxyCli({ env: {}, host: '127.0.0.1', port: 0, stdout: stream }),
+    ).rejects.toThrow();
+    await expect(
+      startEgressProxyCli({
+        env: { FLOWCHECK_ALLOWED_DOMAINS: '[]' },
+        host: '127.0.0.1',
+        port: 0,
+        stdout: stream,
+      }),
+    ).rejects.toThrow();
+    expect(writes).toEqual([]);
   });
 });

@@ -1,22 +1,27 @@
 import { z } from 'zod';
 import { dataDir, defaultProvider, getProvider, mode } from './config.ts';
 import { join } from 'node:path';
-import { answerThread, fetchRepository, publishReview, reportReviewCheck, supersedeReviewCheckFor, syncSummaryDescription, WorkerError } from './github.ts';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { answerThread, autoApproveReview, fetchRepository, postSkipComment, publishReview, reactToPull, reportReviewCheck, supersedeReviewCheckFor, syncSummaryDescription, WorkerError } from './github.ts';
 import { request } from './remote.ts';
 import {
   getKnowledge, clearFailureReason, clearFilterReason, deleteFindingStatesByPrefix, getWorkerSetting, isPreferenceKeyManual,
   listFindingStates, listPreferences, purgeReviewsBefore, reviewFeedback, saveBadge, saveFailureReason, saveFilterReason,
-  saveFindingStates, saveOverview, savePreferences, saveReview, settingsFor,
+  saveFindingStates, saveOverview, savePreferences, priorReviewCount, saveReview, settingsFor, reviewDefaults,
 } from './store.ts';
 import { errorDetail, redact } from './redact.ts';
+import { activeRulesFor } from './api-v1/rules.ts';
+import { listStoredRules } from './api-v1/rules-store.ts';
 import { recordReviewTimings, stageTimer } from './timings.ts';
 import { badgeFacts } from './badge.ts';
 import { runFlowcheckForJob, type FlowcheckHookResult } from './flowcheck-hook.ts';
+import { getFlowcheckService } from './flowcheck-service.ts';
 import { keywordIndexPath, semanticRetriever, snapshotKey, updateSemanticIndex } from './semantic.ts';
 import { ReviewEngineError, reviewPreflight, runReview } from '../review/index.ts';
 import { severityCounts as countSeverities } from '../review/severity.ts';
 import { repoKey, type FindingState, type Job, type LearnedPreference, type PriorFinding, type ReviewProgress, type ReviewStageName, type StoredReview } from './types.ts';
-import { derivePreferences, type DerivedPreference } from '../review/preferences.ts';
+import { derivePreferences, isRederivedKey, learnedSuppression, withoutSuppressed, type DerivedPreference } from '../review/preferences.ts';
 import { retentionDays } from '../review/durable-retention.ts';
 import { appendLiveModelText, clearLiveModel, recordLiveModelActivity, setLiveModelStage, startLiveModel, updateLiveModelBatchProgress, updateLiveModelReviewerProgress } from './live-model.ts';
 import { parseReviewBatchChars, parseReviewBatchWorkers } from './config-schema.ts';
@@ -27,6 +32,18 @@ const relatedRepositories = relatedSchema.parse(JSON.parse(process.env.REVIEW_RE
 
 export const runKey = (job: Job) => `${job.id}:${job.generation}`;
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+const git = promisify(execFile);
+/** The reviewed head's link and full message, read from the worker's clone. A missing message leaves an empty one. */
+async function reviewedCommit(repositoryPath: string, job: Job, signal: AbortSignal) {
+  const url = `https://github.com/${job.owner}/${job.repo}/commit/${job.head}`;
+  const message = await git('git', ['-C', repositoryPath, 'log', '-1', '--format=%B', job.head], { signal })
+    .then(({ stdout }) => stdout.trim())
+    .catch(() => '');
+  return { sha: job.head, url, message };
+}
+/** The coordinator's attempt ceiling (`maxAttempts` in convex/jobs.ts): a retry from the last attempt is recorded as failed. */
+const maxReviewAttempts = 5;
 
 // Keep the coordinator's diagnostic vocabulary smaller than the worker's.
 // Provider bodies, prompts, and source excerpts never cross this boundary.
@@ -93,7 +110,12 @@ const findingKey = (finding: { path: string; title: string }) => `${finding.path
  * one; a key the maintainer deleted (`removed`) is not derived back at all.
  */
 function mergePreferences(stored: LearnedPreference[], derived: DerivedPreference[], removed: ReadonlySet<string>) {
-  const merged = new Map<string, DerivedPreference & { manual?: true }>(stored.map((preference) => [preference.key, {
+  const derivedKeys = new Set(derived.map(({ key }) => key));
+  // Type and pattern rows are re-derived from the current history on every run, so a stored
+  // one that no longer derives has lapsed (its ignores aged out, or no thumbs-down is left)
+  // and must not keep steering the prompt.
+  const live = stored.filter((preference) => preference.manual || !isRederivedKey(preference.key) || derivedKeys.has(preference.key));
+  const merged = new Map<string, DerivedPreference & { manual?: true }>(live.map((preference) => [preference.key, {
     key: preference.key, statement: preference.statement, evidence: preference.evidence,
     // Only a manual row carries the flag, so a derived write stays flag-free.
     ...(preference.manual ? { manual: true as const } : {}),
@@ -193,6 +215,8 @@ export async function processJob(job: Job) {
     // carries no draft field at all, the intake flag decides, so a draft is never
     // reviewed by accident.
     const draft = facts?.draft === true || (facts?.draft === undefined && job.draft === true);
+    // The check run toggle comes from the base-branch policy, resolved with the snapshot (OUT-22, OUT-35, OUT-47).
+    const statusCheck = snapshot.statusCheck !== false;
     const skipped = await reviewPreflight({
       repositoryPath: snapshot.repositoryPath,
       head: job.head,
@@ -202,6 +226,8 @@ export async function processJob(job: Job) {
       signal: controller.signal,
     });
     if (skipped) {
+      // A status comment on a skipped pull request is optional and only posts when the repository opts in (OUT-23, OUT-36, OUT-48).
+      if (snapshot.statusComments === true) await postSkipComment(job, skipped);
       saveFilterReason(job.id, skipped);
       clearFailureReason(job.id);
       await request('finish', { ...lease, status: 'filtered', draft: job.draft === true });
@@ -209,6 +235,8 @@ export async function processJob(job: Job) {
     }
     // A rerun that no longer matches its filters must not keep the old reason.
     clearFilterReason(job.id);
+    // The eyes reaction marks a review that really runs: a filtered pull request gets no reaction.
+    if (progress.automatic && !job.commentId) await reactToPull(job, 'eyes');
     // Retention runs beside the review and must never fail it: a store problem only logs.
     await purgeExpiredReviews().catch((error) => {
       console.warn(`Old reviews could not be purged (${redact(errorDetail(error))}).`);
@@ -239,7 +267,10 @@ export async function processJob(job: Job) {
     const knowledge = notes ? [{ title: 'Maintainer notes', content: notes }] : [];
     if (feedback.length) knowledge.push({ title: 'Prior review feedback (up/down counts)', content: JSON.stringify(feedback) });
     const stored = listPreferences(repository);
-    const derived = derivePreferences({ findings: listFindingStates(repository), feedback: previousDiscussion.feedback });
+    const preferenceInput = { findings: listFindingStates(repository), feedback: previousDiscussion.feedback };
+    const derived = derivePreferences(preferenceInput);
+    // The same history that derives the statements decides what the bot stops posting.
+    const suppression = learnedSuppression(preferenceInput);
     // A key whose manual row the maintainer deleted stays deleted, however strong
     // the evidence gets; only a manual edit brings it back.
     const removed = new Set(derived.map(({ key }) => key).filter((key) => isPreferenceKeyManual(repository, key)));
@@ -262,8 +293,11 @@ export async function processJob(job: Job) {
     // committing to the model run so a lease lost mid-review is caught here rather
     // than after the work.
     if (durablePreview) await renew();
+    const storedRules = listStoredRules();
     const result = await runReview({
       ...snapshot, provider, signal: controller.signal,
+      settingsDefaults: reviewDefaults(job.owner, job.repo),
+      customRules: (path) => activeRulesFor(job.owner, job.repo, path, storedRules),
       ...(durablePreview ? {
         durable: {
           storageRoot: join(dataDir, 'durable-reviews'),
@@ -294,14 +328,27 @@ export async function processJob(job: Job) {
     beginStage('save');
     const seen = new Set(previousDiscussion.unresolved.map((entry) => `${entry.path}:${entry.title.toLowerCase()}`));
     result.findings = result.findings.filter((entry) => !seen.has(`${entry.path}:${entry.title.toLowerCase()}`));
+    // A learned suppression drops the comments the team has repeatedly ignored or downvoted.
+    // P0 and protected categories are exempt inside withoutSuppressed.
+    const posted = result.findings.length + result.outsideDiff.length;
+    result.findings = withoutSuppressed(result.findings, suppression);
+    result.outsideDiff = withoutSuppressed(result.outsideDiff, suppression);
+    // Nothing left to post must not stay a failing verdict; unreviewed files still make it incomplete.
+    if (result.verdict === 'findings' && posted > 0 && !result.findings.length && !result.outsideDiff.length && !previousDiscussion.unresolved.length) {
+      result.verdict = result.coverage?.some((entry) => entry.kind !== 'reviewed') ? 'incomplete' : 'clean';
+    }
+    // Only a published review counts toward the pull request's `Reviews (N)`; a durable preview is never posted.
+    const reviewed = durablePreview ? undefined : { repo: repoKey(job.owner, job.repo), number: job.number };
     const finalReview: StoredReview = {
       ...result, ...(durablePreview ? { durablePreview: true } : {}),
       unresolved: previousDiscussion.unresolved.map(({ path, title, url }) => ({ path, title, url })), checks,
+      ...(reviewed ? { reviews: priorReviewCount(key, reviewed) + 1 } : {}),
+      commit: await reviewedCommit(snapshot.repositoryPath, job, controller.signal),
     };
     // As above: the interval heartbeat may not have fired since the review began,
     // so renew immediately before the save rather than trusting a stale lease.
     await renew();
-    saveReview(key, finalReview);
+    saveReview(key, finalReview, reviewed);
     // After the save the review's own findings are what this run posts. Their
     // discussion URLs do not exist until GitHub accepts the review, so each row is
     // keyed by the pull request and the finding's own heading (`pending:`) and
@@ -327,7 +374,7 @@ export async function processJob(job: Job) {
     timer.mark();
     if (progress.automatic) beginStage('publish');
     const reviewId = publicationMode === 'automatic' && findingCount
-      ? await publishReview(job, finalReview, renew)
+      ? await publishReview(job, finalReview, renew, { statusCheck })
       : undefined;
     // A clean review posts no inline review, but it still has to clear a summary
     // that an earlier failing review wrote into the PR description (P1-09).
@@ -336,24 +383,28 @@ export async function processJob(job: Job) {
     }
     // A clean automatic review posts no inline review, so nothing has published a
     // check run for this head yet (P2-02).
-    if (publicationMode === 'automatic' && !findingCount) await reportReviewCheck(job, finalReview);
+    if (publicationMode === 'automatic' && !findingCount && statusCheck) await reportReviewCheck(job, finalReview);
+    // Off unless the repository's trusted policy enables it, and never from a preview.
+    if (publicationMode === 'automatic' && finalReview.autoApprove?.enabled) await autoApproveReview(job, finalReview);
     if (reviewId !== undefined || publicationMode === 'automatic') timer.lap('publish');
     // Stage timings are worker data: Convex receives counts and codes only (P2-01).
     timer.timings.total = timer.elapsed();
     recordReviewTimings(job, timer.timings);
-    // Flowcheck runs only after the review is published. It never fails the review (09-flowcheck.md).
+    // Flowcheck runs after review publication in both modes. Its failures never
+    // affect the review result, and preview runs cannot publish.
     let flowcheck: FlowcheckHookResult | undefined;
-    if (publicationMode === 'automatic') {
-      try {
-        flowcheck = await runFlowcheckForJob(job, {
-          repositoryPath: snapshot.repositoryPath,
-          baseSha: snapshot.policyRef,
-          headSha: job.head,
-          overrides: settings.flowcheck,
-        }, { signal: controller.signal });
-      } catch (error) {
-        console.error(`Flowcheck for ${label} failed; the review is unaffected: ${redact(errorDetail(error))}`);
-      }
+    try {
+      flowcheck = await runFlowcheckForJob(job, {
+        repositoryPath: snapshot.repositoryPath,
+        // The policy ref is the current base branch tip; the diff base is the pull request's merge base.
+        baseSha: snapshot.policyRef,
+        diffBaseSha: snapshot.base,
+        headSha: snapshot.head,
+        facts,
+        event: getFlowcheckService().eventFor(job.owner, job.repo, job.number, snapshot.head),
+      }, { signal: controller.signal, posting: publicationMode === 'automatic' });
+    } catch (error) {
+      console.error(`Flowcheck for ${label} failed; the review is unaffected: ${redact(errorDetail(error))}`);
     }
     await request('finish', {
       ...lease, status: 'completed', findingCount, severityCounts, reviewId,
@@ -363,6 +414,8 @@ export async function processJob(job: Job) {
         flowcheckPassedCount: flowcheck.flowcheckPassedCount,
       }),
     });
+    // Best-effort: a missing reactions permission only logs, the review is already complete.
+    if (progress.automatic && !job.commentId) await reactToPull(job, '+1');
     clearFailureReason(job.id);
   } catch (error) {
     if (controller.signal.aborted) return;
@@ -388,6 +441,12 @@ export async function processJob(job: Job) {
         status: disposition.code === 'stale_revision' ? 'superseded' : disposition.retry ? 'retry' : 'failed',
         errorCode: coordinatorCode(disposition.code),
       });
+      // Only a failure the coordinator recorded is final; a superseded or retried job says nothing.
+      // A retry from the last attempt is recorded as failed by the coordinator, so it is final as well.
+      const final = !disposition.retry || (job.attempts ?? 0) >= maxReviewAttempts;
+      if (disposition.code !== 'stale_revision' && final && progress.automatic && !job.commentId) {
+        await reactToPull(job, 'confused');
+      }
     } catch {
       // The lease expires in Convex and another claim will recover the job.
       console.error(`Worker could not report the failed review of ${label}. Check the coordinator connection.`);

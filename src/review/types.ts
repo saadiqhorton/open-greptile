@@ -1,6 +1,8 @@
 import type { ReviewDiff } from "./diff.ts";
 import type { Severity } from "./severity.ts";
 import type { SummarySettings } from "./summary.ts";
+import type { ReviewSettings } from "./policy.ts";
+import type { ResolvedAutoApprovePolicy } from "../worker/auto-approve.ts";
 
 /**
  * How hard a reasoning model thinks before it answers. Sent only where the provider
@@ -64,6 +66,8 @@ export interface ReviewResult {
   knowledgeOverview?: string;
   /** The summary configuration in effect for this review (P1-07, P1-09). */
   summarySettings?: SummarySettings;
+  /** The auto-approval policy in force for the changed paths, read from the trusted base revision. */
+  autoApprove?: ResolvedAutoApprovePolicy;
   /** The reviewed diff, persisted by the worker for the dashboard (P1-01). Never sent to Convex. */
   diff?: ReviewDiff;
 }
@@ -143,6 +147,10 @@ export interface ReviewOptions {
   knowledge?: Array<{ title: string; content: string }>;
   ciEvidence?: string;
   extras?: boolean;
+  /** Dashboard review settings, lowest precedence first (organization, then repository); repository files override them. */
+  settingsDefaults?: readonly ReviewSettings[];
+  /** Stored custom rules that apply to one changed file, added after the repository's own rules. */
+  customRules?: (path: string) => ReadonlyArray<{ id: string; body: string }>;
   /** Concurrent bounded model batches. Defaults to two independent review calls. */
   batchConcurrency?: number;
   /**

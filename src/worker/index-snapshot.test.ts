@@ -24,6 +24,8 @@ vi.mock('./store.ts', () => ({
   getKnowledge: () => undefined,
   reviewFeedback: () => [],
   settingsFor: () => ({}),
+  reviewDefaults: () => [],
+  priorReviewCount: () => 0,
   saveReview: vi.fn(),
   saveBadge: vi.fn(),
   saveOverview: vi.fn(),

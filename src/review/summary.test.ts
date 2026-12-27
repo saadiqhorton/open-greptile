@@ -32,12 +32,13 @@ function settings() {
 const patch = "@@ -1,2 +1,3 @@\n export function reconcile() {\n+  return charge();\n }\n";
 
 describe("published review body (P1-07, P1-08, P1-10)", () => {
-  it("renders the Greptile-style summary, confidence, important files and collapsed sequence diagram", () => {
+  it("renders the summary, confidence, important files and collapsed sequence diagram", () => {
     const body = renderSummary(review(), { marker: "<!-- open-greptile:abc -->", settings: settings() });
     expect(body.startsWith("<!-- open-greptile:abc -->")).toBe(true);
-    expect(body).toContain("<details open>\n<summary><h3>Open Greptile Summary</h3></summary>");
+    expect(body).toContain("<details open>\n<summary><h3>OpenGreptile Summary</h3></summary>");
     expect(body).toContain("The changed flow can \\*\\*retry\\*\\* a charge.");
     expect(body).toContain("<h3>Confidence Score: 2/5</h3>");
+    expect(body).toContain("**Significant bugs** (PR needs rework)");
     expect(body).toContain("Review findings before merge.");
     expect(body).toContain("<summary><h3>Important Files Changed</h3></summary>");
     expect(body).toContain("| Filename | Overview |");
@@ -55,7 +56,37 @@ describe("published review body (P1-07, P1-08, P1-10)", () => {
     // No old findings table, fake tracker links or invented commit counts.
     expect(body).not.toContain("| Severity | Location | Finding |");
     expect(body).not.toContain("Re-trigger");
-    expect(body).not.toContain("app.greptile.com");
+    expect(body).not.toContain("Last reviewed commit");
+  });
+
+  it("footer shows the first review count and the reviewed commit with an escaped message preview", () => {
+    const commit = {
+      sha: "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b",
+      url: "https://github.com/acme/app/commit/1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b",
+      message: "Stop retry from charging twice\n\nAttempt id is @team stable.",
+    };
+    const body = renderSummary(review({ reviews: 1, commit }), { settings: settings() });
+    expect(body).toContain(
+      `<sub>Reviews (1) · Last reviewed commit: [1a2b3c4](<${commit.url}>) · Stop retry from charging twice Attempt id is @\u200bteam stable.</sub>`,
+    );
+    expect(body.indexOf("<sub>Reviews (1)")).toBeGreaterThan(body.indexOf("<h3>Important Files Changed</h3>"));
+    expect(body.trimEnd().endsWith("<sub>Files reviewed: 3 · Findings: 2</sub>")).toBe(true);
+  });
+
+  it("footer counts later reviews and truncates a long commit message", () => {
+    const commit = {
+      sha: "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b",
+      url: "https://github.com/acme/app/commit/1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b",
+      message: "x".repeat(300),
+    };
+    const body = renderSummary(review({ reviews: 3, commit }), { settings: settings() });
+    expect(body).toContain(`<sub>Reviews (3) · Last reviewed commit: [1a2b3c4](<${commit.url}>) · ${"x".repeat(199)}…</sub>`);
+    expect(body).not.toContain("x".repeat(200));
+  });
+
+  it("omits the review count and commit line when the worker has no footer data", () => {
+    const body = renderSummary(review(), { settings: settings() });
+    expect(body).not.toContain("Reviews (");
     expect(body).not.toContain("Last reviewed commit");
   });
 
@@ -73,7 +104,7 @@ describe("published review body (P1-07, P1-08, P1-10)", () => {
   });
 
   it.each([
-    ["text", "<h3>Open Greptile Summary</h3>", "The changed flow"],
+    ["text", "<h3>OpenGreptile Summary</h3>", "The changed flow"],
     ["findings", "| Filename | Overview |", "A retried order"],
     ["confidence", "<h3>Confidence Score:", "Review findings before merge."],
     ["diagram", "<h3>Sequence Diagram</h3>", "```mermaid"],
@@ -88,19 +119,32 @@ describe("published review body (P1-07, P1-08, P1-10)", () => {
   it("opens a section that is configured open and collapses one that is configured collapsed", () => {
     const open = settings();
     open.sections.text.collapsed = false;
-    expect(renderSummary(review(), { settings: open })).toContain("<details open>\n<summary><h3>Open Greptile Summary</h3></summary>");
+    expect(renderSummary(review(), { settings: open })).toContain("<details open>\n<summary><h3>OpenGreptile Summary</h3></summary>");
     const collapsed = settings();
     collapsed.sections.text.collapsed = true;
-    expect(renderSummary(review(), { settings: collapsed })).toContain("<details>\n<summary><h3>Open Greptile Summary</h3></summary>");
+    expect(renderSummary(review(), { settings: collapsed })).toContain("<details>\n<summary><h3>OpenGreptile Summary</h3></summary>");
     const quiet = settings();
     quiet.sections.confidence.collapsed = true;
     expect(renderSummary(review(), { settings: quiet }))
       .toContain("<details>\n<summary><h3>Confidence Score: 2/5</h3></summary>");
   });
 
+  it.each([
+    [0, "**Critical problems** (major rethink)"],
+    [1, "**Critical problems** (major rethink)"],
+    [2, "**Significant bugs** (PR needs rework)"],
+    [3, "**Implementation issues** (address feedback first)"],
+    [4, "**Minor polish needed** (merge after small fixes)"],
+    [5, "**Production ready** (merge)"],
+  ])("renders the verdict label and suggested action for confidence %i", (confidence, note) => {
+    const body = renderSummary(review({ confidence }), { settings: settings() });
+    expect(body).toContain(`<h3>Confidence Score: ${confidence}/5</h3>\n\n${note}`);
+  });
+
   it("renders a clean review without a findings table row and with the clean verdict", () => {
     const body = renderSummary(review({ verdict: "clean", findings: [], outsideDiff: [], confidence: 5, diagram: undefined }), { settings: settings() });
     expect(body).toContain("<h3>Confidence Score: 5/5</h3>");
+    expect(body).toContain("**Production ready** (merge)");
     expect(body).toContain("No actionable findings.");
     expect(body).toContain("No changed file details were reported for this review.");
     expect(body).not.toContain("| Filename | Overview |");
@@ -114,9 +158,9 @@ describe("published review body (P1-07, P1-08, P1-10)", () => {
     const url = publicBadgeUrl("https://reviews.example.com/worker/", "acme", "app", 7);
     expect(url).toBe("https://reviews.example.com/badge/acme/app/7.svg");
     const body = renderSummary(review(), { settings: config, badgeUrl: url });
-    expect(body).toContain("![Open Greptile: P1 · 2 findings](https://reviews.example.com/badge/acme/app/7.svg)");
+    expect(body).toContain("![OpenGreptile: P1 · 2 findings](https://reviews.example.com/badge/acme/app/7.svg)");
     // Badge off keeps the body free of an image.
-    expect(renderSummary(review(), { settings: settings(), badgeUrl: url })).not.toContain("![Open Greptile");
+    expect(renderSummary(review(), { settings: settings(), badgeUrl: url })).not.toContain("![OpenGreptile");
     expect(publicBadgeUrl("javascript:alert(1)", "acme", "app", 7)).toBeUndefined();
     expect(publicBadgeUrl("http://127.0.0.1:4311", "acme", "app", 7)).toBe("http://127.0.0.1:4311/badge/acme/app/7.svg");
   });
@@ -153,7 +197,7 @@ describe("suggested fixes (P1-06)", () => {
     ].join("\n"));
     // No invented external action/tracker links are added.
     expect(body).not.toContain("http");
-    expect(body).not.toContain("greptile.com");
+    expect(body).not.toContain("href=");
     expect(body).not.toContain("Re-trigger");
   });
 

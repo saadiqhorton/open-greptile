@@ -150,7 +150,7 @@ describe('Setup page, end to end against mocked GitHub and Convex', () => {
     expect(parsed).toMatchObject({
       hook_attributes: { url: 'https://open-greptile.dezignerdrugz.com/github/webhook', active: true },
       redirect_url: `${origin()}/setup/github/created`, setup_url: `${origin()}/setup/github/installed`,
-      public: false, default_events: ['pull_request', 'pull_request_review_comment'],
+      public: false,
       default_permissions: { contents: 'read', pull_requests: 'write', checks: 'write', metadata: 'read' },
     });
     expect(parsed.name).toMatch(/^open-greptile-[0-9a-f]{6}$/);

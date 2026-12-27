@@ -54,15 +54,36 @@ export interface SummaryReview {
   };
   unresolved?: Array<{ path: string; title: string; url: string }>;
   checks?: Array<{ name: string; status: string; conclusion: string | null; url: string }>;
+  /** Stored reviews of this pull request, this one included (`Reviews (N)`). */
+  reviews?: number;
+  /** The reviewed head commit; the message is worker data and is previewed, escaped, in the footer. */
+  commit?: { sha: string; url: string; message: string };
 }
 
 export const descriptionStart = "<!-- open-greptile:summary:start -->";
 export const descriptionEnd = "<!-- open-greptile:summary:end -->";
 
+/** Says what the review covered; the score label alone cannot tell an incomplete review apart. */
 function verdictSentence(verdict: SummaryReview["verdict"]) {
   if (verdict === "clean") return "No actionable findings. The reviewed changes appear ready to merge.";
   if (verdict === "incomplete") return "Coverage incomplete; review the remaining changes before merge.";
   return "Review findings before merge.";
+}
+
+const scoreVerdicts = [
+  { label: "Critical problems", action: "major rethink" },
+  { label: "Critical problems", action: "major rethink" },
+  { label: "Significant bugs", action: "PR needs rework" },
+  { label: "Implementation issues", action: "address feedback first" },
+  { label: "Minor polish needed", action: "merge after small fixes" },
+  { label: "Production ready", action: "merge" },
+] as const;
+
+/** The 0-5 confidence score's label and suggested action (OUT-10). */
+function scoreVerdict(score: number) {
+  const rounded = Math.min(5, Math.max(0, Math.round(score)));
+  const { label, action } = scoreVerdicts[rounded]!;
+  return `**${label}** (${action})`;
 }
 
 /** Keeps untrusted text from mentioning a user or breaking out of a table cell. */
@@ -72,6 +93,14 @@ export function githubText(text: string) {
 
 function githubCell(text: string) {
   return githubText(text).replace(/\r?\n/g, " ");
+}
+
+const commitPreviewLimit = 200;
+
+/** The commit message on one line, cut to a fixed length. Cut before escaping, so escapes never count against it. */
+export function commitPreview(message: string) {
+  const flat = message.replace(/\s+/g, " ").trim();
+  return flat.length <= commitPreviewLimit ? flat : `${flat.slice(0, commitPreviewLimit - 1).trimEnd()}…`;
 }
 
 function details(title: string, body: string, collapsed: boolean) {
@@ -186,7 +215,7 @@ function badgeMarkdown(url: string | undefined, review: Pick<SummaryReview, "ver
     .map(({ severity }) => severity)
     .sort((a, b) => severityRank[a] - severityRank[b])[0];
   const label = review.verdict === "clean" ? "clean" : review.verdict === "incomplete" ? "incomplete" : `${highest ?? "P2"} · ${findings} finding${findings === 1 ? "" : "s"}`;
-  return `[![Open Greptile: ${label}](${url})](${url})`;
+  return `[![OpenGreptile: ${label}](${url})](${url})`;
 }
 
 const fileStatusLabels: Record<string, string> = {
@@ -272,12 +301,12 @@ export function renderSummary(
   if (badge) lines.push(badge);
 
   if (settings.sections.text.enabled) {
-    lines.push(details("<h3>Open Greptile Summary</h3>", githubText(review.summary), settings.sections.text.collapsed));
+    lines.push(details("<h3>OpenGreptile Summary</h3>", githubText(review.summary), settings.sections.text.collapsed));
   }
 
   if (settings.sections.confidence.enabled) {
     const heading = `<h3>Confidence Score: ${review.confidence}/5</h3>`;
-    const note = verdictSentence(review.verdict);
+    const note = `${scoreVerdict(review.confidence)}\n\n${verdictSentence(review.verdict)}`;
     lines.push(settings.sections.confidence.collapsed ? details(heading, note, true) : `${heading}\n\n${note}`);
   }
 
@@ -328,6 +357,15 @@ export function renderSummary(
   if (review.checks?.length) {
     lines.push(`### CI at review time\n\n${review.checks.slice(0, 6).map((item) =>
       `- [${githubText(item.name)}](<${item.url}>) · ${githubText(item.conclusion ?? item.status)}`).join("\n")}`);
+  }
+  if (review.reviews !== undefined || review.commit) {
+    const parts: string[] = [];
+    if (review.reviews !== undefined) parts.push(`Reviews (${review.reviews})`);
+    if (review.commit) {
+      const preview = commitPreview(review.commit.message);
+      parts.push(`Last reviewed commit: [${review.commit.sha.slice(0, 7)}](<${review.commit.url}>)${preview ? ` · ${githubText(preview)}` : ""}`);
+    }
+    lines.push(`<sub>${parts.join(" · ")}</sub>`);
   }
   lines.push(`<sub>Files reviewed: ${review.filesReviewed}${all.length ? ` · Findings: ${all.length}` : ""}</sub>`);
   return lines.filter(Boolean).join("\n\n").slice(0, 60_000);

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { errorMessage, request, update } from "../api";
 import type { FindingState, LearnedPreference, MemoryFinding, RepositorySettings } from "../api";
+import { locationSearch } from "../location";
 
 interface MemoryResponse {
   preferences: LearnedPreference[];
@@ -161,6 +162,7 @@ export function MemoryPanel({ repository }: { repository: RepositorySettings }) 
     <div className="memory-panel">
       {error && <p className="message error-message" role="alert">{error}</p>}
       {notice && <p className="message success-message" role="status">{notice}</p>}
+      <p><a className="button" href={locationSearch({ page: "flowcheck", tab: "flows", repo: `${repository.owner}/${repository.repo}` })}>Flowcheck Flows</a></p>
 
       <section className="memory-block" aria-labelledby={`${headingId}-preferences`}>
         <h4 id={`${headingId}-preferences`}>Learned preferences</h4>

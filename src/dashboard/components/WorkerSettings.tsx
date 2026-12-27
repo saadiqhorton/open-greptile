@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { errorMessage, request } from "../api";
 import type { Settings, Worker } from "../api";
-import { FlowcheckSandbox } from "./FlowcheckSandbox";
+import { ApiKeys } from "./ApiKeys";
 import { PolicyTester } from "./PolicyTester";
 import { RepositorySection } from "./RepositorySection";
+import { OrganizationReviewDefaults } from "./ReviewSettingsFields";
 
-export function WorkerSettings({ worker, refresh }: { worker?: Worker; refresh: () => Promise<void> }) {
+export function WorkerSettings({ worker, refresh, flowcheckHidden = false, onOpenFlowcheck }: { worker?: Worker; refresh: () => Promise<void>; flowcheckHidden?: boolean; onOpenFlowcheck: () => void }) {
   const [settings, setSettings] = useState<Settings>();
   const [error, setError] = useState("");
 
@@ -36,13 +37,21 @@ export function WorkerSettings({ worker, refresh }: { worker?: Worker; refresh: 
           <div><dt>Default publication</dt><dd>{worker ? worker.mode === "automatic" ? "Automatic" : "Preview" : "—"}</dd></div>
         </dl>
       </section>
-      <FlowcheckSandbox />
+      <ApiKeys />
+      {flowcheckHidden && (
+        <section className="card settings-section" id="settings-flowcheck">
+          <h2>Flowcheck is off</h2>
+          <p className="subtle">Flowcheck is turned off for all repositories, so it is not in the navigation. Turn it on in the Flowcheck configuration.</p>
+          <a className="button secondary" href="/?page=flowcheck&tab=configuration" onClick={(event) => { event.preventDefault(); onOpenFlowcheck(); }}>Open Flowcheck configuration</a>
+        </section>
+      )}
       <section className="repository-settings">
         <h2>Repository settings</h2>
         <p className="subtle">Repositories use the worker defaults until you override them.</p>
         {error && <p className="message error-message" role="alert">{error}</p>}
         {!settings && !error && <p className="subtle" role="status">Loading settings…</p>}
         {settings?.repositories.length === 0 && <p className="card settings-section subtle">No repositories are available yet.</p>}
+        {settings && <OrganizationReviewDefaults value={settings.organizationReview} onSaved={() => void refresh()} />}
         {settings && settings.repositories.length > 0 && (
           <div className="repository-grid">
             {settings.repositories.map((repository) => (

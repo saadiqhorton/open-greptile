@@ -6,7 +6,7 @@ import {
   SourceIndex, type ContextSnippet, type SemanticSearch,
 } from "./context.ts";
 import { buildReviewDiff } from "./diff.ts";
-import { ReviewPolicy } from "./policy.ts";
+import { ReviewPolicy, type ReviewSettings } from "./policy.ts";
 import { answerReviewQuestion, modelReview, type ModelResponse } from "./providers.ts";
 import { severityRank, severityWeight } from "./severity.ts";
 import { defaultSummarySettings } from "./summary.ts";
@@ -70,6 +70,7 @@ export async function reviewPreflight(options: {
   repositoryPath: string;
   head: string;
   policyRef?: string;
+  settingsDefaults?: readonly ReviewSettings[];
   facts?: PullRequestFacts;
   draft?: boolean;
   signal?: AbortSignal;
@@ -77,7 +78,7 @@ export async function reviewPreflight(options: {
   const repository = new Repository(options.repositoryPath, options.signal);
   const policy = new ReviewPolicy();
   const ref = options.policyRef ?? options.head;
-  await policy.load(repository, await repository.tree(ref));
+  await policy.load(repository, await repository.tree(ref), options.settingsDefaults);
   if (options.draft && !policy.reviewDrafts()) return "draft";
   const match = policy.filter(options.facts ?? {});
   return match && filterReason(match);
@@ -93,7 +94,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
   ]);
   const rulesTree = policyTree ?? baseTree;
   const policy = new ReviewPolicy();
-  await policy.load(repository, rulesTree);
+  await policy.load(repository, rulesTree, options.settingsDefaults);
   const knowledgeOverview = trackedOverview(head, [...headTree.keys()]
     .filter((path) => sourceAllowed(path) && policy.allowed(path)));
   if (options.durable && options.provider.kind === "openai-compatible") {
@@ -204,7 +205,16 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
   options.record?.("index", performance.now() - indexStarted);
 
   const reviewedPaths = patches.map(({ file }) => file.path);
-  const rules = [...await rulesFor(repository, rulesTree, reviewedPaths), ...policy.rules(reviewedPaths)];
+  const customRules = new Map<string, { path: string; content: string; appliesTo: string[] }>();
+  for (const path of reviewedPaths) {
+    for (const { id, body } of options.customRules?.(path) ?? []) {
+      const rule = customRules.get(id) ?? { path: `custom-rule:${id}`, content: body, appliesTo: [] };
+      rule.appliesTo.push(path);
+      customRules.set(id, rule);
+    }
+  }
+  // Capped like the repository's own rules, so a large rule store cannot flood the prompt.
+  const rules = [...await rulesFor(repository, rulesTree, reviewedPaths), ...policy.rules(reviewedPaths), ...[...customRules.values()].slice(0, 20)];
   const knowledge = [
     ...(options.knowledge ?? []),
     ...await policy.contextFiles(repository, headTree, reviewedPaths),
@@ -323,6 +333,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
 
   return {
     ...verifyResult(patches, snippets, result, policy, skipped, skippedLines, options.extras === true, summarySettings),
+    autoApprove: policy.autoApprove(patches.map(({ file }) => file.path)),
     knowledgeOverview,
     // The reviewed patch travels with the review so the dashboard can show it, and stays on this worker.
     diff: buildReviewDiff(patches, skipped),
@@ -430,6 +441,8 @@ export async function answerPullRequestQuestion(options: {
   semantic?: SemanticSearch;
   /** What the source search looks for: the question (chat, default) or the diff (code tour). */
   searchFrom?: "question" | "diff";
+  /** Dashboard review settings under the repository's own config (see ReviewOptions.settingsDefaults). */
+  settingsDefaults?: readonly ReviewSettings[];
   signal?: AbortSignal;
 }): Promise<string> {
   const repository = new Repository(options.repositoryPath, options.signal);
@@ -486,13 +499,13 @@ async function questionContext(
   head: string,
   patches: Patch[],
   changedPaths: string[],
-  options: { policyRef?: string; indexPath?: string; semantic?: SemanticSearch; searchFrom?: "question" | "diff"; query: string; signal?: AbortSignal },
+  options: { policyRef?: string; indexPath?: string; semantic?: SemanticSearch; searchFrom?: "question" | "diff"; query: string; signal?: AbortSignal; settingsDefaults?: readonly ReviewSettings[] },
 ): Promise<ContextSnippet[]> {
   try {
     const policyRef = options.policyRef ? await repository.resolve(options.policyRef) : base;
     const [headTree, policyTree] = await Promise.all([repository.tree(head), repository.tree(policyRef)]);
     const policy = new ReviewPolicy();
-    await policy.load(repository, policyTree);
+    await policy.load(repository, policyTree, options.settingsDefaults);
     const index = new SourceIndex(options.indexPath, snapshotKey(head));
     try {
       await index.update(repository, headTree, (path) => policy.allowed(path));
@@ -606,7 +619,7 @@ function verifyResult(
     verdict: hasFindings ? "findings" : skipped || rejected ? "incomplete" : "clean",
     // The model judges complexity and fit with repository patterns. Verified
     // issues can only lower that rating, and incomplete coverage cannot read as
-    // safe to merge. Greptile's exact scoring formula is not public.
+    // safe to merge. The exact scoring formula is not public.
     confidence: Math.min(
       response.reviewReadiness,
       Math.max(0, 5 - findingPenalty),

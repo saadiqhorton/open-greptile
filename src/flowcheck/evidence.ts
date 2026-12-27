@@ -1,5 +1,5 @@
 import { constants as fsConstants, lstatSync, type Dirent } from 'node:fs';
-import { lstat, mkdir, open, readdir, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, rm, writeFile, type FileHandle } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import type { Artifact } from './types.ts';
 
@@ -93,9 +93,19 @@ export class EvidenceStore {
   }
 }
 
-/** Reads an evidence file without following a symlink, so sandbox output cannot point the worker at a host file. */
-export async function readEvidenceFile(path: string): Promise<Buffer> {
-  let handle;
+/** An evidence file opened without following a symlink; the caller streams from it and closes it once. */
+export type OpenedEvidenceFile = {
+  handle: FileHandle;
+  size: number;
+  close(): Promise<void>;
+};
+
+/**
+ * Opens an evidence file for reading without following a symlink, so sandbox output cannot point the worker at a
+ * host file. The open handle is checked with fstat, so the size belongs to the file that will be read.
+ */
+export async function openEvidenceFile(path: string): Promise<OpenedEvidenceFile> {
+  let handle: FileHandle;
   try {
     handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
   } catch {
@@ -104,8 +114,27 @@ export async function readEvidenceFile(path: string): Promise<Buffer> {
   try {
     const info = await handle.stat();
     if (!info.isFile()) throw new Error('artifact not found');
-    return await handle.readFile();
+    let closing: Promise<void> | undefined;
+    return {
+      handle,
+      size: info.size,
+      close() {
+        closing ??= handle.close();
+        return closing;
+      },
+    };
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    throw error;
+  }
+}
+
+/** Reads an evidence file whole. Streaming callers use openEvidenceFile instead. */
+export async function readEvidenceFile(path: string): Promise<Buffer> {
+  const file = await openEvidenceFile(path);
+  try {
+    return await file.handle.readFile();
   } finally {
-    await handle.close();
+    await file.close();
   }
 }

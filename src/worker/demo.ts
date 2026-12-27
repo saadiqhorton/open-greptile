@@ -2,7 +2,8 @@ import type { Job } from './types.ts';
 import type { ReviewDiff, ReviewResult } from '../review/index.ts';
 import type { StageTimings } from './timings.ts';
 import type { Repository } from '../review/git.ts';
-import { ReviewPolicy } from '../review/policy.ts';
+import { ReviewPolicy, type ReviewSettings } from '../review/policy.ts';
+import { CONFIG_FILE, CONFIG_FOLDER } from '../review/config-folder.ts';
 
 const now = Date.now();
 export const demoJobs: Job[] = [
@@ -66,7 +67,7 @@ export const demoTimings: StageTimings[] = [
 
 /**
  * The policy the demo rule tester reads (P2-06). A live worker reads
- * `.greptile/config.json` from the repository's own clone; demo mode has no
+ * `.opengreptile/config.json` from the repository's own clone; demo mode has no
  * checkout, so it loads this fixture through the same ReviewPolicy loader.
  */
 const demoPolicyConfig = {
@@ -78,12 +79,12 @@ const demoPolicyConfig = {
   ],
 };
 
-export async function demoPolicy(): Promise<ReviewPolicy> {
-  const path = '.greptile/config.json';
+export async function demoPolicy(defaults: readonly ReviewSettings[] = []): Promise<ReviewPolicy> {
+  const path = `${CONFIG_FOLDER}/${CONFIG_FILE}`;
   const tree = new Map([[path, { path, oid: 'demo', size: JSON.stringify(demoPolicyConfig).length }]]);
   const repository = { blob: async () => JSON.stringify(demoPolicyConfig) } as unknown as Repository;
   const policy = new ReviewPolicy();
-  await policy.load(repository, tree);
+  await policy.load(repository, tree, defaults);
   return policy;
 }
 

@@ -12,6 +12,32 @@ describe("readLocation", () => {
     expect(readLocation("?review=demo-3&tab=tour").tab).toBe("tour");
   });
 
+  it("reads and round-trips Flowcheck page tabs and repository selection", () => {
+    const location = { page: "flowcheck", tab: "environments", repo: "owner/repo" } as const;
+    expect(readLocation("?page=flowcheck&tab=environments&repo=owner%2Frepo")).toEqual(location);
+    expect(readLocation(locationSearch(location))).toEqual(location);
+    expect(readLocation("?page=flowcheck&tab=unknown&repo=unsafe%2Fname%2Fextra")).toEqual({ page: "flowcheck", tab: "configuration" });
+  });
+
+  it("preserves Flowcheck review state and unrelated review URL fields", () => {
+    const location = { page: "reviews", review: "a1", tab: "flowcheck", flow: "checkout", step: "payment", check: "submit" } as const;
+    expect(readLocation(locationSearch(location))).toEqual(location);
+    expect(readLocation("?review=a1&tab=flowcheck&flow=checkout&step=payment&check=submit")).toEqual(location);
+  });
+
+  it("keeps page and review history states round-trippable for back and forward", () => {
+    const searches = [
+      locationSearch({ page: "reviews", review: "a1", tab: "chat" }),
+      locationSearch({ page: "flowcheck", tab: "flows", repo: "owner/repo" }),
+      locationSearch({ page: "settings", tab: "review" }),
+    ];
+    expect(searches.map((search) => readLocation(search))).toEqual([
+      { page: "reviews", review: "a1", tab: "chat" },
+      { page: "flowcheck", tab: "flows", repo: "owner/repo" },
+      { page: "settings", tab: "review" },
+    ]);
+  });
+
   it("settings wins over review and tab", () => {
     expect(readLocation("?page=settings&review=demo-1&tab=chat")).toEqual({ page: "settings", tab: "review" });
   });

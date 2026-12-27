@@ -376,7 +376,7 @@ describe('T02 challenge: queue invariants through the real routes', () => {
 
 describe('T02 challenge: review context', () => {
   it('does not use a caller from an ignored path as context (so no finding)', async () => {
-    const head = await contractChange({ '.greptile/config.json': JSON.stringify({ ignorePatterns: 'billing.ts\n' }) });
+    const head = await contractChange({ '.opengreptile/config.json': JSON.stringify({ ignorePatterns: 'billing.ts\n' }) });
     const inputs = await fakeProvider(callerAwareModel);
     await deliverWebhook(pullRequestEvent(head));
     await processJob((await claim())!);
@@ -387,7 +387,7 @@ describe('T02 challenge: review context', () => {
   });
 
   it('control: the same PR with a non-ignoring config does retrieve the caller', async () => {
-    const head = await contractChange({ '.greptile/config.json': JSON.stringify({ strictness: 2 }) });
+    const head = await contractChange({ '.opengreptile/config.json': JSON.stringify({ strictness: 2 }) });
     const inputs = await fakeProvider(callerAwareModel);
     await deliverWebhook(pullRequestEvent(head));
     await processJob((await claim())!);

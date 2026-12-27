@@ -158,7 +158,7 @@ describe("previous-finding titles (P1-05)", () => {
 });
 
 describe("publishing the review body (P1-06, P1-09)", () => {
-  it("posts a Greptile-style summary table, suggestion block and prompt for a changed line", async () => {
+  it("posts a summary table, suggestion block and prompt for a changed line", async () => {
     const head = randomBytes(20).toString("hex");
     const s = stub({ head });
     const id = await publishReviewWith(s.client, job(head), review(), async () => {});
@@ -168,7 +168,7 @@ describe("publishing the review body (P1-06, P1-09)", () => {
     expect(payload.event).toBe("COMMENT");
     expect(payload.commit_id).toBe(head);
     expect(String(payload.body)).toContain(`<!-- open-greptile:${head} -->`);
-    expect(String(payload.body)).toContain("<summary><h3>Open Greptile Summary</h3></summary>");
+    expect(String(payload.body)).toContain("<summary><h3>OpenGreptile Summary</h3></summary>");
     expect(String(payload.body)).toContain("<h3>Confidence Score: 2/5</h3>");
     expect(String(payload.body)).toContain("| Filename | Overview |");
     expect(String(payload.body)).toContain("| src/app.ts | P1 Return type |");
@@ -224,7 +224,7 @@ describe("the review status check (P2-02)", () => {
       owner: "acme", repo: "app", name: reviewCheckName, head_sha: head, status: "completed",
       conclusion: "failure",
       output: {
-        title: "Open Greptile: 1 finding to review",
+        title: "OpenGreptile: 1 finding to review",
         summary: "1 finding needs attention before merge (highest severity P1). The details are in the review comments and on the dashboard.",
       },
     }]);
@@ -250,7 +250,7 @@ describe("the review status check (P2-02)", () => {
     expect(facts("clean").title).toContain("no actionable findings");
     // A failing verdict with nothing new to count (only unresolved threads) says so
     // instead of reporting "0 findings".
-    expect(facts("findings")).toMatchObject({ conclusion: "failure", title: "Open Greptile: earlier findings are still unresolved" });
+    expect(facts("findings")).toMatchObject({ conclusion: "failure", title: "OpenGreptile: earlier findings are still unresolved" });
   });
 
   it("closes the older head's run as superseded when a newer head arrives", async () => {
@@ -262,7 +262,7 @@ describe("the review status check (P2-02)", () => {
     expect(await supersedeReviewCheck(s.client.checks!, job(oldHead))).toBe(true);
     expect(s.checkUpdates.at(-1)).toMatchObject({
       check_run_id: 900, status: "completed", conclusion: "neutral",
-      output: { title: "Open Greptile: superseded" },
+      output: { title: "OpenGreptile: superseded" },
     });
     expect(s.checkCreates).toHaveLength(1);
 
@@ -446,7 +446,7 @@ describe("summary target (P1-09)", () => {
     const s = stub({ head });
     await publishReviewWith(s.client, job(head), review({ summarySettings: settings }), async () => {});
     expect(String(s.created[0].body))
-      .toContain("![Open Greptile: P1 · 1 finding](https://reviews.example.com/badge/acme/app/7.svg)");
+      .toContain("![OpenGreptile: P1 · 1 finding](https://reviews.example.com/badge/acme/app/7.svg)");
   });
 });
 

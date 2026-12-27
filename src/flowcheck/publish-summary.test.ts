@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { renderFlowcheckComment, FLOWCHECK_COMMENT_MARKER } from './publish-summary.ts';
+import {
+  FLOWCHECK_COMMENT_MARKER, flowcheckOwnershipMarker, readFlowcheckOwnership, reasonWords,
+  renderFlowcheckComment,
+} from './publish-summary.ts';
 import type { Artifact, FlowResult, FlowcheckRun } from './types.ts';
 
 function makeRun(overrides: Partial<FlowcheckRun> = {}): FlowcheckRun {
@@ -120,7 +123,38 @@ describe('renderFlowcheckComment', () => {
     });
 
     expect(timeout).toContain('Flowcheck could not run: the run timed out.');
-    expect(unknown).toContain('Flowcheck could not run: an internal error occurred.');
+    expect(unknown).toContain('Flowcheck could not run: this build does not recognise the reason it recorded.');
+    expect(unknown).not.toContain('internal error');
+  });
+
+  it('names a deliberate skip reason instead of calling it a failure', () => {
+    const cases: Array<[string, string]> = [
+      ['author_opted_out', 'the pull request author turned Flowcheck off'],
+      ['event_not_selected', 'this pull request event does not start Flowcheck'],
+      ['no_rule_matched', 'no Flowcheck rule matched this change'],
+      ['nothing_to_test', 'no changed behavior matched a journey'],
+      ['awaiting_approval', 'the journeys it would run are waiting for approval'],
+      ['no_environment', 'no Flowcheck environment is configured for this repository'],
+      ['incomplete', 'the run did not finish every journey'],
+    ];
+    for (const [reason, words] of cases) {
+      const skipped = renderFlowcheckComment({
+        run: makeRun({ status: 'skipped', reason, flowCount: 0, passedCount: 0 }),
+        artifacts: {},
+      });
+      expect(reasonWords(reason)).toBe(words);
+      expect(skipped).toContain(words);
+      expect(skipped).not.toContain('internal error');
+    }
+  });
+
+  it('reports a resolution failure with its own reason, not a generic one', () => {
+    const out = renderFlowcheckComment({
+      run: makeRun({ status: 'error', reason: 'pull_resolution_failed' }),
+      artifacts: {},
+    });
+    expect(out).toContain('the pull request could not be resolved');
+    expect(out).not.toContain('internal error');
   });
 
   it('reports a running run', () => {
@@ -132,6 +166,25 @@ describe('renderFlowcheckComment', () => {
     const out = renderFlowcheckComment({ run: makeRun(), artifacts: {} });
     expect(out.split('\n')[0]).toBe(FLOWCHECK_COMMENT_MARKER);
     expect(FLOWCHECK_COMMENT_MARKER).toBe('<!-- open-greptile:flowcheck -->');
+  });
+
+  it('states which run the body belongs to without stating it as prose', () => {
+    const ownership = { id: 'run-9', startedAt: 1_700_000_000_000 };
+    const out = renderFlowcheckComment({
+      run: makeRun({ id: ownership.id, startedAt: ownership.startedAt }),
+      artifacts: {},
+      ownership,
+    });
+    expect(out.split('\n')[0]).toBe(FLOWCHECK_COMMENT_MARKER);
+    expect(out.split('\n')[1]).toBe(flowcheckOwnershipMarker(ownership));
+    expect(readFlowcheckOwnership(out)).toEqual(ownership);
+    // The line is hidden by GitHub, so it never appears as visible comment text.
+    expect(out).toContain('<!-- open-greptile:flowcheck-run:1700000000000-run-9 -->');
+  });
+
+  it('reads no owner from a body without an ownership line', () => {
+    expect(readFlowcheckOwnership('## Flowcheck\n\nAll 2 flows passed.')).toBeUndefined();
+    expect(readFlowcheckOwnership(renderFlowcheckComment({ run: makeRun(), artifacts: {} }))).toBeUndefined();
   });
 
   it('caps each cell at 200 characters', () => {
@@ -164,6 +217,19 @@ describe('renderFlowcheckComment', () => {
     expect(out.split('\n')[0]).toBe(FLOWCHECK_COMMENT_MARKER);
   });
 
+  it('preserves encoded repository and flow identifiers in the published dashboard destination', () => {
+    const destination = new URL('https://flowcheck.example.test/');
+    destination.search = new URLSearchParams({
+      page: 'flowcheck', tab: 'flows', repo: 'acme/app', flow: 'Save (profile) 50%',
+    }).toString();
+    const out = renderFlowcheckComment({ run: makeRun(), artifacts: {}, dashboardUrl: destination.toString() });
+    const target = out.match(/\[Open this run in the Flowcheck dashboard\]\(([^)]+)\)/)?.[1];
+    expect(target).toBeDefined();
+    const restored = new URL(target!);
+    expect(restored.searchParams.get('repo')).toBe('acme/app');
+    expect(restored.searchParams.get('flow')).toBe('Save (profile) 50%');
+  });
+
   it('never emits a raw "<script" tag', () => {
     const out = renderFlowcheckComment({
       run: makeRun({
@@ -178,5 +244,65 @@ describe('renderFlowcheckComment', () => {
 
     expect(out).not.toContain('<script');
     expect(out).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+  });
+
+  it('does not let a flow title or evidence name mention an account', () => {
+    const out = renderFlowcheckComment({
+      run: makeRun({
+        results: {
+          setup: { status: 'passed' },
+          flows: [makeFlow({ flowId: 'mention', title: 'Pay @octocat back' })],
+        },
+      }),
+      artifacts: { mention: [screenshot('mention-1-@team.png')] },
+    });
+
+    expect(out).not.toContain('@octocat');
+    expect(out).not.toContain('@team');
+    // The text still reads the same to a person; only the mention is broken.
+    expect(out).toContain('Pay @\u200boctocat back');
+    expect(out).toContain('mention-1-@\u200bteam.png');
+  });
+
+  it('links each scripted flow row to that flow on the review Flowcheck tab with encoded ids', () => {
+    const flowId = 'save (profile) 50%';
+    const out = renderFlowcheckComment({
+      run: makeRun({
+        results: {
+          setup: { status: 'passed' },
+          flows: [makeFlow({ flowId, title: 'Save profile' })],
+        },
+      }),
+      artifacts: {},
+      reviewUrl: 'https://flowcheck.example.com/?review=pr-42&tab=flowcheck',
+    });
+
+    const row = out.split('\n').find((line) => line.startsWith('| Save profile'));
+    expect(row).toBeDefined();
+    const href = row!.match(/\[▶\]\(([^)]+)\)/)?.[1];
+    expect(href).toBeDefined();
+    // Parentheses and percent signs in the id must not end the link or break its query.
+    expect(href).not.toContain(' ');
+    const url = new URL(href!);
+    expect(url.origin).toBe('https://flowcheck.example.com');
+    expect(url.searchParams.get('review')).toBe('pr-42');
+    expect(url.searchParams.get('tab')).toBe('flowcheck');
+    expect(url.searchParams.get('flow')).toBe(flowId);
+    expect(row).toContain('| Passed | 1 |');
+  });
+
+  it('omits the flow links when the run has no review URL', () => {
+    const out = renderFlowcheckComment({
+      run: makeRun({
+        results: {
+          setup: { status: 'passed' },
+          flows: [makeFlow({ flowId: 'login', title: 'Log in' })],
+        },
+      }),
+      artifacts: {},
+    });
+
+    expect(out).toContain('| Log in | Passed | 1 | none |');
+    expect(out).not.toContain('▶');
   });
 });

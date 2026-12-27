@@ -6,17 +6,40 @@ export function isTyping(target: EventTarget | null): boolean {
   return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
 }
 
-/** What a shortcut is called in the list: single letters are written as typed, Shift as ⇧, Command as ⌘. */
-export const shortcuts = [
-  { keys: "J / K", label: "Next / previous pull request" },
-  { keys: "H / L", label: "Previous / next tab" },
-  { keys: "/", label: "Search pull requests" },
-  { keys: "⇧C", label: "Chat with this PR (or the focused finding)" },
-  { keys: "⇧S", label: "Use the focused finding as chat context" },
-  { keys: "F", label: "Copy the focused finding's fix prompt" },
-  { keys: "⌘B", label: "Show or hide the sidebar" },
-  { keys: "?", label: "Show these shortcuts" },
-] as const;
+/** A row in the keyboard shortcuts list: single letters are written as typed, Shift as ⇧, Command as ⌘. */
+export type ShortcutRow = { keys: string; label: string };
+
+/** Where the keyboard is: which page is open, whether a review is open, and whether the chat question box has focus. */
+export type ShortcutContext = {
+  page: "reviews" | "flowcheck" | "settings" | "setup";
+  reviewOpen: boolean;
+  chatFocused: boolean;
+};
+
+const navigationRow: ShortcutRow = { keys: "J / K", label: "Next / previous pull request" };
+const searchRow: ShortcutRow = { keys: "/", label: "Search pull requests" };
+const sidebarRow: ShortcutRow = { keys: "⌘B", label: "Show or hide the sidebar" };
+const helpRow: ShortcutRow = { keys: "?", label: "Show these shortcuts" };
+
+/**
+ * The rows the keyboard icon lists for the current view and focus. Review shortcuts only run in the review view,
+ * and chat shortcuts never run while the question box has focus, so neither is offered there.
+ */
+export function shortcutsFor({ page, reviewOpen, chatFocused }: ShortcutContext): readonly ShortcutRow[] {
+  if (page !== "reviews") return [sidebarRow, helpRow];
+  if (!reviewOpen) return [navigationRow, searchRow, sidebarRow, helpRow];
+  if (chatFocused) return [sidebarRow, helpRow];
+  return [
+    navigationRow,
+    { keys: "H / L", label: "Previous / next tab" },
+    searchRow,
+    { keys: "⇧C", label: "Chat with this PR (or the focused finding)" },
+    { keys: "⇧S", label: "Use the focused finding as chat context" },
+    { keys: "F", label: "Copy the focused finding's fix prompt" },
+    sidebarRow,
+    helpRow,
+  ];
+}
 
 /**
  * One keydown listener per component. The handler gets a normalised key ("j", "/", "shift+c", "mod+b") and returns

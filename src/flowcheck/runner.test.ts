@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, watch, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EvidenceStore } from './evidence.ts';
 import { flowHash, parseFlowText } from './flows/schema.ts';
 import { runFlowcheck, type FlowcheckRunInput } from './runner.ts';
+import { SANDBOX_IMAGE } from './sandbox/image.ts';
 import { openFlowcheckStore, type FlowcheckStore } from './store.ts';
 import type { FlowStatus, SandboxResults } from './types.ts';
 
@@ -41,6 +42,51 @@ const PLAN_AFTER = "export function planPrice(tier: string) {\n  return tier ===
 const CHANGES = [{ path: 'src/billing/plan.ts', lines: [2] }];
 const TS_KEY_ENV = 'FLOWCHECK_TEST_TS_KEY';
 const TS_KEY_VALUE = 'tskey-test-secret-value';
+/** The shape startIsolatedEgress returns: an owned internal network and the proxy's container name. */
+const LEASE = {
+  networkName: 'flowcheck-net-1b2c3d4e-5f60-4718-899a-0b1c2d3e4f50',
+  egressUrl: 'http://flowcheck-proxy-1b2c3d4e5f60:3128',
+};
+
+interface LeaseCall {
+  image: string;
+  allowedDomains: readonly string[];
+  signal?: AbortSignal;
+  dockerBin?: string;
+}
+
+/** The value a `--env KEY=value` pair carries, or undefined when the key is absent. */
+function envValue(args: string[], key: string): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] !== '--env') continue;
+    const pair = args[i + 1] ?? '';
+    if (pair.startsWith(`${key}=`)) return pair.slice(key.length + 1);
+  }
+  return undefined;
+}
+
+/** Records the leases a run asks for and how often each was released. */
+function leaseRecorder(events: string[] = []) {
+  const seen: LeaseCall[] = [];
+  let closed = 0;
+  return {
+    seen,
+    closed: () => closed,
+    startEgress: async (options: LeaseCall) => {
+      seen.push(options);
+      let open = true;
+      return {
+        ...LEASE,
+        close: async () => {
+          if (!open) return;
+          open = false;
+          closed += 1;
+          events.push('lease-closed');
+        },
+      };
+    },
+  };
+}
 
 let tmp: string;
 let store: FlowcheckStore;
@@ -123,9 +169,9 @@ function flowJson(id: string, title: string, surfaces: string[] = ['src/billing/
 function baseFiles(options: { config?: string | null; flows?: Record<string, string> } = {}): Files {
   const files: Files = { 'src/billing/plan.ts': PLAN_BEFORE };
   const config = options.config === undefined ? JSON.stringify(CONFIG) : options.config;
-  if (config !== null) files['.greptile/flowcheck.json'] = config;
+  if (config !== null) files['.opengreptile/flowcheck.json'] = config;
   const flows = options.flows ?? { checkout: flowJson('checkout', 'Checkout') };
-  for (const [id, text] of Object.entries(flows)) files[`.greptile/flows/${id}.json`] = text;
+  for (const [id, text] of Object.entries(flows)) files[`.opengreptile/flows/${id}.json`] = text;
   return files;
 }
 
@@ -187,9 +233,113 @@ function runInput(
     store,
     evidence,
     workRoot,
-    image: 'open-greptile-flowcheck:local',
+    image: SANDBOX_IMAGE,
     spawnDocker: fakeSandbox(calls, sandbox),
     ...rest,
+  };
+}
+
+/** A real executable: killing the attached CLI deliberately leaves its daemon workload alive. */
+function dockerProcessFixture(options: { lateCreation?: boolean; cleanupFails?: boolean } = {}) {
+  const root = join(tmp, 'docker-process');
+  mkdirSync(root);
+  const bin = join(root, 'docker');
+  const eventsFile = join(root, 'events');
+  const stateFile = join(root, 'state');
+  const nativeTimeout = globalThis.setTimeout;
+  const nativeClearTimeout = globalThis.clearTimeout;
+  writeFileSync(eventsFile, '');
+  writeFileSync(bin, `#!${process.execPath}
+const { spawn } = require('node:child_process');
+const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs');
+const { join } = require('node:path');
+const root = ${JSON.stringify(root)};
+const options = ${JSON.stringify(options)};
+const file = (name) => join(root, name);
+const event = (name) => {
+  if (!existsSync(root)) process.exit(0);
+  appendFileSync(file('events'), name + '\\n');
+};
+const state = () => existsSync(file('state')) ? readFileSync(file('state'), 'utf8') : 'missing';
+const command = process.argv[2];
+if (command === 'fixture-daemon') {
+  let created = false;
+  event('daemon-started');
+  const finish = () => { event('daemon-exited'); process.exit(0); };
+  setInterval(() => {
+    if (existsSync(file('fixture-stop'))) finish();
+    if (!created && (!options.lateCreation || existsSync(file('missing-reported')))) {
+      writeFileSync(file('state'), 'running');
+      event('container-created');
+      created = true;
+    }
+    if (created && state() === 'stopped') finish();
+  }, 5);
+  setTimeout(finish, 5000);
+} else if (command === 'run') {
+  spawn(process.execPath, [__filename, 'fixture-daemon'], { stdio: 'ignore' }).unref();
+  event('run-started');
+  setInterval(() => {
+    if (state() === 'stopped' || existsSync(file('fixture-stop')) || existsSync(file('cli-exit'))) process.exit(0);
+  }, 5);
+  setTimeout(() => process.exit(1), 5000);
+} else if (command === 'kill' || command === 'rm') {
+  event(command + '-started');
+  const finish = (code) => { event(command + '-completed'); process.exit(code); };
+  if (options.cleanupFails) {
+    process.stderr.write('daemon unavailable\\n');
+    finish(1);
+  } else if (state() !== 'running') {
+    writeFileSync(file('missing-reported'), '');
+    event('container-missing');
+    process.stderr.write('Error response from daemon: No such container: ' + process.argv.at(-1) + '\\n');
+    finish(1);
+  } else {
+    setTimeout(() => {
+      if (!existsSync(root)) process.exit(0);
+      writeFileSync(file('state'), 'stopped');
+      event('daemon-stopped');
+      finish(0);
+    }, 80);
+  }
+} else {
+  process.stderr.write('unsupported fixture command\\n');
+  process.exit(1);
+}
+`, { mode: 0o700 });
+  const events = () => readFileSync(eventsFile, 'utf8').trim().split('\n').filter(Boolean);
+  const waitFor = async (name: string): Promise<void> => {
+    if (events().includes(name)) return;
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    const observed = watch(eventsFile, () => {
+      if (events().includes(name)) resolve();
+    });
+    // This crosses an actual Node subprocess boundary; fake timers cannot drive its daemon.
+    const timer = nativeTimeout(() => {
+      reject(new Error(`fake Docker did not report ${name}: ${events().join(', ')}`));
+    }, 3000);
+    if (events().includes(name)) resolve();
+    try {
+      await promise;
+    } finally {
+      observed.close();
+      nativeClearTimeout(timer);
+    }
+  };
+  return {
+    bin,
+    events,
+    waitFor,
+    exitCli: () => { writeFileSync(join(root, 'cli-exit'), ''); },
+    state: () => existsSync(stateFile) ? readFileSync(stateFile, 'utf8') : 'missing',
+    startEgress: async () => ({
+      ...LEASE,
+      close: async () => { appendFileSync(eventsFile, 'lease-closed\n'); },
+    }),
+    dispose: async () => {
+      writeFileSync(join(root, 'fixture-stop'), '');
+      if (events().includes('daemon-started')) await waitFor('daemon-exited');
+    },
   };
 }
 
@@ -382,12 +532,356 @@ describe('runFlowcheck', () => {
     expect(run.reason).toBe('sandbox_failed');
   });
 
+  it('gives an allowlist run its own network lease and releases it after the sandbox stops', async () => {
+    const repo = makeRepo(
+      baseFiles({
+        config: JSON.stringify({ ...CONFIG, network: 'allowlist', allowedDomains: ['api.example.com'] }),
+      }),
+    );
+    const events: string[] = [];
+    const lease = leaseRecorder(events);
+    const calls: Call[] = [];
+    const spawn = fakeSandbox(calls);
+
+    const run = await runFlowcheck(
+      runInput(repo, calls, {
+        startEgress: lease.startEgress,
+        dockerBin: 'docker-test',
+        spawnDocker: async (args, options) => {
+          const result = await spawn(args, options);
+          events.push('sandbox-stopped');
+          return result;
+        },
+      }),
+    );
+
+    expect(run.status).toBe('passed');
+    expect(lease.seen).toHaveLength(1);
+    // The lease is created from the run's own image and policy, and honours the run's signal.
+    expect(lease.seen[0]?.image).toBe(SANDBOX_IMAGE);
+    expect(lease.seen[0]?.allowedDomains).toEqual(['api.example.com']);
+    expect(lease.seen[0]?.dockerBin).toBe('docker-test');
+
+    // The sandbox joins only the lease's network and reaches the proxy by its container name.
+    const args = calls[0]?.args ?? [];
+    expect(args[args.indexOf('--network') + 1]).toBe(LEASE.networkName);
+    expect(args).not.toContain('bridge');
+    // Both cases of every proxy variable are set from the lease, so a proxy baked into the workspace
+    // env-file (curl and Node read the lowercase names first) cannot survive, and Node's fetch uses it.
+    for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy']) {
+      expect(envValue(args, key)).toBe(LEASE.egressUrl);
+    }
+    expect(envValue(args, 'NO_PROXY')).toBe('localhost,127.0.0.1');
+    expect(envValue(args, 'no_proxy')).toBe('localhost,127.0.0.1');
+    expect(envValue(args, 'NODE_USE_ENV_PROXY')).toBe('1');
+
+    expect(lease.closed()).toBe(1);
+    expect(events).toEqual(['sandbox-stopped', 'lease-closed']);
+  });
+
+  it('passes the run signal to the lease and releases it when the sandbox never starts', async () => {
+    const repo = makeRepo(baseFiles({ config: JSON.stringify({ ...CONFIG, network: 'allowlist', allowedDomains: ['api.example.com'] }) }));
+    const lease = leaseRecorder();
+    const controller = new AbortController();
+
+    const run = await runFlowcheck(
+      runInput(repo, [], {
+        startEgress: lease.startEgress,
+        signal: controller.signal,
+        spawnDocker: async () => {
+          throw new Error('docker run failed');
+        },
+      }),
+    );
+
+    expect(run.status).toBe('error');
+    expect(run.reason).toBe('sandbox_failed');
+    expect(lease.seen[0]?.signal).toBe(controller.signal);
+    expect(lease.closed()).toBe(1);
+  });
+
+  it('releases the lease when the sandbox times out', async () => {
+    const repo = makeRepo(baseFiles({ config: JSON.stringify({ ...CONFIG, network: 'allowlist', allowedDomains: ['api.example.com'] }) }));
+    const lease = leaseRecorder();
+
+    const run = await runFlowcheck(
+      runInput(repo, [], { startEgress: lease.startEgress, sandbox: { timedOut: true, writeResults: false } }),
+    );
+
+    expect(run.status).toBe('error');
+    expect(run.reason).toBe('timeout');
+    expect(lease.closed()).toBe(1);
+  });
+
+  it.each(['cancelled', 'timeout'] as const)(
+    'confirms daemon stop before releasing an allowlist lease after %s',
+    async (stopReason) => {
+      const repo = makeRepo(baseFiles({
+        config: JSON.stringify({ ...CONFIG, network: 'allowlist', allowedDomains: ['api.example.com'], timeoutSeconds: 60 }),
+      }));
+      const docker = dockerProcessFixture();
+      const controller = new AbortController();
+      const input = runInput(repo, [], {
+        dockerBin: docker.bin,
+        signal: controller.signal,
+        startEgress: docker.startEgress,
+      });
+      delete input.spawnDocker;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const running = runFlowcheck(input);
+        await docker.waitFor('container-created');
+        if (stopReason === 'cancelled') controller.abort();
+        else await vi.advanceTimersByTimeAsync(60_000);
+        const run = await running;
+
+        expect(run.status).toBe('error');
+        expect(run.reason).toBe(stopReason);
+        expect(docker.state()).toBe('stopped');
+        expect(docker.events()).toContain('daemon-stopped');
+        expect(docker.events().indexOf('daemon-stopped')).toBeLessThan(docker.events().indexOf('lease-closed'));
+      } finally {
+        vi.useRealTimers();
+        await docker.dispose();
+      }
+    },
+  );
+
+  it('reconciles a container created after the first stop reported it missing before releasing the lease', async () => {
+    const repo = makeRepo(baseFiles({
+      config: JSON.stringify({ ...CONFIG, network: 'allowlist', allowedDomains: ['api.example.com'] }),
+    }));
+    const docker = dockerProcessFixture({ lateCreation: true });
+    const controller = new AbortController();
+    const input = runInput(repo, [], {
+      dockerBin: docker.bin,
+      signal: controller.signal,
+      startEgress: docker.startEgress,
+    });
+    delete input.spawnDocker;
+    try {
+      const running = runFlowcheck(input);
+      await docker.waitFor('daemon-started');
+      controller.abort();
+      await docker.waitFor('container-created');
+      docker.exitCli();
+      const run = await running;
+
+      expect(run.reason).toBe('cancelled');
+      expect(docker.events()).toContain('container-missing');
+      expect(docker.state()).toBe('stopped');
+      expect(docker.events().indexOf('daemon-stopped')).toBeLessThan(docker.events().indexOf('lease-closed'));
+    } finally {
+      await docker.dispose();
+    }
+  });
+
+  it('observes cancellation that occurs while the default Docker abort listener is being registered', async () => {
+    const repo = makeRepo(baseFiles({
+      config: JSON.stringify({ ...CONFIG, network: 'allowlist', allowedDomains: ['api.example.com'] }),
+    }));
+    const docker = dockerProcessFixture();
+    const controller = new AbortController();
+    const register = controller.signal.addEventListener.bind(controller.signal);
+    let armCancellation = false;
+    const listener = vi.spyOn(controller.signal, 'addEventListener').mockImplementation((type, callback, options) => {
+      if (armCancellation && type === 'abort') {
+        armCancellation = false;
+        controller.abort();
+      }
+      register(type, callback, options);
+    });
+    const input = runInput(repo, [], {
+      dockerBin: docker.bin,
+      signal: controller.signal,
+      startEgress: async () => {
+        armCancellation = true;
+        return docker.startEgress();
+      },
+    });
+    delete input.spawnDocker;
+    try {
+      const running = runFlowcheck(input);
+      await docker.waitFor('container-created');
+      docker.exitCli();
+      const run = await running;
+
+      expect(run.reason).toBe('cancelled');
+      expect(docker.state()).toBe('stopped');
+      expect(docker.events().indexOf('daemon-stopped')).toBeLessThan(docker.events().indexOf('lease-closed'));
+    } finally {
+      listener.mockRestore();
+      await docker.dispose();
+    }
+  });
+
+  it('does not release an allowlist lease when default Docker cleanup cannot confirm the workload stopped', async () => {
+    const repo = makeRepo(baseFiles({
+      config: JSON.stringify({ ...CONFIG, network: 'allowlist', allowedDomains: ['api.example.com'] }),
+    }));
+    const docker = dockerProcessFixture({ cleanupFails: true });
+    const controller = new AbortController();
+    const input = runInput(repo, [], {
+      dockerBin: docker.bin,
+      signal: controller.signal,
+      startEgress: docker.startEgress,
+    });
+    delete input.spawnDocker;
+    try {
+      const running = runFlowcheck(input);
+      await docker.waitFor('container-created');
+      controller.abort();
+      docker.exitCli();
+      const run = await running;
+
+      expect(run.status).toBe('error');
+      expect(run.reason).toBe('cancelled');
+      expect(docker.state()).toBe('running');
+      expect(docker.events()).not.toContain('lease-closed');
+    } finally {
+      await docker.dispose();
+    }
+  });
+
+  it('returns sandbox_failed and releases its lease when the default Docker executable cannot start', async () => {
+    const repo = makeRepo(baseFiles({
+      config: JSON.stringify({ ...CONFIG, network: 'allowlist', allowedDomains: ['api.example.com'] }),
+    }));
+    const lease = leaseRecorder();
+    const input = runInput(repo, [], {
+      dockerBin: join(tmp, 'missing-docker-executable'),
+      startEgress: lease.startEgress,
+    });
+    delete input.spawnDocker;
+
+    const run = await runFlowcheck(input);
+
+    expect(run.status).toBe('error');
+    expect(run.reason).toBe('sandbox_failed');
+    expect(lease.closed()).toBe(1);
+  });
+
+  it('returns sandbox_failed instead of passing when the stopped sandbox lease cleanup fails', async () => {
+    const repo = makeRepo(baseFiles({
+      config: JSON.stringify({ ...CONFIG, network: 'allowlist', allowedDomains: ['api.example.com'] }),
+    }));
+    const run = await runFlowcheck(runInput(repo, [], {
+      startEgress: async () => ({
+        ...LEASE,
+        close: async () => { throw new Error('owned network removal failed'); },
+      }),
+    }));
+
+    expect(run.status).toBe('error');
+    expect(run.reason).toBe('sandbox_failed');
+  });
+
+  it('stops with sandbox_failed and never starts the sandbox when the lease cannot be acquired', async () => {
+    const repo = makeRepo(baseFiles({ config: JSON.stringify({ ...CONFIG, network: 'allowlist', allowedDomains: ['api.example.com'] }) }));
+    const calls: Call[] = [];
+
+    const run = await runFlowcheck(
+      runInput(repo, calls, {
+        startEgress: async () => {
+          throw new Error('network create failed');
+        },
+      }),
+    );
+
+    expect(run.status).toBe('error');
+    expect(run.reason).toBe('sandbox_failed');
+    expect(calls).toHaveLength(0);
+    expect(store.loadRun('run-0000-0001')?.status).toBe('error');
+  });
+
+  it('leaves none and open runs without a lease and with every proxy variable cleared', async () => {
+    for (const network of ['none', 'open'] as const) {
+      const repo = makeRepo(baseFiles({ config: JSON.stringify({ ...CONFIG, network }) }));
+      const lease = leaseRecorder();
+      const calls: Call[] = [];
+
+      const run = await runFlowcheck(runInput(repo, calls, { startEgress: lease.startEgress }));
+
+      expect(run.status).toBe('passed');
+      expect(lease.seen).toHaveLength(0);
+      expect(lease.closed()).toBe(0);
+      const args = calls[0]?.args ?? [];
+      expect(args[args.indexOf('--network') + 1]).toBe(network === 'none' ? 'none' : 'bridge');
+      // No lease means no reachable proxy: every proxy variable is stated as empty and Node's proxy switch is off.
+      expect(envValue(args, 'HTTP_PROXY')).toBe('');
+      expect(envValue(args, 'HTTPS_PROXY')).toBe('');
+      expect(envValue(args, 'https_proxy')).toBe('');
+      expect(envValue(args, 'NODE_USE_ENV_PROXY')).toBe('0');
+      expect(args.some((arg) => /^https?:\/\/[^/]/.test(arg))).toBe(false);
+      rmSync(repo.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('prepares the sandbox image before it takes an allowlist lease, because the lease runs the proxy from it', async () => {
+    const repo = makeRepo(
+      baseFiles({
+        config: JSON.stringify({ ...CONFIG, network: 'allowlist', allowedDomains: ['api.example.com'] }),
+      }),
+    );
+    const events: string[] = [];
+    const lease = leaseRecorder(events);
+    const calls: Call[] = [];
+    const spawn = fakeSandbox(calls);
+    const controller = new AbortController();
+
+    const run = await runFlowcheck(
+      runInput(repo, calls, {
+        startEgress: async (options) => {
+          events.push('lease');
+          return lease.startEgress(options);
+        },
+        prepareSandbox: async (signal) => {
+          expect(signal).toBe(controller.signal);
+          events.push('image-ready');
+        },
+        signal: controller.signal,
+        spawnDocker: async (args, options) => {
+          const result = await spawn(args, options);
+          events.push('sandbox-stopped');
+          return result;
+        },
+      }),
+    );
+
+    expect(run.status).toBe('passed');
+    expect(events).toEqual(['image-ready', 'lease', 'sandbox-stopped', 'lease-closed']);
+  });
+
+  it('takes no lease when the sandbox image cannot be prepared', async () => {
+    const repo = makeRepo(
+      baseFiles({
+        config: JSON.stringify({ ...CONFIG, network: 'allowlist', allowedDomains: ['api.example.com'] }),
+      }),
+    );
+    const lease = leaseRecorder();
+    const calls: Call[] = [];
+
+    const run = await runFlowcheck(
+      runInput(repo, calls, {
+        startEgress: lease.startEgress,
+        prepareSandbox: async () => {
+          throw new Error('image build failed');
+        },
+      }),
+    );
+
+    expect(run.status).toBe('error');
+    expect(run.reason).toBe('sandbox_unavailable');
+    expect(lease.seen).toHaveLength(0);
+    expect(calls).toHaveLength(0);
+  });
+
   it('ignores head-only flows until approved, and ignores head edits of trusted flows', async () => {
     const candidateText = flowJson('billing-pro', 'Billing pro');
     const repo = makeRepo(baseFiles(), {
       'src/billing/plan.ts': PLAN_AFTER,
-      '.greptile/flows/billing-pro.json': candidateText,
-      '.greptile/flows/checkout.json': flowJson('checkout', 'Hacked checkout'),
+      '.opengreptile/flows/billing-pro.json': candidateText,
+      '.opengreptile/flows/checkout.json': flowJson('checkout', 'Hacked checkout'),
     });
 
     const unapprovedCalls: Call[] = [];
@@ -486,8 +980,8 @@ describe('runFlowcheck', () => {
     const candidateText = flowJson('billing-pro', 'Billing pro');
     const repo = makeRepo(baseFiles(), {
       'src/billing/plan.ts': PLAN_AFTER,
-      '.greptile/flows/billing-pro.json': candidateText,
-      '.greptile/flows/broken.json': '{not json',
+      '.opengreptile/flows/billing-pro.json': candidateText,
+      '.opengreptile/flows/broken.json': '{not json',
     });
     const calls: Call[] = [];
 
@@ -510,7 +1004,7 @@ describe('runFlowcheck', () => {
   it('keeps the run result when saving candidates throws', async () => {
     const repo = makeRepo(baseFiles(), {
       'src/billing/plan.ts': PLAN_AFTER,
-      '.greptile/flows/billing-pro.json': flowJson('billing-pro', 'Billing pro'),
+      '.opengreptile/flows/billing-pro.json': flowJson('billing-pro', 'Billing pro'),
     });
     vi.spyOn(store, 'saveCandidates').mockImplementation(() => {
       throw new Error('disk full');

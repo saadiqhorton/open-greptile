@@ -33,7 +33,7 @@ describe("badge image (P1-10)", () => {
 
     const svg = renderBadge(facts);
     expect(svg).toContain("P1 · 1 finding");
-    expect(svg).toContain("greptile");
+    expect(svg).toContain(">opengreptile<");
     expect(svg).not.toContain("src/");
     expect(svg).not.toContain("Secret-looking");
     expect(svg).not.toContain("Source sentinel");
@@ -55,7 +55,7 @@ describe("badge image (P1-10)", () => {
   it("renders clean and incomplete verdicts", () => {
     expect(badgeMessage({ verdict: "clean", findings: 0 })).toBe("clean");
     expect(badgeMessage({ verdict: "incomplete", findings: 0 })).toBe("incomplete");
-    expect(renderBadge({ verdict: "clean", findings: 0 })).toContain('aria-label="open greptile: clean"');
+    expect(renderBadge({ verdict: "clean", findings: 0 })).toContain('aria-label="OpenGreptile: clean"');
     expect(renderBadge({ verdict: "incomplete", findings: 0 })).toContain("#bf8700");
   });
 

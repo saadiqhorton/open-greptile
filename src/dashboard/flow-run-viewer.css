@@ -1,0 +1,47 @@
+/* Flow run viewer (components/FlowRunViewer.tsx). Uses the :root tokens from styles.css only. */
+.flow-viewer { container-type: inline-size; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; color: var(--text); font-size: 13px; overflow-wrap: anywhere; }
+.flow-viewer ul, .flow-viewer ol { margin: 0; padding: 0; list-style: none; }
+.flow-viewer h4 { margin: 0; font-size: 13px; font-weight: 600; }
+.flow-viewer-empty { margin: 0; padding: 12px; border: 1px dashed var(--line-strong); border-radius: var(--r); color: var(--text-2); }
+
+.flow-viewer-notices { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--panel); }
+.flow-viewer-notices ul { display: grid; gap: 8px; }
+.flow-viewer-notices p { margin: 0; color: var(--text-2); line-height: 1.5; white-space: pre-wrap; }
+.flow-viewer-notices code { color: var(--text-3); font-size: 12px; }
+.flow-viewer-notices a { justify-self: start; font-size: 12px; text-underline-offset: 3px; }
+
+.flow-viewer-row { width: 100%; min-width: 0; min-height: 28px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding: 4px 8px; border: 0; border-left: 2px solid transparent; border-radius: var(--r); color: var(--text); background: transparent; text-align: left; }
+.flow-viewer-row:hover, .flow-viewer-row[aria-current] { background: var(--raised); }
+.flow-viewer-row[aria-current] { border-left-color: var(--text); }
+.flow-viewer-label { min-width: 0; flex: 1 1 12ch; }
+.flow-viewer-number { min-width: 2ch; color: var(--text-3); font: 400 12px var(--mono); }
+
+.flow-viewer-width { justify-self: end; }
+.flow-viewer-layout { min-width: 0; display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: start; gap: 16px; }
+.flow-viewer-layout[data-wide="true"] { grid-template-columns: minmax(0, 1fr); }
+.flow-viewer-layout[data-wide="true"] .flow-viewer-stage { order: -1; }
+.flow-viewer-list, .flow-viewer-stage { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.flow-viewer-flows { padding-bottom: 8px !important; border-bottom: 1px solid var(--line); }
+.flow-viewer-steps { display: grid; gap: 8px; }
+.flow-viewer-steps ul { padding-left: 24px; }
+.flow-viewer-problem { margin: 0; color: var(--p1); }
+.flow-viewer-observed { margin: 0; padding: 0 8px 4px 10px; color: var(--text-2); font-size: 12px; white-space: pre-wrap; }
+
+.flow-viewer-status, .flow-viewer-outcome { display: inline-flex; align-items: baseline; gap: 4px; color: var(--text-2); font-size: 12px; font-weight: 500; }
+.flow-viewer-status[data-status="failed"], .flow-viewer-outcome[data-status="failed"] { color: var(--err); }
+.flow-viewer-status[data-status="passed"], .flow-viewer-outcome[data-status="passed"] { color: var(--ok); }
+.flow-viewer-status[data-status="incomplete"], .flow-viewer-outcome[data-status="blocked"] { color: var(--p1); }
+.flow-viewer-outcome[data-status="not_attempted"], .flow-viewer-check[data-status="not_attempted"] { color: var(--text-3); }
+
+.flow-viewer-video { width: 100%; max-height: 70vh; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--canvas); }
+.flow-viewer-chapters { min-width: 0; display: flex; flex-wrap: wrap; gap: 2px; }
+.flow-viewer-chapters li { flex-basis: 28px; flex-shrink: 0; }
+.flow-viewer-chapters button { width: 100%; height: 28px; padding: 0; border: 1px solid var(--line-strong); border-radius: var(--r); color: var(--text); background: var(--panel); font: 400 11px var(--mono); }
+.flow-viewer-chapters button[data-reached="false"] { border-style: dashed; color: var(--text-3); }
+.flow-viewer-chapters button:hover, .flow-viewer-chapters button[aria-current] { background: var(--raised); }
+.flow-viewer-chapters button[aria-current] { border-color: var(--text); }
+
+@container (max-width: 640px) {
+  .flow-viewer-width { display: none; }
+  .flow-viewer-layout { grid-template-columns: minmax(0, 1fr); }
+}

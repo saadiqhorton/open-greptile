@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { dataDir } from './config.ts';
 import { migrateReviewSeverities } from '../review/severity.ts';
 import { repoKey, type FindingState, type FindingStateRow, type LearnedPreference, type RepoSettings, type StoredReview } from './types.ts';
+import type { ReviewSettings } from '../review/policy.ts';
 import type { BadgeFacts } from './badge.ts';
 import type { StageTimings } from './timings.ts';
 
@@ -56,6 +57,8 @@ function db() {
   -- When each review row was written, kept apart so retention never has to
   -- ALTER an existing reviews table.
   CREATE TABLE IF NOT EXISTS review_times (id TEXT PRIMARY KEY, saved_at INTEGER NOT NULL);
+  -- Which pull request each review belongs to, for the footer's review count.
+  CREATE TABLE IF NOT EXISTS review_pulls (id TEXT PRIMARY KEY, repo TEXT NOT NULL, number INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS worker_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `);
   // A preferences table created before the `manual` flag lacks the column, and
@@ -79,11 +82,20 @@ function db() {
   return opened;
 }
 
-export function saveReview(id: string, result: StoredReview) {
+export function saveReview(id: string, result: StoredReview, pull?: { repo: string; number: number }) {
   const database = db();
   database.prepare('INSERT OR REPLACE INTO reviews (id, result) VALUES (?, ?)').run(id, JSON.stringify(result));
   // Written together so every stored review can be reached by retention.
   database.prepare('INSERT OR REPLACE INTO review_times (id, saved_at) VALUES (?, ?)').run(id, Date.now());
+  if (pull) database.prepare('INSERT OR REPLACE INTO review_pulls (id, repo, number) VALUES (?, ?, ?)').run(id, pull.repo, pull.number);
+}
+
+/** Stored reviews of a pull request other than `id`; the caller adds the review it is about to save. */
+export function priorReviewCount(id: string, pull: { repo: string; number: number }): number {
+  const row = db().prepare(
+    'SELECT COUNT(*) AS count FROM review_pulls p JOIN reviews r ON r.id = p.id WHERE p.repo = ? AND p.number = ? AND p.id <> ?',
+  ).get(pull.repo, pull.number, id);
+  return Number(row?.count ?? 0);
 }
 
 export function loadReview(id: string): StoredReview | undefined {
@@ -106,6 +118,26 @@ export function settingsFor(owner: string, repo: string): RepoSettings {
 
 export function saveSettings(settings: RepoSettings) {
   db().prepare('INSERT OR REPLACE INTO repositories (name, settings) VALUES (?, ?)').run(repoKey(settings.owner, settings.repo), JSON.stringify(settings));
+}
+
+const organizationReviewKey = 'organizationReview';
+
+/** The organization-wide review defaults the dashboard saved, or undefined when none are set. */
+export function organizationReviewSettings(): ReviewSettings | undefined {
+  const raw = getWorkerSetting(organizationReviewKey);
+  return raw === undefined ? undefined : JSON.parse(raw) as ReviewSettings;
+}
+
+export function saveOrganizationReviewSettings(value: ReviewSettings | undefined) {
+  if (value === undefined) deleteWorkerSetting(organizationReviewKey);
+  else setWorkerSetting(organizationReviewKey, JSON.stringify(value));
+}
+
+/** Dashboard default layers for a repository, lowest precedence first: organization, then repository. */
+export function reviewDefaults(owner: string, repo: string): ReviewSettings[] {
+  const organization = organizationReviewSettings();
+  const repository = settingsFor(owner, repo).review;
+  return [organization, repository].filter((layer): layer is ReviewSettings => layer !== undefined);
 }
 
 export function getKnowledge(owner: string, repo: string) {
@@ -221,9 +253,13 @@ const repoName = (repo: string) => repo.trim().toLowerCase();
  */
 export function saveFindingStates(repo: string, rows: Array<Omit<FindingStateRow, 'observedAt'>>) {
   const name = repoName(repo);
-  const upsert = db().prepare(`INSERT OR REPLACE INTO finding_states
+  // A row keeps the time its state was first seen: rewriting it on every run would stop old signals ageing out.
+  const upsert = db().prepare(`INSERT INTO finding_states
     (repo, url, path, title, severity, category, resolved, line_changed, state, observed_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(repo, url) DO UPDATE SET path = excluded.path, title = excluded.title, severity = excluded.severity,
+      category = excluded.category, resolved = excluded.resolved, line_changed = excluded.line_changed, state = excluded.state,
+      observed_at = CASE WHEN finding_states.state = excluded.state THEN finding_states.observed_at ELSE excluded.observed_at END`);
   const now = Date.now();
   for (const row of rows) {
     upsert.run(
@@ -394,4 +430,8 @@ export function getWorkerSetting(key: string): string | undefined {
 
 export function setWorkerSetting(key: string, value: string) {
   db().prepare('INSERT OR REPLACE INTO worker_settings (key, value) VALUES (?, ?)').run(key, value);
+}
+
+export function deleteWorkerSetting(key: string) {
+  db().prepare('DELETE FROM worker_settings WHERE key = ?').run(key);
 }

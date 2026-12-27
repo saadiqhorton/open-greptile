@@ -1,27 +1,35 @@
 import { useCallback, useEffect, useState } from "react";
 
-export type Page = "reviews" | "settings" | "setup";
-export type ReviewTab = "overview" | "review" | "diff" | "tour" | "chat" | "live";
+export type Page = "reviews" | "flowcheck" | "settings" | "setup";
+export type FlowcheckTab = "configuration" | "environments" | "flows";
+export type ReviewTab = "overview" | "review" | "diff" | "tour" | "chat" | "live" | "flowcheck";
 
 /**
  * Dashboard state kept in the URL search params:
- * - `?page=settings` for the settings page, `?page=setup` for the Setup page (reviews is the default and is omitted)
+ * - `?page=flowcheck&tab=configuration|environments|flows&repo=owner/repo` for Flowcheck
+ * - `?page=settings` for settings, or `?page=setup` for Setup (reviews is the default)
  * - `?review=<job id>` for the selected review
- * - `&tab=diff|tour|chat` for the review tab (review is the default and is omitted)
+ * - `&tab=diff|tour|chat|flowcheck` for the review tab (review is the default)
  * - `&file=<path>&line=<n>` for the file and line the full diff should open at
+ * - Flowcheck review state may also include `flow`, `step` and `check`
  */
 export interface DashboardLocation {
   page: Page;
   review?: string;
-  tab: ReviewTab;
-  /** Only meaningful on the diff tab: the file the viewer opens and scrolls to. */
+  tab: ReviewTab | FlowcheckTab;
+  repo?: string;
   file?: string;
-  /** Only meaningful with `file`: the line (or the finding on it) to scroll to. */
   line?: number;
+  flow?: string;
+  step?: string;
+  check?: string;
 }
 
-const tabs: ReviewTab[] = ["overview", "review", "diff", "tour", "chat", "live"];
+const tabs: ReviewTab[] = ["overview", "review", "diff", "tour", "chat", "live", "flowcheck"];
+const flowcheckTabs: FlowcheckTab[] = ["configuration", "environments", "flows"];
 const jobId = /^[\w-]{1,100}$/;
+const repositoryName = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
+const locationToken = /^[\w.-]{1,100}$/;
 
 /**
  * A repository-relative path for a diff deep link. Git allows most characters in a
@@ -36,15 +44,32 @@ function safeFilePath(value: string) {
   return !value.split("/").some((segment) => segment === "..");
 }
 
+function safeToken(value: string) {
+  return locationToken.test(value);
+}
+
 export function readLocation(search = window.location.search): DashboardLocation {
   const params = new URLSearchParams(search);
-  if (params.get("page") === "settings") return { page: "settings", tab: "review" };
-  if (params.get("page") === "setup") return { page: "setup", tab: "review" };
+  const page = params.get("page");
+  if (page === "flowcheck") {
+    const tab = params.get("tab");
+    const repo = params.get("repo") ?? "";
+    return {
+      page,
+      tab: flowcheckTabs.includes(tab as FlowcheckTab) ? tab as FlowcheckTab : "configuration",
+      ...(repositoryName.test(repo) ? { repo } : {}),
+    };
+  }
+  if (page === "settings") return { page: "settings", tab: "review" };
+  if (page === "setup") return { page: "setup", tab: "review" };
   const review = params.get("review") ?? "";
   const tab = params.get("tab") as ReviewTab | null;
   const selected = review && tab && tabs.includes(tab) ? tab : "review";
   const file = params.get("file") ?? "";
   const line = Number(params.get("line"));
+  const flow = params.get("flow") ?? "";
+  const step = params.get("step") ?? "";
+  const check = params.get("check") ?? "";
   if (selected === "diff" && safeFilePath(file)) {
     return {
       page: "reviews",
@@ -54,23 +79,41 @@ export function readLocation(search = window.location.search): DashboardLocation
       ...(Number.isInteger(line) && line > 0 && line <= 1_000_000 ? { line } : {}),
     };
   }
-  return { page: "reviews", review: jobId.test(review) ? review : undefined, tab: selected };
+  return {
+    page: "reviews",
+    review: jobId.test(review) ? review : undefined,
+    tab: selected,
+    ...(selected === "flowcheck" && safeToken(flow) ? { flow } : {}),
+    ...(selected === "flowcheck" && safeToken(step) ? { step } : {}),
+    ...(selected === "flowcheck" && safeToken(check) ? { check } : {}),
+  };
 }
 
-export function locationSearch({ page, review, tab, file, line }: DashboardLocation): string {
+export function locationSearch(location: DashboardLocation): string {
   const params = new URLSearchParams();
-  if (page === "settings" || page === "setup") params.set("page", page);
-  else if (review) {
-    params.set("review", review);
-    if (tab !== "review") params.set("tab", tab);
-    if (tab === "diff" && file) {
-      params.set("file", file);
-      if (line) params.set("line", String(line));
+  if (location.page === "flowcheck") {
+    params.set("page", "flowcheck");
+    params.set("tab", flowcheckTabs.includes(location.tab as FlowcheckTab) ? location.tab : "configuration");
+    if (location.repo && repositoryName.test(location.repo)) params.set("repo", location.repo);
+  } else if (location.page === "settings" || location.page === "setup") {
+    params.set("page", location.page);
+  } else if (location.review) {
+    params.set("review", location.review);
+    if (location.tab !== "review") params.set("tab", location.tab);
+    if (location.tab === "diff" && location.file) {
+      params.set("file", location.file);
+      if (location.line) params.set("line", String(location.line));
+    }
+    if (location.tab === "flowcheck") {
+      if (location.flow) params.set("flow", location.flow);
+      if (location.step) params.set("step", location.step);
+      if (location.check) params.set("check", location.check);
     }
   }
   const search = params.toString();
   return search ? `?${search}` : "";
 }
+
 
 /**
  * Keeps the location in React state and in the History API. `push` adds a

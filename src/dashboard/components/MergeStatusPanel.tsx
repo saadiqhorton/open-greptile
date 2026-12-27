@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { errorMessage, githubUrl, request } from "../api";
-import type { CheckEvidence, Job, PullRequestComment, Review } from "../api";
+import type { CheckEvidence, Job, Review } from "../api";
+import type { PullRequestComment } from "../../worker/types";
 import { GithubEvidenceLink } from "./GithubEvidenceLink";
 
 export interface MergeStatus {

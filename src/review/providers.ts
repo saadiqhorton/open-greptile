@@ -74,6 +74,15 @@ export function modelReview(
   return modelRequest(provider, input, reviewInstructions(), reviewFormat, responseSchema, signal, options);
 }
 
+/** One schema-validated model call with the caller's own instructions. */
+export function modelStructured<T>(
+  provider: Provider,
+  request: { name: string; instructions: string; input: string; schema: z.ZodType<T>; signal?: AbortSignal },
+  options: ModelCallOptions = {},
+): Promise<T> {
+  return modelRequest(provider, request.input, request.instructions, structuredFormat(request.name, request.schema), request.schema, request.signal, options);
+}
+
 export async function answerReviewQuestion(
   provider: Provider,
   options: { question: string; comment: string; context: string; sources?: ContextSnippet[]; signal?: AbortSignal },

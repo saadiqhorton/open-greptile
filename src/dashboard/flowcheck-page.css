@@ -1,0 +1,24 @@
+/* Flowcheck page (components/FlowcheckPage.tsx). Tokens from styles.css only.
+   The page owns the repository choice, so every tab below reads the same repository and the tabs stay put. */
+.flowcheck-page { flex: none; align-self: center; width: min(100%, 1328px); min-width: 0; display: grid; gap: 16px; padding: 16px 24px 24px; }
+/* The body takes its content's height, so the page's bottom padding scrolls with it instead of being clipped by a shrinking flex item. */
+.workspace[data-page="flowcheck"] .workspace-body { flex: none; }
+.flowcheck-page-repository { width: min(100%, 320px); min-width: 0; display: grid; gap: 6px; color: var(--text-2); font-size: 12px; }
+.flowcheck-page-repository select { width: 100%; min-width: 0; }
+.flowcheck-page-tabs { display: flex; gap: 16px; border-bottom: 1px solid var(--line); min-width: 0; overflow-x: auto; }
+.flowcheck-page-tabs button { height: 36px; padding: 0; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; color: var(--text-3); background: transparent; font: inherit; }
+.flowcheck-page-tabs button[aria-selected="true"] { border-bottom-color: var(--text); color: var(--text); }
+.flowcheck-page-tabs button:focus-visible { outline: 2px solid var(--line-strong); outline-offset: 2px; }
+.flowcheck-page-panel { min-width: 0; padding-top: 16px; }
+.flowcheck-page-panel > .flowcheck-sandbox { margin-bottom: 16px; }
+.flowcheck-page-status { display: grid; justify-items: start; gap: 8px; margin: 0; color: var(--text-3); font-size: 12px; line-height: 1.5; }
+.flowcheck-page-status > .message { margin: 0; }
+
+@media (max-width: 900px) {
+  .flowcheck-page { padding: 12px; }
+}
+
+@media (max-width: 420px) {
+  .flowcheck-page { gap: 12px; }
+  .flowcheck-page-repository { width: 100%; }
+}

@@ -1,8 +1,20 @@
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+/**
+ * Protocol version of the sandbox's driver channel (driver.mjs and src/flowcheck/driver.ts).
+ * It is part of the image tag, so an older tag such as :local never counts as ready for this
+ * protocol: the name differs, image inspect misses, and the worker builds the current image.
+ * Bump it whenever the channel changes in a way an older sandbox cannot speak.
+ *
+ * driver-v2: the sandbox image also carries the canonical egress proxy at
+ * /opt/flowcheck/egress-proxy.mjs, which an allowlist lease runs as a separate container.
+ * A driver-v1 or :local image has no such module, so it can never serve an allowlist run.
+ */
+const SANDBOX_IMAGE_PROTOCOL = 'driver-v2';
+
 /** The sandbox image every Flowcheck run uses. The worker builds it from docker/flowcheck when it is missing. */
-export const SANDBOX_IMAGE = 'open-greptile-flowcheck:local';
+export const SANDBOX_IMAGE = `open-greptile-flowcheck:${SANDBOX_IMAGE_PROTOCOL}`;
 const SANDBOX_CONTEXT = fileURLToPath(new URL('../../../docker/flowcheck', import.meta.url));
 
 const PROBE_TIMEOUT_MS = 10_000;
@@ -34,7 +46,9 @@ export function execDocker(dockerBin = 'docker'): DockerExec {
       let stderr = '';
       child.stdout.on('data', (chunk: Buffer) => { stdout = (stdout + chunk.toString()).slice(-MAX_OUTPUT); });
       child.stderr.on('data', (chunk: Buffer) => { stderr = (stderr + chunk.toString()).slice(-MAX_OUTPUT); });
-      const timer = setTimeout(() => child.kill('SIGTERM'), timeoutMs);
+      // The CLI must actually exit at the deadline: SIGTERM alone can leave provisioning or
+      // cleanup waiting forever, and a late create could otherwise outlive its owner's cleanup.
+      const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
       child.on('error', (error) => { clearTimeout(timer); reject(error); });
       child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
     });

@@ -264,17 +264,17 @@ describe("the default ignore list in a repository's policy", () => {
     for (const path of [".agents/skills/our-own/SKILL.md", ".claude/skills/our-own/SKILL.md", "src/index.ts", "docs/convex/SKILL.md"]) {
       expect(policy.allowed(path), path).toBe(true);
     }
-    const off = await policyFor({ "skills-lock.json": lock, "greptile.json": JSON.stringify({ defaultIgnores: false }) });
+    const off = await policyFor({ "skills-lock.json": lock, ".opengreptile.json": JSON.stringify({ defaultIgnores: false }) });
     expect(off.allowed(".agents/skills/convex/SKILL.md")).toBe(true);
   });
 
   it("lets a repository re-include one file with !pattern, or turn the list off", async () => {
-    const reinclude = await policyFor({ "greptile.json": JSON.stringify({ ignorePatterns: "!package-lock.json\nscripts/**" }) });
+    const reinclude = await policyFor({ ".opengreptile.json": JSON.stringify({ ignorePatterns: "!package-lock.json\nscripts/**" }) });
     expect(reinclude.allowed("package-lock.json")).toBe(true);
     expect(reinclude.allowed("yarn.lock")).toBe(false);
     expect(reinclude.allowed("scripts/build.sh")).toBe(false);
 
-    const off = await policyFor({ "greptile.json": JSON.stringify({ defaultIgnores: false }) });
+    const off = await policyFor({ ".opengreptile.json": JSON.stringify({ defaultIgnores: false }) });
     expect(off.allowed("package-lock.json")).toBe(true);
     expect(off.allowed("dist/app.js")).toBe(true);
   });

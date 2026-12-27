@@ -1,6 +1,6 @@
-import type { FlowcheckOverrides } from "../flowcheck/types";
 import type { PullRequestComment, ReviewProgress, ReviewStageName } from "../worker/types";
-export type { FlowcheckOverrides, PullRequestComment };
+import type { ReviewSettings } from "../review/policy";
+import type { ApiKeyRecord } from "../worker/api-v1/keys";
 
 export interface LiveModelSnapshot {
   stage: ReviewStageName;
@@ -67,6 +67,10 @@ export interface Job {
   filterReason?: string;
   /** Why the job failed, in the worker's words: the stage and the API message. */
   failureReason?: string;
+  /** Latest Flowcheck outcome copied onto the review job for compact inbox/overview display. */
+  flowcheckStatus?: "passed" | "failed" | "error" | "skipped";
+  flowcheckFlowCount?: number;
+  flowcheckPassedCount?: number;
 }
 
 export type PublicationMode = "preview" | "automatic";
@@ -203,12 +207,13 @@ export interface RepositorySettings {
   repo: string;
   provider?: string;
   mode?: PublicationMode;
-  flowcheck?: FlowcheckOverrides;
+  review?: ReviewSettings;
 }
 
 export interface Settings {
   providers: Provider[];
   repositories: RepositorySettings[];
+  organizationReview?: ReviewSettings;
 }
 
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -234,6 +239,9 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new Error(messages[body.error ?? ""] ?? `The worker returned HTTP ${response.status}.`);
   }
 
+  // A 204 No Content reply (a revoked key) has no body to read.
+  if (response.status === 204) return undefined as T;
+
   if (!response.headers.get("content-type")?.includes("application/json")) {
     throw new Error("The dashboard could not read the worker response.");
   }
@@ -247,6 +255,27 @@ export function update<T>(path: string, body: object, method = "POST"): Promise<
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+}
+
+/** A key's lifetime in days; `null` never expires. */
+export type ApiKeyExpiry = 30 | 90 | 365 | null;
+
+/** The `POST /api/api-keys` reply: the key record and its secret, which the worker returns only once. */
+export interface CreatedApiKey {
+  key: ApiKeyRecord;
+  secret: string;
+}
+
+export async function listApiKeys(): Promise<ApiKeyRecord[]> {
+  return (await request<{ keys: ApiKeyRecord[] }>("/api/api-keys")).keys;
+}
+
+export function createApiKey(name: string, expiresInDays: ApiKeyExpiry): Promise<CreatedApiKey> {
+  return update<CreatedApiKey>("/api/api-keys", { name, expiresInDays });
+}
+
+export function revokeApiKey(id: string): Promise<void> {
+  return request<void>(`/api/api-keys/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
 export function githubUrl(job: Job, view?: "files"): string {

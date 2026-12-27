@@ -1,0 +1,27 @@
+/* Flowcheck environment page (components/FlowcheckEnvironment.tsx). Tokens from styles.css only; no page scroll at 390 px. */
+.flowcheck-env { width: min(100%, 808px); min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.flowcheck-env > .message { margin: 0; }
+.flowcheck-env-field { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; color: var(--text-2); font-size: 12px; }
+.flowcheck-env-field > :is(input, select, textarea) { width: 100%; min-width: 0; }
+.flowcheck-env-field > textarea { resize: vertical; line-height: 1.5; }
+.flowcheck-env textarea.mono, .flowcheck-env input.mono { font-family: var(--mono); font-size: 12px; }
+.flowcheck-env textarea[readonly], .flowcheck-env input[readonly] { color: var(--text-2); background: var(--canvas); }
+.flowcheck-env textarea.flowcheck-env-masked { -webkit-text-security: disc; }
+.flowcheck-env-hint { color: var(--text-3); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.flowcheck-env-over { color: var(--err); }
+.flowcheck-env-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.flowcheck-env-tabs { position: static; max-width: 100%; overflow-x: auto; padding: 0; }
+.flowcheck-env-panel:not([hidden]), .flowcheck-env-section, .flowcheck-env-form, .flowcheck-env-guide { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; }
+.flowcheck-env-panel:not([hidden]) { gap: 24px; }
+.flowcheck-env-section, .flowcheck-env-form { gap: 10px; }
+.flowcheck-env-guide { gap: 14px; padding: 16px; }
+.flowcheck-env-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.flowcheck-env-network { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 0; padding: 0; border: 0; }
+.flowcheck-env-network legend { padding: 0; margin-bottom: 8px; color: var(--text); font-size: 14px; font-weight: 600; }
+.flowcheck-env-network .flowcheck-env-network legend { color: var(--text-2); font-size: 12px; font-weight: 500; }
+.flowcheck-env-check { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 13px; }
+.flowcheck-env-check input { min-height: 0; margin: 0; accent-color: var(--accent); }
+.flowcheck-env-domains { margin: 0; padding-left: 20px; color: var(--text-2); font-size: 12px; overflow-wrap: anywhere; }
+.flowcheck-env-name, .flowcheck-env-value { min-width: 0; overflow-wrap: anywhere; }
+.flowcheck-env-value { white-space: pre-wrap; }
+.flowcheck-env-log { max-height: 320px; margin: 6px 0 0; padding: 10px; overflow: auto; border: 1px solid var(--line); border-radius: var(--r); background: var(--canvas); color: var(--code-text); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }

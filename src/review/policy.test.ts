@@ -14,7 +14,7 @@ async function load(configs: Record<string, object | undefined>) {
 
 describe("summary configuration (P1-07, P1-09)", () => {
   it("uses the documented defaults when the repository has no summary block", async () => {
-    const policy = await load({ ".greptile/config.json": {} });
+    const policy = await load({ ".opengreptile/config.json": {} });
     expect(policy.summary(["src/a.ts"])).toEqual({
       sections: {
         text: { enabled: true, collapsed: false },
@@ -29,7 +29,7 @@ describe("summary configuration (P1-07, P1-09)", () => {
 
   it("reads booleans, per-section collapse, target and badge", async () => {
     const policy = await load({
-      ".greptile/config.json": {
+      ".opengreptile/config.json": {
         summary: {
           text: false,
           findings: { collapsed: true },
@@ -51,8 +51,8 @@ describe("summary configuration (P1-07, P1-09)", () => {
 
   it("cascades from the repository root to a nested config", async () => {
     const policy = await load({
-      ".greptile/config.json": { summary: { text: false, diagram: false, target: "description" } },
-      "src/.greptile/config.json": { summary: { text: true, diagram: { enabled: true, collapsed: false } } },
+      ".opengreptile/config.json": { summary: { text: false, diagram: false, target: "description" } },
+      "src/.opengreptile/config.json": { summary: { text: true, diagram: { enabled: true, collapsed: false } } },
     });
     const summary = policy.summary(["src/a.ts"]);
     expect(summary.sections.text.enabled).toBe(true);
@@ -64,24 +64,24 @@ describe("summary configuration (P1-07, P1-09)", () => {
   });
 
   it("accepts the roadmap's top-level summaryTarget alias", async () => {
-    const policy = await load({ ".greptile/config.json": { summaryTarget: "description" } });
+    const policy = await load({ ".opengreptile/config.json": { summaryTarget: "description" } });
     expect(policy.summary(["src/a.ts"]).target).toBe("description");
     const nested = await load({
-      ".greptile/config.json": { summaryTarget: "description", summary: { target: "both" } },
+      ".opengreptile/config.json": { summaryTarget: "description", summary: { target: "both" } },
     });
     expect(nested.summary(["src/a.ts"]).target).toBe("both");
   });
 
   it("ignores a malformed summary block instead of failing the review", async () => {
-    const policy = await load({ ".greptile/config.json": { summary: { target: "somewhere-else" } } });
+    const policy = await load({ ".opengreptile/config.json": { summary: { target: "somewhere-else" } } });
     expect(policy.summary(["src/a.ts"]).target).toBe("review");
   });
 
   it("maps strictness onto P-levels without hiding the old default's findings", async () => {
-    const strict = await load({ ".greptile/config.json": { strictness: 3 } });
-    const normal = await load({ ".greptile/config.json": { strictness: 2 } });
-    const verbose = await load({ ".greptile/config.json": { strictness: 1 } });
-    const unset = await load({ ".greptile/config.json": {} });
+    const strict = await load({ ".opengreptile/config.json": { strictness: 3 } });
+    const normal = await load({ ".opengreptile/config.json": { strictness: 2 } });
+    const verbose = await load({ ".opengreptile/config.json": { strictness: 1 } });
+    const unset = await load({ ".opengreptile/config.json": {} });
     expect(strict.minimumSeverity("src/a.ts")).toBe("P0");
     expect(normal.minimumSeverity("src/a.ts")).toBe("P2");
     expect(verbose.minimumSeverity("src/a.ts")).toBe("P2");
@@ -90,8 +90,8 @@ describe("summary configuration (P1-07, P1-09)", () => {
 
   it("applies the root summary settings even when there are no reviewed paths", async () => {
     const policy = await load({
-      ".greptile/config.json": { summary: { target: "description", text: false } },
-      "src/.greptile/config.json": { summary: { text: true } },
+      ".opengreptile/config.json": { summary: { target: "description", text: false } },
+      "src/.opengreptile/config.json": { summary: { text: true } },
     });
     const summary = policy.summary([]);
     expect(summary.target).toBe("description");
@@ -102,13 +102,13 @@ describe("summary configuration (P1-07, P1-09)", () => {
 describe("per-PR filters and the draft opt-in (P2-03, P2-04)", () => {
   it("reads the root filters and ignores a nested config's filter list", async () => {
     const policy = await load({
-      ".greptile/config.json": {
+      ".opengreptile/config.json": {
         filters: {
           labels: ["wip"], authors: ["dependabot*"], baseBranches: ["release/*"],
           title: ["WIP*"], description: ["*skip-review*"],
         },
       },
-      "src/.greptile/config.json": { filters: { labels: ["docs-only"] } },
+      "src/.opengreptile/config.json": { filters: { labels: ["docs-only"] } },
     });
     expect(policy.filter({ labels: ["wip"] })).toEqual({ field: "labels", pattern: "wip", value: "wip" });
     expect(policy.filter({ author: "dependabot[bot]" })?.field).toBe("authors");
@@ -121,27 +121,54 @@ describe("per-PR filters and the draft opt-in (P2-03, P2-04)", () => {
   });
 
   it("ignores drafts unless the root config opts in", async () => {
-    expect((await load({ ".greptile/config.json": {} })).reviewDrafts()).toBe(false);
-    expect((await load({ ".greptile/config.json": { reviewDrafts: false } })).reviewDrafts()).toBe(false);
-    expect((await load({ ".greptile/config.json": { reviewDrafts: true } })).reviewDrafts()).toBe(true);
-    expect((await load({ ".greptile/config.json": {}, "src/.greptile/config.json": { reviewDrafts: true } })).reviewDrafts()).toBe(false);
+    expect((await load({ ".opengreptile/config.json": {} })).reviewDrafts()).toBe(false);
+    expect((await load({ ".opengreptile/config.json": { reviewDrafts: false } })).reviewDrafts()).toBe(false);
+    expect((await load({ ".opengreptile/config.json": { reviewDrafts: true } })).reviewDrafts()).toBe(true);
+    expect((await load({ ".opengreptile/config.json": {}, "src/.opengreptile/config.json": { reviewDrafts: true } })).reviewDrafts()).toBe(false);
   });
 
   it("ignores a malformed filter block instead of failing the review", async () => {
-    const policy = await load({ ".greptile/config.json": { filters: { labels: [42] } } });
+    const policy = await load({ ".opengreptile/config.json": { filters: { labels: [42] } } });
     expect(policy.filter({ labels: ["42"] })).toBeUndefined();
+  });
+
+  it("ignores the retired legacy folder and single file entirely", async () => {
+    const policy = await load({
+      ".greptile/config.json": { ignorePatterns: "src/**", reviewDrafts: true },
+      "greptile.json": { ignorePatterns: "src/**", reviewDrafts: true },
+    });
+    expect(policy.allowed("src/a.ts")).toBe(true);
+    expect(policy.reviewDrafts()).toBe(false);
+  });
+
+  it("lets a directory's .opengreptile/ config win over the root single file", async () => {
+    const policy = await load({
+      ".opengreptile.json": { ignorePatterns: "src/**" },
+      ".opengreptile/config.json": { ignorePatterns: "docs/**" },
+    });
+    expect(policy.allowed("src/a.ts")).toBe(true);
+    expect(policy.allowed("docs/a.md")).toBe(false);
+  });
+
+  it("takes the root .opengreptile/ folder whole, so the root single file is dropped", async () => {
+    const policy = await load({
+      ".opengreptile.json": { ignorePatterns: "src/**", reviewDrafts: true },
+      ".opengreptile/rules.md": { text: "Keep it simple." },
+    });
+    expect(policy.allowed("src/a.ts")).toBe(true);
+    expect(policy.reviewDrafts()).toBe(false);
   });
 });
 
 describe("comment types and nitpick levels (P2-05)", () => {
   it("keeps every type and nitpick by default, and filters by the nearest config", async () => {
-    const plain = await load({ ".greptile/config.json": {} });
+    const plain = await load({ ".opengreptile/config.json": {} });
     expect([...plain.commentTypes("src/a.ts")].sort()).toEqual(["logic", "style", "syntax"]);
     expect(plain.nitpickLimit("src/a.ts")).toBe(Number.POSITIVE_INFINITY);
 
     const configured = await load({
-      ".greptile/config.json": { commentTypes: ["logic", "syntax"], nitpickLevel: "low" },
-      "src/.greptile/config.json": { commentTypes: ["logic"], nitpickLevel: "off" },
+      ".opengreptile/config.json": { commentTypes: ["logic", "syntax"], nitpickLevel: "low" },
+      "src/.opengreptile/config.json": { commentTypes: ["logic"], nitpickLevel: "off" },
     });
     expect([...configured.commentTypes("src/a.ts")]).toEqual(["logic"]);
     expect(configured.nitpickLimit("src/a.ts")).toBe(0);
@@ -151,9 +178,9 @@ describe("comment types and nitpick levels (P2-05)", () => {
   });
 
   it("maps the nitpick level to a cap and ignores a malformed value", async () => {
-    expect((await load({ ".greptile/config.json": { nitpickLevel: "off" } })).nitpickLimit("a.ts")).toBe(0);
-    expect((await load({ ".greptile/config.json": { nitpickLevel: "high" } })).nitpickLimit("a.ts")).toBe(Number.POSITIVE_INFINITY);
-    const malformed = await load({ ".greptile/config.json": { nitpickLevel: "sometimes", commentTypes: [] } });
+    expect((await load({ ".opengreptile/config.json": { nitpickLevel: "off" } })).nitpickLimit("a.ts")).toBe(0);
+    expect((await load({ ".opengreptile/config.json": { nitpickLevel: "high" } })).nitpickLimit("a.ts")).toBe(Number.POSITIVE_INFINITY);
+    const malformed = await load({ ".opengreptile/config.json": { nitpickLevel: "sometimes", commentTypes: [] } });
     expect(malformed.nitpickLimit("a.ts")).toBe(Number.POSITIVE_INFINITY);
     expect([...malformed.commentTypes("a.ts")]).toHaveLength(3);
   });
@@ -162,7 +189,7 @@ describe("comment types and nitpick levels (P2-05)", () => {
 describe("rule severity filters findings (P2-06)", () => {
   it("raises the minimum severity for the paths a rule covers", async () => {
     const policy = await load({
-      ".greptile/config.json": {
+      ".opengreptile/config.json": {
         rules: [
           { id: "money", rule: "Never use floating point for money.", scope: ["src/**"], severity: "high" },
           { id: "docs", rule: "Document exports.", scope: ["docs/**"], severity: "low" },
@@ -179,22 +206,22 @@ describe("rule severity filters findings (P2-06)", () => {
 
   it("respects disabled rules and a nested override", async () => {
     const disabled = await load({
-      ".greptile/config.json": { rules: [{ id: "money", rule: "No floats.", scope: ["**"], severity: "high" }] },
-      "src/.greptile/config.json": { disabledRules: ["money"] },
+      ".opengreptile/config.json": { rules: [{ id: "money", rule: "No floats.", scope: ["**"], severity: "high" }] },
+      "src/.opengreptile/config.json": { disabledRules: ["money"] },
     });
     expect(disabled.minimumSeverity("src/a.ts")).toBe("P2");
     expect(disabled.minimumSeverity("lib/a.ts")).toBe("P1");
 
     const nested = await load({
-      ".greptile/config.json": { rules: [{ id: "money", rule: "No floats.", scope: ["**"], severity: "high" }] },
-      "src/.greptile/config.json": { rules: [{ id: "money", rule: "No floats, relaxed here.", scope: ["**"], severity: "low" }] },
+      ".opengreptile/config.json": { rules: [{ id: "money", rule: "No floats.", scope: ["**"], severity: "high" }] },
+      "src/.opengreptile/config.json": { rules: [{ id: "money", rule: "No floats, relaxed here.", scope: ["**"], severity: "low" }] },
     });
     expect(nested.minimumSeverity("src/a.ts")).toBe("P2");
     expect(nested.minimumSeverity("lib/a.ts")).toBe("P1");
 
     // Strictness and a rule severity combine to the strictest of the two.
     const strict = await load({
-      ".greptile/config.json": { strictness: 3, rules: [{ rule: "No floats.", scope: ["src/**"], severity: "high" }] },
+      ".opengreptile/config.json": { strictness: 3, rules: [{ rule: "No floats.", scope: ["src/**"], severity: "high" }] },
     });
     expect(strict.minimumSeverity("src/a.ts")).toBe("P0");
   });

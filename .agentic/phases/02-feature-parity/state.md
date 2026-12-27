@@ -34,7 +34,7 @@ Each ticket is one vertical slice. Backend and frontend are separate tickets.
 | T05 | Suggest rules from recurring human PR comments (worker) | todo | T03 | spec/00-overview.md | backend |
 | T06 | Analytics aggregation API (worker) | todo | T01 | spec/00-overview.md | backend |
 | T07 | Analytics dashboard view (dashboard) | todo | T06 | spec/00-overview.md | frontend |
-| T08 | Comment triggers: `@greptileai` starts a review (worker) | todo | — | spec/00-overview.md | backend |
+| T08 | Comment triggers: a comment that mentions the configured bot (for example `@<bot>` `review`) starts a review (worker) | todo | — | spec/00-overview.md | backend |
 | T09 | Auto-approve, off by default (worker) | blocked | T01, decision: auto-approve | spec/00-overview.md | backend |
 | T10 | Fix All prompt API and CLI fix loop (worker) | todo | — | spec/00-overview.md | backend |
 | T11 | Fix All button in the review summary (dashboard) | todo | T10 | spec/00-overview.md | frontend |
@@ -47,7 +47,7 @@ Each ticket is one vertical slice. Backend and frontend are separate tickets.
 | T18 | Repository-wide chat view (dashboard) | todo | T17 | spec/00-overview.md | frontend |
 | T19 | Security review mode: dependency and pattern checks (worker) | todo | — | spec/00-overview.md | backend |
 | T20 | Security findings in the dashboard (dashboard) | todo | T19 | spec/00-overview.md | frontend |
-| T21 | Flow tests in an isolated sandbox (worker) | in progress: runs flows (PR #26), dashboard setup; generating flows not built | — | spec/00-overview.md; ../../spec/09-flowcheck.md | backend |
+| T21 | Flow tests in an isolated sandbox (worker) | in progress: gate 120 files / 1,801 tests and UI 160/160 passed; cleanup races, production report sections, saved live progress and two actual historical recordings verified; wave 15 covers remaining editor/viewer/environment journeys; CLI, permissions and other matrix gaps remain | — | spec/00-overview.md; ../../spec/09-flowcheck.md | backend |
 | T22 | Multi-line inline suggestions (worker) | todo | — | spec/00-overview.md | backend |
 | T23 | Accounts with admin, member, and viewer roles (worker) | blocked | decision: roles | spec/00-overview.md | backend |
 | T24 | User management and roles (dashboard) | todo | T23 | spec/00-overview.md | frontend |
@@ -129,9 +129,9 @@ Each ticket is one vertical slice. Backend and frontend are separate tickets.
   - [ ] A dashboard page shows the T06 metrics with a time-window selector.
   - [ ] Browser test covers the empty state and one populated state.
 
-### T08 — Comment triggers: `@greptileai` starts a review (worker)
+### T08 — Comment triggers: a comment that mentions the configured bot starts a review (worker)
 
-- Status: todo
+- Status: todo. The Flowcheck half landed: `comment-command.ts` parses `<mention> flowcheck` against `GITHUB_BOT_LOGIN`, and `webhook.ts` starts one idempotent Flowcheck run. The `review` keyword parses but no review job is queued yet.
 - Blockers: none
 - Specs to read: spec/00-overview.md; `src/worker/webhook.ts`; `src/worker/github.ts` (`answerThread`)
 - Layer: backend
@@ -266,14 +266,14 @@ Each ticket is one vertical slice. Backend and frontend are separate tickets.
 
 ### T21 — Flow tests in an isolated sandbox (worker)
 
-- Status: in progress. Flowcheck runs a repository's flows in a Docker sandbox (PR #26, built outside this ticket). Flows are still written by hand in `.greptile/flows/`; generating them from the pull request, as item 14 of the spec asks, is not built.
+- Status: in progress. Scripted flows use `.opengreptile/flows/`; saved and proposed journeys use built environment snapshots. Trusted base and diff base remain separate, the aggregate service owns the terminal row, and publication is serialized with per-run ownership and stable finding identity. Simulations never publish or change shared blocker health. The allowlist is enforced by an internal Docker network and dual-homed proxy, with actual allowed/blocked HTTP, CONNECT, Chromium and cleanup proof. The driver-v2 image and actual environment snapshot were built; old driver-v1 snapshots are rejected. The configured OpenCode / DeepSeek V4.1 Flash model passed a real recorded journey against the behavioral HEAD change; the separate scripted entrypoint also passed with its managed browser proxy. Retained viewer/gallery artifacts work on desktop and phone, including native byte-range seeking. CLI, live-progress, report sections, history and permission gaps remain; this is not full T21 or parity completion.
 - Blockers: none
 - Specs to read: spec/00-overview.md; ../../spec/09-flowcheck.md
 - Layer: backend
 - Acceptance criteria:
-  - [x] On by default with no worker switch; each repository is set up and can be turned off in Settings, and nothing is set in `.env` (owner decision 2026-12-25, replacing "Off by default"). Evidence: `runner.test.ts` (no_config, dashboard-only setup, dashboard turns a repository off), `dashboard.browser.ts` ("Flowcheck is set up per repository and its sandbox is visible in settings").
+  - [x] On by default with no worker switch; each repository is set up and can be turned off in Settings, and nothing is set in `.env` (owner decision 2026-12-25, replacing "Off by default"). Evidence: `runner.test.ts` (no_config, dashboard-only setup, dashboard turns a repository off), `dashboard.browser.ts` ("Flowcheck is configured per repository and its sandbox is visible in environments").
   - [x] Runs only inside the sandbox, with no access to the worker's secrets or data directory (PR #26: `docker-args.test.ts`, `runner.test.ts` env-file and tailnet cases).
-  - [ ] Flows are generated from the pull request's changes and wait for approval before they run.
+  - [x] Flows are generated from the pull request's changes and wait for approval before they run. Evidence: `plan.test.ts` (proposals from the diff and blast radius, invalid drafts dropped, slots capped), `orchestrate.test.ts` ("keeps proposed journeys behind the approval gate": the pass skips with `awaiting_approval` and stores one pending proposal), `store.test.ts` and `flowcheck-journey-routes.test.ts` (approve turns a proposal into a generated journey authored by the approver; dismiss is scoped to its repository).
 
 ### T22 — Multi-line inline suggestions (worker)
 
@@ -317,6 +317,8 @@ Each ticket is one vertical slice. Backend and frontend are separate tickets.
   - [x] Unit test: reviews older than the retention period are purged.
 
 ## Handoff
+
+Wave 14 verified; wave 15 started (2026-12-26). Required gate: typecheck, lint, 120 files / 1,801 tests and build passed; the UI suite passed 160/160. Cleanup review findings failed before and passed after 64 runner/network tests and actual Docker cancellation/active-endpoint recovery proof. Production result sections and persisted live-progress behavior passed publication tests and actual Octokit HTTP composition against an owned loopback fixture, including no-report untested outcomes; no live GitHub writes. The same configured OpenCode / DeepSeek model ran the saved custom flow twice on the actual v2 snapshot, with 103.8-second and 6.84-second videos; the intermediate awaiting-approval skip is preserved. Both historical recordings played/sought at 1440/375, and Live progress Off saved/reloaded before exact settings restoration. Case-equivalent run/editor links failed before and passed after. A gate auth-test port collision was fixed with actual worker OS-assigned ports rather than retries, preserving the Origin boundary. Matrix: 917 rows, 827 todo / 46 pass / 44 excluded; Flowcheck 34 pass / 37 todo / 1 excluded. Wave 15 has three tests-first workers for editor CRUD, viewer interactions and environment setup. Parent owns all execution. GPT fallback remains session-only; product model unchanged. Protected approval/commit remain blocked; the goal is incomplete.
 
 Last agent: memory pass (2026-12-25). Implemented T01, T03, T04 and T25 end to end, and the finding-state part of T02.
 

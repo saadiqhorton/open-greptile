@@ -352,7 +352,7 @@ describe('Phase 2 automation through the real routes', () => {
 
     // With reviewDrafts on the base branch the same kind of job is reviewed.
     const optedIn = repository();
-    optedIn.write('.greptile/config.json', JSON.stringify({ reviewDrafts: true }));
+    optedIn.write('.opengreptile/config.json', JSON.stringify({ reviewDrafts: true }));
     optedIn.write('lib/config.ts', 'export const maxRetries = 3;\n');
     const optedBase = optedIn.commit('baseline');
     optedIn.write('lib/config.ts', '// note\nexport const maxRetries = 3;\n');
@@ -395,7 +395,7 @@ describe('Phase 2 automation through the real routes', () => {
 
     // The same repository, with the opt-in on its base commit, is reviewed.
     const optedIn = repository();
-    optedIn.write('.greptile/config.json', JSON.stringify({ reviewDrafts: true }));
+    optedIn.write('.opengreptile/config.json', JSON.stringify({ reviewDrafts: true }));
     optedIn.write('lib/config.ts', 'export const maxRetries = 3;\n');
     const optedBase = optedIn.commit('baseline');
     optedIn.write('lib/config.ts', '// note\nexport const maxRetries = 3;\n');
@@ -551,7 +551,7 @@ describe('Phase 2 automation through the real routes', () => {
 
   it('stores and publishes only the comment types the base config allows', async () => {
     const repo = repository();
-    repo.write('.greptile/config.json', JSON.stringify({ commentTypes: ['logic'] }));
+    repo.write('.opengreptile/config.json', JSON.stringify({ commentTypes: ['logic'] }));
     repo.write('lib/rates.ts', 'export function calculateFinalRate() {\n  return 120;\n}\n');
     const base = repo.commit('baseline');
     repo.write('lib/rates.ts', "export function calculateFinalRate() {\n  return '120';\n}\n");
@@ -582,7 +582,7 @@ describe('Phase 2 automation through the real routes', () => {
 
   it('skips a pull request that a filter matches, keeps the reason on the worker, and still reviews the next one', async () => {
     const repo = repository();
-    repo.write('.greptile/config.json', JSON.stringify({
+    repo.write('.opengreptile/config.json', JSON.stringify({
       filters: { labels: ['wip'], authors: ['dependabot*'], title: ['WIP*'] },
     }));
     repo.write('lib/config.ts', 'export const maxRetries = 3;\n');

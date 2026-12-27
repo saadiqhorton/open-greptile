@@ -1,0 +1,84 @@
+.flowcheck-flows { display: grid; gap: 16px; padding: 16px; min-width: 0; }
+.flowcheck-flows h2 { font-size: 16px; font-weight: 600; color: var(--text); }
+.flowcheck-flows h3 { font-size: 14px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.flowcheck-flows h4 { font-size: 12px; font-weight: 600; color: var(--text-2); }
+.flowcheck-flows-intro { max-width: 70ch; color: var(--text-2); font-size: 13px; line-height: 1.55; }
+
+.flowcheck-flows-body { display: grid; grid-template-columns: minmax(240px, 320px) minmax(0, 1fr); gap: 16px; align-items: start; min-width: 0; }
+.flowcheck-flows-list, .flowcheck-flows-detail { display: grid; gap: 14px; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); }
+
+.flowcheck-flows-toolbar { display: grid; gap: 10px; }
+.flowcheck-flows-toolbar label, .flowcheck-field { display: grid; gap: 6px; font-size: 12px; color: var(--text-2); min-width: 0; }
+.flowcheck-flows-toolbar select, .flowcheck-flows-toolbar input, .flowcheck-field input, .flowcheck-field textarea { width: 100%; min-width: 0; }
+.flowcheck-field textarea { min-height: 72px; padding: 6px 10px; border: 1px solid var(--line-strong); border-radius: var(--r); color: var(--text); background: var(--panel); font: 13px/1.45 var(--ui); resize: vertical; }
+.flowcheck-field input[aria-invalid="true"], .flowcheck-field textarea[aria-invalid="true"] { border-color: var(--err); }
+
+.flowcheck-flows-items { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.flowcheck-flows-items button { width: 100%; display: grid; gap: 2px; padding: 8px 10px; border: 1px solid transparent; border-radius: var(--r); color: var(--text); background: transparent; text-align: left; min-width: 0; }
+.flowcheck-flows-items button:hover:not(:disabled) { background: var(--raised); }
+.flowcheck-flows-items button[aria-current="true"] { border-color: var(--line-strong); background: var(--raised); }
+.flowcheck-flows-items button:disabled { color: var(--text-3); cursor: default; }
+.flowcheck-flows-items strong { font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
+.flowcheck-flows-items span, .flowcheck-flow-view-meta, .flowcheck-field-hint, .flowcheck-quiet { color: var(--text-3); font-size: 12px; overflow-wrap: anywhere; }
+
+.flowcheck-flows-approval { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.flowcheck-flows-approval ul, .flowcheck-run-list, .flowcheck-flow-steps, .flowcheck-flow-checks, .flowcheck-editor-steps { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.flowcheck-flows-approval li { display: grid; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--line); min-width: 0; }
+.flowcheck-flows-approval li > div:first-child { display: grid; gap: 2px; min-width: 0; }
+.flowcheck-flows-approval strong { font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
+.flowcheck-count { color: var(--text-3); font: 400 11px var(--mono); }
+
+.flowcheck-flows-actions { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.flowcheck-flow-view-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px; min-width: 0; }
+.flowcheck-flow-view-head > div:first-child { display: grid; gap: 4px; min-width: 0; }
+.flowcheck-flow-facts { display: grid; gap: 10px; margin: 0; }
+.flowcheck-flow-facts div { display: grid; gap: 2px; }
+.flowcheck-flow-facts dt { color: var(--text-3); font-size: 12px; }
+.flowcheck-flow-facts dd { margin: 0; color: var(--text); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; white-space: pre-line; }
+.flowcheck-flow-steps > li { display: grid; gap: 6px; padding-left: 4px; min-width: 0; }
+.flowcheck-flow-step-action { color: var(--text); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.flowcheck-flow-checks { padding-left: 16px; list-style: disc; color: var(--text-2); font-size: 12px; line-height: 1.5; }
+.flowcheck-flow-checks li { overflow-wrap: anywhere; }
+
+.flowcheck-confirm { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--r); }
+.flowcheck-confirm p { color: var(--text); font-size: 13px; }
+.flowcheck-danger { color: var(--err); border-color: var(--err); }
+
+.flowcheck-tabs { display: flex; gap: 16px; border-bottom: 1px solid var(--line); min-width: 0; overflow-x: auto; }
+.flowcheck-tabs button { height: 34px; padding: 0; border: 0; border-bottom: 1px solid transparent; margin-bottom: -1px; color: var(--text-3); background: transparent; font-weight: 500; }
+.flowcheck-tabs button[aria-selected="true"] { border-bottom-color: var(--text); color: var(--text); }
+
+.flowcheck-history, .flowcheck-history-recording { display: grid; gap: 12px; min-width: 0; }
+.flowcheck-history > h4 { margin-top: 8px; }
+.flowcheck-run-list li { display: grid; gap: 4px; padding-bottom: 8px; border-bottom: 1px solid var(--line); min-width: 0; }
+.flowcheck-run-select { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: baseline; width: 100%; min-width: 0; padding: 8px 10px; border: 1px solid transparent; border-radius: var(--r); background: transparent; color: var(--text); text-align: left; font-size: 13px; overflow-wrap: anywhere; }
+.flowcheck-run-select:hover { background: var(--raised); }
+.flowcheck-run-select[aria-current="true"] { border-color: var(--line-strong); background: var(--raised); }
+.flowcheck-run-select:focus-visible { outline: 2px solid var(--text-2); outline-offset: 2px; }
+.flowcheck-run-list time, .flowcheck-run-recording { color: var(--text-2); font-size: 12px; }
+.flowcheck-run-list p { padding-inline: 10px; color: var(--text-2); font-size: 12px; overflow-wrap: anywhere; }
+.flowcheck-result[data-status="passed"] { color: var(--ok); }
+.flowcheck-result[data-status="failed"] { color: var(--err); }
+.flowcheck-result[data-status="incomplete"] { color: var(--p2); }
+
+.flowcheck-flow-editor { display: grid; gap: 12px; min-width: 0; }
+.flowcheck-flow-editor fieldset { display: grid; gap: 10px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.flowcheck-flow-editor legend { padding: 0; margin-bottom: 6px; color: var(--text-2); font-size: 12px; }
+.flowcheck-editor-step { display: grid; gap: 10px; padding: 10px; border: 1px solid var(--line); border-radius: var(--r); min-width: 0; }
+.flowcheck-editor-step-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.flowcheck-editor-step-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.flowcheck-field-error { color: var(--err); font-size: 12px; overflow-wrap: anywhere; }
+.flowcheck-editor-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.flowcheck-loading, .flowcheck-error { font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.flowcheck-loading { color: var(--text-2); }
+.flowcheck-error { color: var(--err); }
+
+@media (max-width: 900px) {
+  .flowcheck-flows-body { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 420px) {
+  .flowcheck-flows { padding: 12px; }
+  .flowcheck-flows-list, .flowcheck-flows-detail { padding: 10px; }
+}

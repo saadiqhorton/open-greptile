@@ -3,6 +3,7 @@
 import { resolve } from 'node:path';
 import type { EvidenceStore } from '../flowcheck/evidence.ts';
 import { contentTypeFor } from '../flowcheck/evidence.ts';
+import { isEvidenceExpired } from '../flowcheck/retention.ts';
 import type { SandboxStatus } from '../flowcheck/sandbox/image.ts';
 import type { FlowcheckStore } from '../flowcheck/store.ts';
 import type { FlowApproval } from '../flowcheck/types.ts';
@@ -92,6 +93,10 @@ export async function runHandler(deps: FlowcheckRoutesDeps, id: string): Promise
 export async function artifactHandler(deps: FlowcheckRoutesDeps, id: string, name: string): Promise<RouteResult> {
   const notFound: RouteResult = { status: 404, body: { error: 'artifact_not_found' } };
   if (typeof id !== 'string' || typeof name !== 'string') return notFound;
+  const run = deps.store.loadRun(id);
+  if (run && isEvidenceExpired(run, Date.now())) {
+    return { status: 410, body: { error: 'artifact_expired' } };
+  }
   try {
     const file = resolve(deps.evidence.resolveArtifact(id, name));
     return ok({ file, contentType: contentTypeFor(name) });

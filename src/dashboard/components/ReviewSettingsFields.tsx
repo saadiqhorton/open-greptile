@@ -1,0 +1,419 @@
+import { useId, useState } from "react";
+import type { FormEvent } from "react";
+import type { CommentType, ReviewSettings } from "../../review/policy";
+import type { SummarySectionId } from "../../review/summary";
+import { errorMessage, update } from "../api";
+import { RulesEditor, ruleLimit, ruleTextLimit } from "./RulesEditor";
+import type { RuleDraft } from "./RulesEditor";
+
+// The dashboard edits the same keys a repository file sets. A control left on its inherit option is omitted from the saved object.
+// Keys the form does not show are kept from the saved settings and written back unchanged.
+
+const commentTypeIds: CommentType[] = ["logic", "syntax", "style"];
+const strictnessLabels = { "1": "Lenient · every level", "2": "Default · balanced", "3": "Strict · P0 only" } as const;
+const summarySections: Record<SummarySectionId, string> = {
+  text: "Summary text",
+  findings: "Summary findings",
+  confidence: "Summary confidence",
+  diagram: "Summary diagram",
+};
+const summaryCollapseLabels: Record<SummarySectionId, string> = {
+  text: "Text section collapsed",
+  findings: "Findings section collapsed",
+  confidence: "Confidence section collapsed",
+  diagram: "Diagram section collapsed",
+};
+const summarySectionIds = Object.keys(summarySections) as SummarySectionId[];
+const instructionsLimit = 102_400;
+const byteLength = (value: string): number => new TextEncoder().encode(value).length;
+const ignorePatternsLimit = 10_000;
+
+const listSettingKeys = ["disabledLabels", "labels", "excludeAuthors", "includeAuthors", "excludeBranches", "includeBranches", "ignoreKeywords", "includeKeywords"] as const;
+type ListSettingKey = (typeof listSettingKeys)[number];
+const listSettingLabels: Record<ListSettingKey, string> = {
+  disabledLabels: "Disabled labels",
+  labels: "Include labels",
+  excludeAuthors: "Exclude authors",
+  includeAuthors: "Include authors",
+  excludeBranches: "Exclude branches",
+  includeBranches: "Include branches",
+  ignoreKeywords: "Ignore keywords",
+  includeKeywords: "Include keywords",
+};
+
+/** Settings the form owns. A save replaces these and keeps every other key from the saved settings. */
+const formSettingKeys = [
+  "strictness",
+  "commentTypes",
+  "instructions",
+  "reviewDrafts",
+  "ignorePatterns",
+  "filters",
+  "summary",
+  "rules",
+  "disabledRules",
+  "statusCheck",
+  "statusCommentsEnabled",
+  ...listSettingKeys,
+];
+const formFilterKeys = ["labels", "authors", "baseBranches"];
+const formSummaryKeys = [...summarySectionIds, "badge", "target"];
+
+type SummarySectionDraft = { enabled: "" | "shown" | "hidden"; collapsed: "" | "collapsed" | "expanded" };
+type SummaryTargetSetting = NonNullable<NonNullable<ReviewSettings["summary"]>["target"]>;
+
+/** Form state. Empty strings and `undefined` mean "inherit", so an unset control is never saved. */
+export interface ReviewSettingsDraft {
+  strictness: "" | "1" | "2" | "3";
+  /** `undefined` inherits the comment types; otherwise the listed kinds are allowed (at least one). */
+  commentTypes: CommentType[] | undefined;
+  instructions: string;
+  reviewDrafts: "" | "review" | "skip";
+  ignorePatterns: string;
+  labels: string;
+  authors: string;
+  baseBranches: string;
+  summary: Record<SummarySectionId, SummarySectionDraft>;
+  badge: "" | "shown" | "hidden";
+  target: "" | SummaryTargetSetting;
+  statusCheck: "" | "on" | "off";
+  statusCommentsEnabled: "" | "on" | "off";
+  rules: RuleDraft[];
+  disabledRules: string;
+  /** Top-level list settings, one entry per line. */
+  lists: Record<ListSettingKey, string>;
+  /** The saved settings as loaded. Keys the form does not show are written back from here. */
+  preserved: ReviewSettings;
+}
+
+function toLines(list: string[] | undefined): string {
+  return list?.join("\n") ?? "";
+}
+
+function fromLines(text: string): string[] {
+  return text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
+}
+
+/** Copies an object without the given keys. */
+function omit<T extends object>(value: T | undefined, keys: readonly string[]): Partial<T> {
+  return Object.fromEntries(Object.entries(value ?? {}).filter(([key]) => !keys.includes(key))) as Partial<T>;
+}
+
+function shownState(value: boolean | undefined): "" | "shown" | "hidden" {
+  if (value === undefined) return "";
+  return value ? "shown" : "hidden";
+}
+
+function onOffState(value: boolean | undefined): "" | "on" | "off" {
+  if (value === undefined) return "";
+  return value ? "on" : "off";
+}
+
+function sectionDraft(value: NonNullable<NonNullable<ReviewSettings["summary"]>["text"]> | undefined): SummarySectionDraft {
+  if (value === undefined) return { enabled: "", collapsed: "" };
+  if (typeof value === "boolean") return { enabled: shownState(value), collapsed: "" };
+  return {
+    enabled: shownState(value.enabled),
+    collapsed: value.collapsed === undefined ? "" : value.collapsed ? "collapsed" : "expanded",
+  };
+}
+
+/** The form state for saved settings; `undefined` gives an all-inherit draft. */
+export function draftFromSettings(settings?: ReviewSettings): ReviewSettingsDraft {
+  const summary = settings?.summary;
+  return {
+    strictness: settings?.strictness ? String(settings.strictness) as "1" | "2" | "3" : "",
+    commentTypes: settings?.commentTypes ? [...settings.commentTypes] : undefined,
+    instructions: [settings?.instructions ?? ""].flat().join("\n\n"),
+    reviewDrafts: settings?.reviewDrafts === undefined ? "" : settings.reviewDrafts ? "review" : "skip",
+    ignorePatterns: settings?.ignorePatterns ?? "",
+    labels: toLines(settings?.filters?.labels),
+    authors: toLines(settings?.filters?.authors),
+    baseBranches: toLines(settings?.filters?.baseBranches),
+    summary: {
+      text: sectionDraft(summary?.text),
+      findings: sectionDraft(summary?.findings),
+      confidence: sectionDraft(summary?.confidence),
+      diagram: sectionDraft(summary?.diagram),
+    },
+    badge: shownState(summary?.badge),
+    target: summary?.target ?? "",
+    statusCheck: onOffState(settings?.statusCheck),
+    statusCommentsEnabled: onOffState(settings?.statusCommentsEnabled),
+    rules: (settings?.rules ?? []).map((rule) => ({
+      id: rule.id ?? "",
+      text: rule.rule,
+      scope: toLines(rule.scope),
+      severity: rule.severity ?? "",
+      enabled: rule.enabled !== false,
+    })),
+    disabledRules: toLines(settings?.disabledRules),
+    lists: Object.fromEntries(listSettingKeys.map((key) => [key, toLines(settings?.[key])])) as Record<ListSettingKey, string>,
+    preserved: settings ?? {},
+  };
+}
+
+/** The settings a draft saves, with inherited controls left out. `settings` is `undefined` when everything inherits. */
+export function settingsFromDraft(draft: ReviewSettingsDraft): { settings?: ReviewSettings; error?: string } {
+  if (byteLength(draft.instructions) > instructionsLimit) return { error: `Instructions can be at most ${instructionsLimit.toLocaleString("en-US")} bytes.` };
+  if (draft.ignorePatterns.length > ignorePatternsLimit) return { error: `Ignore patterns can be at most ${ignorePatternsLimit} characters.` };
+  if (draft.commentTypes !== undefined && draft.commentTypes.length === 0) return { error: "Choose at least one comment type, or use the inherited value." };
+  if (draft.rules.length > ruleLimit) return { error: `A review can have at most ${ruleLimit} rules.` };
+  const ids = new Set<string>();
+  for (const [index, rule] of draft.rules.entries()) {
+    if (!rule.text.trim()) return { error: `Rule ${index + 1} needs text. Add the text or remove the rule.` };
+    if (rule.text.length > ruleTextLimit) return { error: `Rule ${index + 1} can be at most ${ruleTextLimit} characters.` };
+    const id = rule.id.trim();
+    if (id) {
+      if (ids.has(id)) return { error: `Rule ids must be unique, and "${id}" is used twice.` };
+      ids.add(id);
+    }
+  }
+  if (fromLines(draft.disabledRules).length > ruleLimit) return { error: `Disabled rule ids can be at most ${ruleLimit}.` };
+
+  const settings = omit<ReviewSettings>(draft.preserved, formSettingKeys) as ReviewSettings;
+  if (draft.strictness) settings.strictness = Number(draft.strictness) as 1 | 2 | 3;
+  if (draft.commentTypes) settings.commentTypes = [...draft.commentTypes];
+  if (draft.instructions.trim()) settings.instructions = draft.instructions;
+  if (draft.reviewDrafts) settings.reviewDrafts = draft.reviewDrafts === "review";
+  if (draft.ignorePatterns.trim()) settings.ignorePatterns = draft.ignorePatterns;
+
+  const filters = omit<NonNullable<ReviewSettings["filters"]>>(draft.preserved.filters, formFilterKeys);
+  const labels = fromLines(draft.labels);
+  const authors = fromLines(draft.authors);
+  const baseBranches = fromLines(draft.baseBranches);
+  if (labels.length) filters.labels = labels;
+  if (authors.length) filters.authors = authors;
+  if (baseBranches.length) filters.baseBranches = baseBranches;
+  if (Object.keys(filters).length) settings.filters = filters;
+
+  const summary = omit<NonNullable<ReviewSettings["summary"]>>(draft.preserved.summary, formSummaryKeys);
+  for (const id of summarySectionIds) {
+    const section = draft.summary[id];
+    const value: { enabled?: boolean; collapsed?: boolean } = {};
+    if (section.enabled) value.enabled = section.enabled === "shown";
+    if (section.collapsed) value.collapsed = section.collapsed === "collapsed";
+    if (Object.keys(value).length) summary[id] = value;
+  }
+  if (draft.badge) summary.badge = draft.badge === "shown";
+  if (draft.target) summary.target = draft.target;
+  if (Object.keys(summary).length) settings.summary = summary;
+
+  if (draft.rules.length) {
+    settings.rules = draft.rules.map((rule) => {
+      const item: NonNullable<ReviewSettings["rules"]>[number] = { rule: rule.text.trim(), enabled: rule.enabled };
+      if (rule.id.trim()) item.id = rule.id.trim();
+      const scope = fromLines(rule.scope);
+      if (scope.length) item.scope = scope;
+      if (rule.severity) item.severity = rule.severity;
+      return item;
+    });
+  }
+  const disabledRules = fromLines(draft.disabledRules);
+  if (disabledRules.length) settings.disabledRules = disabledRules;
+  if (draft.statusCheck) settings.statusCheck = draft.statusCheck === "on";
+  if (draft.statusCommentsEnabled) settings.statusCommentsEnabled = draft.statusCommentsEnabled === "on";
+  for (const key of listSettingKeys) {
+    const list = fromLines(draft.lists[key]);
+    if (list.length) settings[key] = list;
+  }
+
+  return { settings: Object.keys(settings).length ? settings : undefined };
+}
+
+/** The controls for one review settings object. `inheritLabel` names what an unset control falls back to. */
+export function ReviewSettingsFields({ idPrefix, draft, onChange, inheritLabel, disabled = false }: { idPrefix: string; draft: ReviewSettingsDraft; onChange: (draft: ReviewSettingsDraft) => void; inheritLabel: string; disabled?: boolean }) {
+  const set = (patch: Partial<ReviewSettingsDraft>) => onChange({ ...draft, ...patch });
+  const id = (name: string) => `${idPrefix}-${name}`;
+  const inheritingComments = draft.commentTypes === undefined;
+  const selectedComments = draft.commentTypes ?? commentTypeIds;
+  const inherit = inheritLabel.toLowerCase();
+
+  return (
+    <>
+      <fieldset className="flowcheck-settings" disabled={disabled}>
+        <legend>Review behaviour</legend>
+        <label>Strictness
+          <select value={draft.strictness} onChange={(event) => set({ strictness: event.target.value as ReviewSettingsDraft["strictness"] })}>
+            <option value="">{inheritLabel}</option>
+            <option value="1">{strictnessLabels["1"]}</option>
+            <option value="2">{strictnessLabels["2"]}</option>
+            <option value="3">{strictnessLabels["3"]}</option>
+          </select>
+        </label>
+        <label>Draft pull requests
+          <select value={draft.reviewDrafts} onChange={(event) => set({ reviewDrafts: event.target.value as ReviewSettingsDraft["reviewDrafts"] })}>
+            <option value="">{inheritLabel}</option>
+            <option value="review">Review drafts</option>
+            <option value="skip">Skip drafts</option>
+          </select>
+        </label>
+        <label>Status check
+          <select value={draft.statusCheck} onChange={(event) => set({ statusCheck: event.target.value as ReviewSettingsDraft["statusCheck"] })}>
+            <option value="">{inheritLabel}</option>
+            <option value="on">Enabled</option>
+            <option value="off">Disabled</option>
+          </select>
+        </label>
+        <label>Status comments
+          <select value={draft.statusCommentsEnabled} onChange={(event) => set({ statusCommentsEnabled: event.target.value as ReviewSettingsDraft["statusCommentsEnabled"] })}>
+            <option value="">{inheritLabel}</option>
+            <option value="on">Enabled</option>
+            <option value="off">Disabled</option>
+          </select>
+        </label>
+        <label className="flowcheck-toggle">
+          <input type="checkbox" checked={inheritingComments} onChange={(event) => set({ commentTypes: event.target.checked ? undefined : [...commentTypeIds] })} />
+          Use {inherit} for comment types
+        </label>
+        {commentTypeIds.map((type) => (
+          <label className="flowcheck-toggle" key={type}>
+            <input
+              type="checkbox"
+              checked={selectedComments.includes(type)}
+              disabled={inheritingComments || (selectedComments.length === 1 && selectedComments.includes(type))}
+              onChange={() => set({ commentTypes: selectedComments.includes(type) ? selectedComments.filter((item) => item !== type) : commentTypeIds.filter((item) => item === type || selectedComments.includes(item)) })}
+            />
+            {type.charAt(0).toUpperCase() + type.slice(1)} comments
+          </label>
+        ))}
+        <label className="review-settings-wide">Instructions
+          <textarea rows={4} maxLength={instructionsLimit} aria-describedby={id("instructions-hint")} value={draft.instructions} onChange={(event) => set({ instructions: event.target.value })} />
+        </label>
+        <p className="flowcheck-settings-hint publication-hint" id={id("instructions-hint")}>{byteLength(draft.instructions).toLocaleString("en-US")}/{instructionsLimit.toLocaleString("en-US")} bytes. An empty field uses the {inherit}.</p>
+      </fieldset>
+
+      <fieldset className="flowcheck-settings" disabled={disabled}>
+        <legend>Pull request filters</legend>
+        <label>Skip labels
+          <textarea rows={3} aria-describedby={id("filters-hint")} value={draft.labels} onChange={(event) => set({ labels: event.target.value })} />
+        </label>
+        <label>Skip authors
+          <textarea rows={3} aria-describedby={id("filters-hint")} value={draft.authors} onChange={(event) => set({ authors: event.target.value })} />
+        </label>
+        <label>Skip base branches
+          <textarea rows={3} aria-describedby={id("filters-hint")} value={draft.baseBranches} onChange={(event) => set({ baseBranches: event.target.value })} />
+        </label>
+        <label className="review-settings-wide">Ignore files
+          <textarea rows={4} maxLength={ignorePatternsLimit} aria-describedby={id("ignore-hint")} value={draft.ignorePatterns} onChange={(event) => set({ ignorePatterns: event.target.value })} />
+        </label>
+        <p className="flowcheck-settings-hint publication-hint" id={id("filters-hint")}>One per line. A pull request with a matching label, author or base branch is skipped.</p>
+        <p className="flowcheck-settings-hint publication-hint" id={id("ignore-hint")}>One glob per line. Prefix a line with ! to review a file that is ignored by default.</p>
+      </fieldset>
+
+      <fieldset className="flowcheck-settings" disabled={disabled}>
+        <legend>Include and exclude rules</legend>
+        {listSettingKeys.map((key) => (
+          <label key={key}>{listSettingLabels[key]}
+            <textarea rows={3} aria-describedby={id("lists-hint")} value={draft.lists[key]} onChange={(event) => set({ lists: { ...draft.lists, [key]: event.target.value } })} />
+          </label>
+        ))}
+        <p className="flowcheck-settings-hint publication-hint" id={id("lists-hint")}>One per line. Labels, authors and branches are case-insensitive globs. Keywords match the title or description, ignoring case. An empty field uses the {inherit}.</p>
+      </fieldset>
+
+      <fieldset className="flowcheck-settings" disabled={disabled}>
+        <legend>Summary sections</legend>
+        {summarySectionIds.map((section) => (
+          <div className="summary-section-controls" key={section}>
+            <label>{summarySections[section]}
+              <select value={draft.summary[section].enabled} onChange={(event) => set({ summary: { ...draft.summary, [section]: { ...draft.summary[section], enabled: event.target.value as SummarySectionDraft["enabled"] } } })}>
+                <option value="">{inheritLabel}</option>
+                <option value="shown">Shown</option>
+                <option value="hidden">Hidden</option>
+              </select>
+            </label>
+            <label>{summaryCollapseLabels[section]}
+              <select value={draft.summary[section].collapsed} onChange={(event) => set({ summary: { ...draft.summary, [section]: { ...draft.summary[section], collapsed: event.target.value as SummarySectionDraft["collapsed"] } } })}>
+                <option value="">{inheritLabel}</option>
+                <option value="collapsed">Collapsed</option>
+                <option value="expanded">Expanded</option>
+              </select>
+            </label>
+          </div>
+        ))}
+        <label>Summary badge
+          <select value={draft.badge} onChange={(event) => set({ badge: event.target.value as ReviewSettingsDraft["badge"] })}>
+            <option value="">{inheritLabel}</option>
+            <option value="shown">Shown</option>
+            <option value="hidden">Hidden</option>
+          </select>
+        </label>
+        <label>Summary target
+          <select value={draft.target} onChange={(event) => set({ target: event.target.value as ReviewSettingsDraft["target"] })}>
+            <option value="">{inheritLabel}</option>
+            <option value="review">Review</option>
+            <option value="description">Description</option>
+            <option value="both">Both</option>
+          </select>
+        </label>
+      </fieldset>
+
+      <RulesEditor
+        idPrefix={id("rules")}
+        rules={draft.rules}
+        disabledRules={draft.disabledRules}
+        disabled={disabled}
+        onRulesChange={(rules) => set({ rules })}
+        onDisabledRulesChange={(disabledRules) => set({ disabledRules })}
+      />
+    </>
+  );
+}
+
+/** Organization defaults: the review settings every repository inherits. Saved as `owner: "*", repo: "*"`. */
+export function OrganizationReviewDefaults({ value, onSaved }: { value?: ReviewSettings; onSaved: () => void }) {
+  const idPrefix = useId();
+  const [draft, setDraft] = useState(() => draftFromSettings(value));
+  const [message, setMessage] = useState("");
+  const [failed, setFailed] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  async function run(action: () => Promise<unknown>, done: string) {
+    setSaving(true);
+    setMessage("");
+    try {
+      await action();
+      setFailed(false);
+      setMessage(done);
+      onSaved();
+    } catch (reason) {
+      setFailed(true);
+      setMessage(errorMessage(reason));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const { settings, error } = settingsFromDraft(draft);
+    if (error) {
+      setFailed(true);
+      setMessage(error);
+      return;
+    }
+    void run(() => update("/api/settings", { owner: "*", repo: "*", review: settings ?? null }, "PATCH"), "Organization defaults saved.");
+  }
+
+  function clear() {
+    void run(async () => {
+      await update("/api/settings", { owner: "*", repo: "*", review: null }, "PATCH");
+      setDraft(draftFromSettings(undefined));
+    }, "Organization defaults cleared.");
+  }
+
+  return (
+    <section className="card settings-section" id="settings-organization-review" aria-labelledby={`${idPrefix}-heading`}>
+      <h2 id={`${idPrefix}-heading`}>Organization defaults</h2>
+      <p className="subtle">Every repository starts from these review rules. A repository setting overrides them, and a repository's own config file overrides both.</p>
+      <form className="repo-settings" onSubmit={save} aria-busy={saving}>
+        <ReviewSettingsFields idPrefix={idPrefix} draft={draft} onChange={setDraft} inheritLabel="Worker default" disabled={saving} />
+        <div className="repository-actions">
+          <button className="button primary" type="submit" disabled={saving}>{saving ? "Saving…" : "Save organization defaults"}</button>
+          <button className="button secondary" type="button" disabled={saving} onClick={clear}>Clear organization defaults</button>
+        </div>
+        {message && <p className={failed ? "message error-message" : "message success-message"} role={failed ? "alert" : "status"}>{message}</p>}
+      </form>
+    </section>
+  );
+}

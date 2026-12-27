@@ -1,4 +1,4 @@
-import type { FlowcheckOverrides } from '../flowcheck/types.ts';
+import type { ReviewSettings } from '../review/policy.ts';
 
 export type Mode = 'preview' | 'automatic';
 export type ProviderName = 'ollama' | 'openai' | 'anthropic' | 'openai-compatible' | 'opencode' | 'codex-agent' | 'claude-code';
@@ -49,8 +49,8 @@ export interface RepoSettings {
   repo: string;
   mode?: Mode;
   provider?: ProviderName;
-  /** Flowcheck settings made on the dashboard. They win over the repository's .greptile/flowcheck.json. */
-  flowcheck?: FlowcheckOverrides;
+  /** Repository-level review defaults; the repository's own `.opengreptile.json` files still win. */
+  review?: ReviewSettings;
 }
 
 export const repoKey = (owner: string, repo: string) => `${owner}/${repo}`.toLowerCase();
@@ -135,4 +135,8 @@ export type StoredReview = import('../review/index.ts').ReviewResult & {
   durablePreview?: true;
   unresolved?: ReviewLink[];
   checks?: CheckEvidence[];
+  /** How many stored reviews this pull request has, this one included (footer `Reviews (N)`). */
+  reviews?: number;
+  /** The reviewed head commit: its link and full message, from the worker's clone. */
+  commit?: { sha: string; url: string; message: string };
 };

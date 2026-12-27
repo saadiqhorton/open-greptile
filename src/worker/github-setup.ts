@@ -17,7 +17,7 @@ import { githubApiUrl, githubWebUrl } from './config-schema.ts';
 type Env = Record<string, string | undefined>;
 
 export const appPermissions = { contents: 'read', pull_requests: 'write', checks: 'write', metadata: 'read' } as const;
-export const appEvents = ['pull_request', 'pull_request_review_comment'] as const;
+export const appEvents = ['pull_request', 'pull_request_review_comment', 'issue_comment'] as const;
 
 export class GithubSetupError extends Error {}
 
@@ -60,12 +60,12 @@ export function validWebhookUrl(value: string) {
   }
 }
 
-/** The manifest GitHub turns into an App: private, the review permissions, the two events, this worker's webhook. */
+/** The manifest GitHub turns into an App: private, the review permissions, subscribed events and worker webhook. */
 export function buildManifest(options: { name: string; dashboardOrigin: string; webhookUrl: string }) {
   return {
     name: options.name,
     url: options.dashboardOrigin,
-    description: 'Self-hosted pull request reviews by Open Greptile.',
+    description: 'Self-hosted pull request reviews by OpenGreptile.',
     hook_attributes: { url: options.webhookUrl, active: true },
     redirect_url: `${options.dashboardOrigin}/setup/github/created`,
     setup_url: `${options.dashboardOrigin}/setup/github/installed`,

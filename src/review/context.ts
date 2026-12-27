@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { posix } from "node:path";
 import type { BlobEntry, Patch, Repository } from "./git.ts";
+import { isKnowledgeNote } from "./config-folder.ts";
 
 const MAX_INDEX_FILE = 128 * 1024;
 const MAX_INDEX_BYTES = 12 * 1024 * 1024;
@@ -324,22 +325,39 @@ export function diffQuery(patches: Patch[], maxChars = MAX_SEMANTIC_QUERY): stri
   ].map((line) => line.trim()).filter(Boolean).join("\n").slice(0, share)).join("\n").slice(0, maxChars);
 }
 
+// Agent rule files, each matched by the directory it scopes (capture 1; undefined for the root).
+const RULE_FILE_PATTERNS = [
+  /^(?:(.+)\/)?(?:AGENTS\.md|CLAUDE\.md|\.cursorrules|\.opengreptile\/rules\.md)$/,
+  /^(?:(.+)\/)?\.claude\/rules\/(?:[^/]+\/)*[^/]+\.md$/,
+  /^(?:(.+)\/)?\.cursor\/rules\/(?:[^/]+\/)*[^/]+\.mdc$/,
+];
+
+/** Agent rule files in the tree, grouped by the directory they scope ('.' for the root). */
+function ruleFilesByScope(tree: Map<string, BlobEntry>): Map<string, string[]> {
+  const byScope = new Map<string, string[]>();
+  for (const path of tree.keys()) {
+    const pattern = RULE_FILE_PATTERNS.find((candidate) => candidate.test(path));
+    if (!pattern) continue;
+    const scope = pattern.exec(path)![1] ?? ".";
+    byScope.set(scope, [...(byScope.get(scope) ?? []), path]);
+  }
+  return byScope;
+}
+
 export async function rulesFor(
   repository: Repository,
   tree: Map<string, BlobEntry>,
   changedPaths: string[],
 ): Promise<Array<{ path: string; appliesTo: string[]; content: string }>> {
   const paths = new Map<string, Set<string>>();
+  const byScope = ruleFilesByScope(tree);
   for (const changedPath of changedPaths) {
     let scope = posix.dirname(changedPath);
     while (true) {
-      for (const name of ["AGENTS.md", "CLAUDE.md", ".greptile/rules.md", ".open-greptile/rules.md"]) {
-        const path = posix.join(scope, name);
-        if (tree.has(path)) {
-          const targets = paths.get(path) ?? new Set();
-          targets.add(changedPath);
-          paths.set(path, targets);
-        }
+      for (const path of byScope.get(scope) ?? []) {
+        const targets = paths.get(path) ?? new Set();
+        targets.add(changedPath);
+        paths.set(path, targets);
       }
       if (scope === ".") break;
       scope = posix.dirname(scope);
@@ -366,7 +384,7 @@ export async function repositoryKnowledge(
   allowed = sourceAllowed,
 ): Promise<Array<{ title: string; content: string }>> {
   const notes = [...tree.values()].filter(({ path, size }) =>
-    size <= MAX_RULE_BYTES && allowed(path) && /^(?:README\.md|ARCHITECTURE\.md|docs\/(?:README|architecture|design)\.md|\.open-greptile\/knowledge\/[^/]+\.md)$/i.test(path));
+    size <= MAX_RULE_BYTES && allowed(path) && (isKnowledgeNote(path) || /^(?:README\.md|ARCHITECTURE\.md|docs\/(?:README|architecture|design)\.md)$/i.test(path)));
   const knowledge = [];
   for (const entry of notes.slice(0, 8)) {
     const content = await repository.blob(entry);
