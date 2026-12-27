@@ -368,8 +368,9 @@ async function answerQuestion(
       await reviewOnMention({ ...command, command: 'review' }, onReviewInstructions);
       return;
     }
-    // A preview review is private to the dashboard: nothing drawn from it is posted.
-    if ((settingsFor(command.owner, command.repo).mode ?? mode) !== 'automatic') return;
+    // A preview review is private to the dashboard: nothing drawn from it is posted. A durable preview stays one
+    // whatever the publication setting says.
+    if ((settingsFor(command.owner, command.repo).mode ?? mode) !== 'automatic' || found.review.durablePreview) return;
     const answer = await answerForReview(found.job, found.review, { question: command.instructions ?? '' }, AbortSignal.timeout(answerTimeoutMs));
     const after = await currentPullLifecycle(command.installationId, command.owner, command.repo, command.number);
     if (after.state !== 'open' || after.headSha !== current.headSha) return;

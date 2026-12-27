@@ -104,6 +104,14 @@ describe('TRIG-23 question by mention', () => {
     expect(enqueue).not.toHaveBeenCalled();
   });
 
+  it('TRIG-23 posts nothing drawn from a durable preview, even with automatic publication', async () => {
+    listJobs.mockResolvedValue([completedJob]);
+    loadReview.mockReturnValue({ summary: 'private preview', durablePreview: true });
+    await deliverComment(issueComment(botMention('what does the retry loop do?')));
+    expect(answerForReview).not.toHaveBeenCalled();
+    expect(postAnswer).not.toHaveBeenCalled();
+  });
+
   it('TRIG-23 answers from a stored review of the head that the coordinator no longer lists', async () => {
     storedReviewIds.mockReturnValue([{ id: 'job-old:2', savedAt: 1, pull: { repo: 'example/repo', number: 17 } }]);
     loadReview.mockReturnValue({ summary: 'older review', commit: { sha: head } });

@@ -603,9 +603,14 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
       clearFailureReason(id);
       // A redelivered event can leave a trigger for a head that queued nothing; a person's rerun must not consume it.
       const job = (await history()).find((item) => item.id === id);
-      // It is taken before the job can be claimed; a rejected rerun puts it back for a still-queued job.
+      // It is taken before the job can be claimed; a rejected or failed rerun puts it back for a still-queued job.
       const stale = job && takeReviewTrigger(job);
-      if (await request<boolean>('rerun', { id }) === false && job && stale) saveReviewTrigger({ ...job, trigger: stale });
+      let requeued = false;
+      try {
+        requeued = await request<boolean>('rerun', { id }) !== false;
+      } finally {
+        if (!requeued && job && stale) saveReviewTrigger({ ...job, trigger: stale });
+      }
     }
     return respond(res, 200, { ok: true });
   }
