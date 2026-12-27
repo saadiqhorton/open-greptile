@@ -81,15 +81,8 @@ async function resolvePull(deps: CommentDeps, args: PullArgs): Promise<ResolvedP
     .sort((a, b) => b.createdAt - a.createdAt)[0];
   // A job records the base branch it targeted; a different one means this is not the pull request the client named.
   if (job?.baseBranch !== undefined && job.baseBranch !== args.defaultBranch) throw new McpToolError('not_found', pullNotFound);
-  // A rerun stores a new generation of the same review, which replaces the earlier one.
-  const newest = new Map<string, StoredReviewId>();
-  for (const entry of storedReviewIds()) {
-    if (entry.pull === undefined || entry.pull.repo.toLowerCase() !== key || entry.pull.number !== args.prNumber) continue;
-    const reviewId = entry.id.replace(/:\d+$/, '');
-    const current = newest.get(reviewId);
-    if (!current || generationOf(entry.id) > generationOf(current.id)) newest.set(reviewId, entry);
-  }
-  const reviews = [...newest.values()];
+  const reviews = storedReviewIds().filter((entry) => entry.pull !== undefined
+    && entry.pull.repo.toLowerCase() === key && entry.pull.number === args.prNumber);
   if (!job && reviews.length === 0) throw new McpToolError('not_found', pullNotFound);
   return { owner, repo, number: args.prNumber, job, reviews };
 }
@@ -113,18 +106,25 @@ async function pullComments(deps: CommentDeps, pull: ResolvedPull): Promise<Pull
   };
   const ordered = [...pull.reviews].sort((a, b) => (a.savedAt ?? 0) - (b.savedAt ?? 0) || a.id.localeCompare(b.id));
   const rows: Row[] = [];
+  // A rerun posts nothing again and does not repeat open findings, so every run is read and repeats are dropped.
+  const seen = new Set<string>();
   for (const entry of ordered) {
     const review = loadReview(entry.id);
     if (!review) continue;
     const reviewId = entry.id.replace(/:\d+$/, '');
     const savedAt = entry.savedAt ?? null;
+    const generation = generationOf(entry.id);
+    const run = generation > 1 ? `:${generation}` : '';
     const groups: Array<['inline' | 'outside_diff', Finding[]]> = [['inline', review.findings], ['outside_diff', review.outsideDiff]];
     for (const [kind, findings] of groups) {
       findings.forEach((finding, index) => {
+        const identity = `${reviewId}:${kind}:${finding.path}:${finding.title}`.toLowerCase();
+        if (seen.has(identity)) return;
+        seen.add(identity);
         const state = stateFor(finding.path, finding.title)?.state ?? null;
         rows.push({
           comment: {
-            id: `${reviewId}:${kind}:${index}`,
+            id: `${reviewId}${run}:${kind}:${index}`,
             reviewId,
             kind,
             filePath: finding.path === '' ? null : finding.path,
@@ -210,7 +210,16 @@ function getMergeRequest(deps: CommentDeps): McpTool {
       const args = raw as unknown as PullArgs;
       const pull = await resolvePull(deps, args);
       const comments = await pullComments(deps, pull);
+      // One entry per review, showing its newest run.
+      const listed = new Set<string>();
       const codeReviews = [...pull.reviews]
+        .sort((a, b) => generationOf(b.id) - generationOf(a.id))
+        .filter((entry) => {
+          const reviewId = entry.id.replace(/:\d+$/, '');
+          if (listed.has(reviewId)) return false;
+          listed.add(reviewId);
+          return true;
+        })
         .sort((a, b) => (b.savedAt ?? 0) - (a.savedAt ?? 0) || a.id.localeCompare(b.id))
         .flatMap((entry) => {
           const review = loadReview(entry.id);

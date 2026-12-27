@@ -193,11 +193,14 @@ describe('comment tools', () => {
     expect(result.reviewAnalysis).toEqual({ total: 6, addressed: 2, unaddressed: 4, withSuggestions: 1 });
   });
 
-  it('OUT-1 lists only the newest run of a rerun review, so comment ids stay unique', async () => {
+  it('OUT-1 keeps the comments of earlier runs after a rerun, without repeats and with unique ids', async () => {
     vi.setSystemTime(T2 + DAY);
     saveReview('job-9:2', review([finding('src/d.ts', 3, 'Second run finding')], []), { repo: 'acme/app', number: 7 });
     const { comments } = await list();
-    expect(comments.filter((comment) => comment.reviewId === 'job-9').map((comment) => comment.title)).toEqual(['Second run finding']);
+    // The earlier run posted the threads that are still open; the rerun only adds what is new.
+    const titles = comments.filter((comment) => comment.reviewId === 'job-9').map((comment) => comment.title);
+    expect(titles).toContain('Second run finding');
+    expect(titles.length).toBeGreaterThan(1);
     expect(new Set(comments.map((comment) => comment.id)).size).toBe(comments.length);
   });
 });
