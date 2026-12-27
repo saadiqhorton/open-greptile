@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import { ReviewEngineError } from "./types.ts";
 
 const execute = promisify(execFile);
-const MAX_GIT_OUTPUT = 32 * 1024 * 1024;
+export const MAX_GIT_OUTPUT = 32 * 1024 * 1024;
 
 export interface BlobEntry {
   path: string;

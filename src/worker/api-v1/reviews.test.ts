@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { createApiKey } from './keys.ts';
 import { handleApiV1 } from './router.ts';
 import { reviewRoutes } from './reviews.ts';
+import { repositoryIdFor } from './routes.ts';
 import { saveReview } from '../store.ts';
 import type { Job, StoredReview } from '../types.ts';
 
@@ -107,6 +108,19 @@ function finding(overrides: Record<string, unknown> = {}) {
 }
 
 describe('v1 review routes', () => {
+  it('keeps a same-titled finding at another line across reruns, newest run first', async () => {
+    const job = jobRecord({ id: 'rev-reruns', number: 41, generation: 2 });
+    jobs = [job];
+    saveReview(`${job.id}:1`, reviewRecord({ findings: [finding({ line: 10 })] as StoredReview['findings'] }));
+    saveReview(`${job.id}:2`, reviewRecord({
+      findings: [finding({ line: 40 })] as StoredReview['findings'],
+      outsideDiff: [finding({ line: 90, title: 'Retry missing' })] as StoredReview['outsideDiff'],
+    }));
+    const port = await serve();
+    const response = await call(port, 'GET', `/v1/findings?repositoryId=${repositoryIdFor(job)}&mergeRequestKey=41`, { headers: bearer(newSecret()) });
+    expect((response.json.items as { lineStart: number }[]).map((item) => item.lineStart)).toEqual([40, 90, 10]);
+  });
+
   it('API-28 finding objects carry reviewId, filePath, lineStart, title, body and severity', async () => {
     const job = jobRecord({ id: 'rev-api28', status: 'completed' });
     jobs = [job];

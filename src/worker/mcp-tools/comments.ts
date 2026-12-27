@@ -122,7 +122,7 @@ async function pullComments(deps: CommentDeps, pull: ResolvedPull): Promise<Pull
     const groups: Array<['inline' | 'outside_diff', Finding[]]> = [['inline', review.findings], ['outside_diff', review.outsideDiff]];
     for (const [kind, findings] of groups) {
       findings.forEach((finding, index) => {
-        const identity = `${reviewId}:${kind}:${finding.path}:${finding.title}`.toLowerCase();
+        const identity = `${reviewId}:${kind}:${finding.path}:${finding.line}:${finding.title}`.toLowerCase();
         if (seen.has(identity)) return;
         thisRun.push(identity);
         const state = stateFor(finding.path, finding.title)?.state ?? null;

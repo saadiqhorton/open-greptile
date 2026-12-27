@@ -137,7 +137,7 @@ async function reviewList(argv: string[], context: CliContext, cursorOverride?: 
   }
   if (result.nextCursor !== null) {
     // CLI-84: a terminal asks for the next page; piped output keeps the hint on stderr.
-    const answer = context.isTTY && context.ask ? await context.ask('More reviews available. Enter for next page, q to quit: ') : undefined;
+    const answer = context.isTTY && context.stdinIsTTY !== false && context.ask ? await context.ask('More reviews available. Enter for next page, q to quit: ') : undefined;
     if (answer === undefined) context.stderr(`More reviews available. Next page: opengreptile review list --cursor ${result.nextCursor}\n`);
     else if (answer.trim().toLowerCase() !== 'q') return reviewList(argv, context, result.nextCursor);
   }

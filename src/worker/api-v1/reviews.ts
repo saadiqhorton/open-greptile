@@ -116,24 +116,22 @@ function detailOf(job: Job) {
 }
 
 /**
- * A rerun does not repeat findings that are still open, so every run of a job counts, newest first, and a finding
- * a newer run already reports is left out of the older ones.
+ * A rerun does not repeat findings that are still open, so every run of a job counts, newest run first and each run's
+ * findings in the order it stored them. A finding a newer run reports at the same place is left out of the older ones.
  */
 function everyRun(job: Job): Pick<StoredReview, 'findings' | 'outsideDiff'> {
-  const merged: Pick<StoredReview, 'findings' | 'outsideDiff'> = { findings: [], outsideDiff: [] };
+  const merged: StoredReview['outsideDiff'] = [];
   const seen = new Set<string>();
+  const place = (finding: { path: string; line: number; title: string }) => `${finding.path}:${finding.line}:${finding.title}`;
   for (let generation = job.generation; generation >= 1; generation--) {
     const review = loadReview(runKey({ ...job, generation }));
     if (!review) continue;
-    const fresh = <T extends { path: string; title: string }>(findings: T[]) =>
-      findings.filter((finding) => !seen.has(`${finding.path}:${finding.title}`));
-    const inline = fresh(review.findings);
-    const outside = fresh(review.outsideDiff);
-    merged.findings.push(...inline);
-    merged.outsideDiff.push(...outside);
-    for (const finding of [...inline, ...outside]) seen.add(`${finding.path}:${finding.title}`);
+    const fresh = [...review.findings, ...review.outsideDiff].filter((finding) => !seen.has(place(finding)));
+    merged.push(...fresh);
+    for (const finding of fresh) seen.add(place(finding));
   }
-  return merged;
+  // One list, so a later concatenation cannot reorder an older inline finding ahead of a newer one.
+  return { findings: [], outsideDiff: merged };
 }
 
 /**
