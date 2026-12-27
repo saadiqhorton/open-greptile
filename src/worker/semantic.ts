@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { dataDir } from './config.ts';
+import { reviewDefaults } from './store.ts';
 import {
   cleartextEmbeddingHost, createEmbedder, embeddingProviderFromEnv, indexSnapshot, searchSemantic as searchIndex,
   type Embedder, type SemanticHit,
@@ -83,7 +84,7 @@ export async function updateSemanticIndex(
     const stats = await indexSnapshot({
       repositoryPath: snapshot.repositoryPath, head: snapshot.head, base: snapshot.base, policyRef: snapshot.policyRef,
       indexPath: semanticIndexPath(owner, repo), snapshot: snapshotKey(snapshot.head),
-      embedder, signal, budgetMs,
+      embedder, signal, budgetMs, settingsDefaults: reviewDefaults(owner, repo),
     });
     if (stats.incomplete) console.info(`Semantic index for ${owner}/${repo} is partly built; the next review continues it.`);
   } catch (error) {

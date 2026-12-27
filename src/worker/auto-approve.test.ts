@@ -178,6 +178,15 @@ describe('applyAutoApproval', () => {
     expect(dismissed).toEqual([11]);
   });
 
+  it('leaves a newer head approval alone when an older run finishes late', async () => {
+    const reviews: ReviewRecord[] = [{ id: 12, state: 'APPROVED', commit_id: 'head2', user: { login: 'open-greptile[bot]' } }];
+    const { client, created, dismissed } = fakeClient({ pull: { head: { sha: 'head2' } }, reviews });
+    const outcome = await applyAutoApproval(client, job, decideAutoApproval(input()));
+    expect(outcome).toEqual({ approved: false, reason: 'head_moved', dismissed: 0 });
+    expect(created).toEqual([]);
+    expect(dismissed).toEqual([]);
+  });
+
   it('dismisses an earlier bot approval on a new commit and approves the reviewed head', async () => {
     const reviews: ReviewRecord[] = [{ id: 21, state: 'APPROVED', commit_id: 'old', user: { login: 'Open-Greptile[bot]' } }];
     const { client, created, dismissed } = fakeClient({ reviews });

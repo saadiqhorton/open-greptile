@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Job } from './types.ts';
 
@@ -30,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   getWorkerSetting: vi.fn(),
   flowcheck: vi.fn(),
   eventFor: vi.fn(),
+  reviewDefaults: vi.fn((): unknown[] => []),
 }));
 vi.mock('node:fs', () => ({ mkdirSync: vi.fn() }));
 vi.mock('./config.ts', () => ({ dataDir: '/tmp', getProvider: vi.fn() }));
@@ -57,7 +60,7 @@ vi.mock('./store.ts', () => ({
   getKnowledge: () => 'Private repo rule',
   reviewFeedback: () => [],
   settingsFor: mocks.settings,
-  reviewDefaults: () => [],
+  reviewDefaults: mocks.reviewDefaults,
   priorReviewCount: () => 0,
   saveReview: mocks.save,
   saveBadge: mocks.saveBadge,
@@ -324,6 +327,26 @@ describe('worker and coordinator boundary', () => {
     ]);
     // The matched pattern stays on the worker; the coordinator only learns the outcome.
     expect(JSON.stringify(mocks.request.mock.calls)).not.toContain('wip');
+  });
+
+  it('applies the dashboard filters before reviewing a queued pull request', async () => {
+    // The real preflight against a real repository: only the dashboard layer asks to skip `wip`.
+    const directory = await mkdtemp('/tmp/jobs-preflight-');
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], { cwd: directory, encoding: 'utf8' }).trim();
+    git('init', '--quiet');
+    git('commit', '--quiet', '--allow-empty', '-m', 'base');
+    const head = git('rev-parse', 'HEAD');
+    const { reviewPreflight } = await vi.importActual<typeof import('../review/index.ts')>('../review/index.ts');
+    mocks.preflight.mockImplementation((options: Parameters<typeof reviewPreflight>[0]) => reviewPreflight({ ...options, repositoryPath: directory, head, policyRef: head }));
+    mocks.reviewDefaults.mockReturnValue([{ disabledLabels: ['wip'] }]);
+    try {
+      await processJob(job);
+      expect(mocks.filterReason).toHaveBeenCalledWith('job', 'excluded label: wip');
+      expect(mocks.review).not.toHaveBeenCalled();
+    } finally {
+      mocks.reviewDefaults.mockReturnValue([]);
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it('clears an old filter reason when a rerun is no longer filtered', async () => {

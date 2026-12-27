@@ -221,6 +221,7 @@ export async function processJob(job: Job) {
       repositoryPath: snapshot.repositoryPath,
       head: job.head,
       policyRef: snapshot.policyRef,
+      settingsDefaults: reviewDefaults(job.owner, job.repo),
       facts,
       draft,
       signal: controller.signal,

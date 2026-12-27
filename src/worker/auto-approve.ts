@@ -160,7 +160,8 @@ export type AutoApprovalOutcome =
  * Approves the reviewed head only (`commit_id`), dismisses this bot's earlier approvals
  * on other commits (APPR-8), and posts no comment (APPR-11). Human reviews are not read
  * for decisions (APPR-9). Withholding dismisses any bot approval still standing.
- * Errors from GitHub propagate; the caller decides whether a failure fails the job.
+ * Errors from GitHub propagate; the caller decides whether a failure fails the job. An older run that
+ * finishes after the head moved leaves the current head's approval to the run that reviewed it.
  */
 export async function applyAutoApproval(
   client: AutoApproveClient,
@@ -178,7 +179,10 @@ export async function applyAutoApproval(
   const botApprovals = reviews.filter(
     (review) => review.state === 'APPROVED' && review.user?.login?.toLowerCase() === botLogin,
   );
-  const stale = effective.approve ? botApprovals.filter((review) => review.commit_id !== job.head) : botApprovals;
+  const headMoved = !effective.approve && effective.reason === 'head_moved';
+  const stale = botApprovals.filter((review) => effective.approve
+    ? review.commit_id !== job.head
+    : !headMoved || review.commit_id !== fresh.headSha);
   for (const review of stale) {
     await client.dismissReview({ ...params, review_id: review.id, message: 'Superseded by a newer review.' });
   }
