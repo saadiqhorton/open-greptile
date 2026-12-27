@@ -8,7 +8,7 @@ import { ApiProblem } from './problem.ts';
  * API keys for /v1/. Only a SHA-256 hash of each secret is stored, in DATA_DIR, written
  * 0600 with an atomic rename. The secret is returned once, at creation.
  */
-export type ApiKeyRole = 'ADMIN';
+export type ApiKeyRole = 'VIEWER' | 'MEMBER' | 'ADMIN';
 export type ApiKeyRecord = {
   id: string;
   name: string;
@@ -23,6 +23,23 @@ type StoredKey = ApiKeyRecord & { secretHash: string };
 const expiryDays = [30, 90, 365] as const;
 const dayMs = 24 * 60 * 60 * 1000;
 export const apiKeyFileName = 'api-keys.json';
+export const apiKeyRoles: readonly ApiKeyRole[] = ['VIEWER', 'MEMBER', 'ADMIN'];
+
+/** Named permissions a role grants. A route names the one it needs; see requirePermission. */
+export type ApiPermission = 'reviews:create' | 'custom-rules:manage' | 'repos:manage' | 'review-settings:manage' | 'organization:admin';
+const rolePermissions: Record<ApiKeyRole, readonly ApiPermission[]> = {
+  VIEWER: [],
+  MEMBER: ['reviews:create', 'custom-rules:manage'],
+  ADMIN: ['reviews:create', 'custom-rules:manage', 'repos:manage', 'review-settings:manage', 'organization:admin'],
+};
+
+/** Viewers only read; members also create reviews and manage custom rules; admins hold every permission. */
+export function requirePermission(key: ApiKeyRecord, permission: ApiPermission): void {
+  if (rolePermissions[key.role].includes(permission)) return;
+  const problem = new ApiProblem(403, 'permission_required', 'Permission required', `This API key lacks the ${permission} permission.`);
+  problem.permission = permission;
+  throw problem;
+}
 
 function hashSecret(secret: string) {
   return createHash('sha256').update(secret).digest('hex');
@@ -49,6 +66,8 @@ function readStore(): StoredKey[] {
     throw new Error(`${path} is not valid JSON.`);
   }
   if (value.version !== 1 || !Array.isArray(value.keys)) throw new Error(`${path} is damaged.`);
+  // A role this build does not know is damaged data; refusing it keeps every route closed.
+  if ((value.keys as StoredKey[]).some((key) => !apiKeyRoles.includes(key.role))) throw new Error(`${path} is damaged.`);
   // Tighten a file someone loosened by hand; it holds key hashes.
   if ((statSync(path).mode & 0o077) !== 0) chmodSync(path, 0o600);
   return value.keys as StoredKey[];
@@ -62,7 +81,7 @@ function writeStore(keys: StoredKey[]) {
   renameSync(temp, path);
 }
 
-export function createApiKey(input: { name: string; expiresInDays: 30 | 90 | 365 | null; creator: string }): { key: ApiKeyRecord; secret: string } {
+export function createApiKey(input: { name: string; expiresInDays: 30 | 90 | 365 | null; creator: string; role?: ApiKeyRole }): { key: ApiKeyRecord; secret: string } {
   const name = input.name.trim();
   if (name.length < 1 || name.length > 100) {
     throw new ApiProblem(400, 'bad_request', 'Invalid request', 'name must be 1 to 100 characters.');
@@ -76,7 +95,7 @@ export function createApiKey(input: { name: string; expiresInDays: 30 | 90 | 365
     id: randomUUID(),
     name,
     creator: input.creator,
-    role: 'ADMIN',
+    role: input.role ?? 'ADMIN',
     createdAt: now,
     expiresAt: input.expiresInDays === null ? null : now + input.expiresInDays * dayMs,
     revokedAt: null,

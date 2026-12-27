@@ -120,6 +120,19 @@ describe("publication options", () => {
     expect(s.reviews[0].comments![0]).toMatchObject({ path: "src/app.ts", line: 2 });
   });
 
+  it("FIX-14 leaves the fix prompt out of posted comments when fixWithAI is false", async () => {
+    const shown = fakeClient(head);
+    await publishReviewWith(shown.client, job(head), review(), async () => {});
+    expect(shown.reviews[0].comments![0].body).toContain("Prompt To Fix With AI");
+
+    const other = "d".repeat(40);
+    const hidden = fakeClient(other);
+    await publishReviewWith(hidden.client, job(other), review({
+      summarySettings: { ...defaultSummarySettings(), fixWithAI: false },
+    }), async () => {});
+    expect(hidden.reviews[0].comments![0].body).not.toContain("Prompt To Fix With AI");
+  });
+
   it("OUT-37 fails a clean review whose confidence is below requiredConfidenceScore", async () => {
     const facts = reviewCheckFacts({
       verdict: "clean", findings: [], outsideDiff: [], confidence: 2,

@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import type { FormEvent } from "react";
-import type { ApiKeyRecord } from "../../worker/api-v1/keys";
+import type { ApiKeyRecord, ApiKeyRole } from "../../worker/api-v1/keys";
 import { createApiKey, errorMessage, listApiKeys, revokeApiKey } from "../api";
 import type { ApiKeyExpiry, CreatedApiKey } from "../api";
 import { dateFormat } from "../format";
@@ -14,6 +14,12 @@ const expiryOptions = [
 
 type ExpiryValue = (typeof expiryOptions)[number]["value"];
 
+const roleOptions: ReadonlyArray<{ value: ApiKeyRole; label: string; summary: string }> = [
+  { value: "ADMIN", label: "Admin", summary: "Can create reviews, manage custom rules and change review settings." },
+  { value: "MEMBER", label: "Member", summary: "Can create reviews and manage custom rules, but cannot change review settings." },
+  { value: "VIEWER", label: "Viewer", summary: "Can only read. Requests that would change anything are refused." },
+];
+
 function keyStatus(key: ApiKeyRecord, now: number): { label: string; tone: "success" | "neutral" | "error" } {
   if (key.revokedAt !== null) return { label: "Revoked", tone: "error" };
   if (key.expiresAt !== null && key.expiresAt <= now) return { label: "Expired", tone: "neutral" };
@@ -25,6 +31,7 @@ export function ApiKeys() {
   const [keys, setKeys] = useState<ApiKeyRecord[]>();
   const [name, setName] = useState("");
   const [expiry, setExpiry] = useState<ExpiryValue>("");
+  const [role, setRole] = useState<ApiKeyRole>("ADMIN");
   const [created, setCreated] = useState<CreatedApiKey>();
   const [pendingRevoke, setPendingRevoke] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -67,7 +74,7 @@ export function ApiKeys() {
       return;
     }
     void run(async () => {
-      setCreated(await createApiKey(trimmed, expiry === "" ? null : (Number(expiry) as Exclude<ApiKeyExpiry, null>)));
+      setCreated(await createApiKey(trimmed, expiry === "" ? null : (Number(expiry) as Exclude<ApiKeyExpiry, null>), role));
       setName("");
       setExpiry("");
       setKeys(await listApiKeys());
@@ -100,7 +107,7 @@ export function ApiKeys() {
     <section className="card settings-section" id="settings-api-keys" aria-labelledby={`${idPrefix}-heading`}>
       <h2 id={`${idPrefix}-heading`}>API keys</h2>
       <p className="subtle">
-        Keys authenticate requests to the v1 API as an admin. Send one as <code>Authorization: Bearer &lt;key&gt;</code>. The secret is shown once, so copy it before you leave this page.
+        Keys authenticate requests to the v1 API. Each key's role decides what it may change. Send one as <code>Authorization: Bearer &lt;key&gt;</code>. The secret is shown once, so copy it before you leave this page.
       </p>
       {error && <p className="message error-message" role="alert">{error}</p>}
       {notice && <p className="message success-message" role="status">{notice}</p>}
@@ -131,6 +138,15 @@ export function ApiKeys() {
             ))}
           </select>
         </label>
+        <label>
+          Role
+          <select value={role} onChange={(event) => setRole(event.target.value as ApiKeyRole)} disabled={busy}>
+            {roleOptions.map((option) => (
+              <option key={option.value} value={option.value}>{option.label}</option>
+            ))}
+          </select>
+        </label>
+        <p className="subtle">{roleOptions.find((option) => option.value === role)?.summary}</p>
         <div className="repository-actions">
           <button className="button primary" type="submit" disabled={busy}>Create API key</button>
         </div>
@@ -150,6 +166,7 @@ export function ApiKeys() {
                   <div><dt>Created</dt><dd>{dateFormat.format(key.createdAt)}</dd></div>
                   <div><dt>Expires</dt><dd>{key.expiresAt === null ? "Never" : dateFormat.format(key.expiresAt)}</dd></div>
                   <div><dt>Status</dt><dd><span className="badge" data-tone={status.tone}>{status.label}</span></dd></div>
+                  <div><dt>Role</dt><dd>{roleOptions.find((option) => option.value === key.role)?.label ?? key.role}</dd></div>
                 </dl>
                 {status.label === "Active" && pendingRevoke !== key.id && (
                   <div className="repository-actions">

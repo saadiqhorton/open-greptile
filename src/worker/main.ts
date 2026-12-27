@@ -20,6 +20,7 @@ import {
   saveReviewTrigger, takeReviewTrigger, saveReviewInstructions,
 } from './store.ts';
 import { reviewFiles } from './review-files.ts';
+import { DEPLOYMENT_DISCOVERY_PATH, deploymentDiscovery } from './deployment-discovery.ts';
 import { projectClosedStatus, projectOpenStatus, receiveWebhook } from './webhook.ts';
 import { parseBody, rawBody, respond, sendEvidenceFile } from './http-util.ts';
 import { configuredEmbedder, keywordIndexPath, semanticIndexPath } from './semantic.ts';
@@ -115,6 +116,7 @@ const chatSchema = z.object({
 const apiKeySchema = z.object({
   name: z.string().trim().min(1).max(100),
   expiresInDays: z.union([z.literal(30), z.literal(90), z.literal(365), z.null()]),
+  role: z.enum(['VIEWER', 'MEMBER', 'ADMIN']).optional(),
 });
 
 
@@ -278,10 +280,10 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   if (await setup.api(req, res, url)) return;
   if (path === '/api/api-keys' && method === 'GET') return respond(res, 200, { keys: listApiKeys() });
   if (path === '/api/api-keys' && method === 'POST') {
-    const { name, expiresInDays } = await parseBody(req, apiKeySchema);
+    const { name, expiresInDays, role } = await parseBody(req, apiKeySchema);
     // The body can arrive long after the gate ran, so a session signed out meanwhile must not mint a key.
     if (auth.kind === 'password' && !currentSession(req)) return respond(res, 401, { error: 'unauthenticated' });
-    return respond(res, 201, createApiKey({ name, expiresInDays, creator: auth.kind === 'password' ? auth.username : 'dashboard' }));
+    return respond(res, 201, createApiKey({ name, expiresInDays, role, creator: auth.kind === 'password' ? auth.username : 'dashboard' }));
   }
   const apiKeyMatch = /^\/api\/api-keys\/([\w-]{1,100})$/.exec(path);
   if (apiKeyMatch && method === 'DELETE') {
@@ -950,6 +952,8 @@ async function refuse(req: IncomingMessage, res: ServerResponse, url: URL) {
 
 async function handle(req: IncomingMessage, res: ServerResponse) {
   if (new URL(req.url ?? '/', 'http://worker').pathname === '/github/webhook') return await webhook(req, res);
+  // Public: clients ask which web address this deployment serves before they know which host to use (DEPL-19).
+  if (new URL(req.url ?? '/', 'http://worker').pathname === DEPLOYMENT_DISCOVERY_PATH) return respond(res, 200, deploymentDiscovery(process.env));
   const host = req.headers.host?.toLowerCase();
   if (!host || !dashboardHosts.has(host)) return respond(res, 403, { error: 'invalid_host' });
   const protocol = process.env.DASHBOARD_HTTPS_PROXY === 'true' ? 'https:' : 'http:';

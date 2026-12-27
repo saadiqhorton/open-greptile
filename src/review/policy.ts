@@ -132,6 +132,8 @@ export const reviewSettingsSchema = z.object({
   includeSequenceDiagram: z.boolean().optional(),
   // Greptile PR-level keys (OUT-21, OUT-25, OUT-26, OUT-37, OUT-38). Unset keeps the current behaviour.
   hideFooter: z.boolean().optional(),
+  // Whether each finding comment carries the Prompt To Fix With AI block; unset means it does (FIX-14).
+  fixWithAI: z.boolean().optional(),
   updateSummaryOnly: z.boolean().optional(),
   shouldUpdateDescription: z.boolean().optional(),
   requiredConfidenceScore: z.number().int().min(0).max(5).optional(),
@@ -588,6 +590,7 @@ export class ReviewPolicy {
       const target = config?.target ?? settings.summaryTarget ?? (settings.shouldUpdateDescription ? "description" : undefined);
       if (target !== undefined) result.target = target as SummaryTarget;
       if (settings.hideFooter !== undefined) result.hideFooter = settings.hideFooter;
+      if (settings.fixWithAI !== undefined) result.fixWithAI = settings.fixWithAI;
       if (settings.updateSummaryOnly !== undefined) result.updateSummaryOnly = settings.updateSummaryOnly;
       if (settings.requiredConfidenceScore !== undefined) result.requiredConfidenceScore = settings.requiredConfidenceScore;
       if (settings.commentHeader !== undefined) result.commentHeader = settings.commentHeader ?? undefined;

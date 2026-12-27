@@ -60,7 +60,7 @@ export function apiV1Routes(deps: { repositories: () => Promise<V1Repository[]> 
             organizations: owners.map((owner) => ({
               id: 'o' + createHash('sha256').update(owner.toLowerCase()).digest('hex').slice(0, 32),
               name: owner,
-              role: 'ADMIN',
+              role: key.role,
             })),
           },
         };

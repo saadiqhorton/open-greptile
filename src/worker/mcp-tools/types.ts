@@ -8,11 +8,15 @@ export interface McpDeps {
   jobs: () => Promise<Job[]>;
 }
 
+import type { ApiPermission } from '../api-v1/keys.ts';
+
 export interface McpTool {
   name: string;
   description: string;
   input: z.ZodRawShape;
   readOnly: boolean;
+  /** The API-key permission a writing tool needs over HTTP. A writing tool that names none needs an Admin key. */
+  permission?: ApiPermission;
   /** Receives arguments already validated against `input`. Throw McpToolError for an expected failure. */
   handler: (args: Record<string, unknown>) => Promise<unknown>;
 }

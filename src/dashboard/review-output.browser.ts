@@ -150,6 +150,22 @@ test("reviews can be turned off for the organization and the setting persists", 
   }
 });
 
+test("the Prompt To Fix With AI setting persists", async ({ page, request }) => {
+  const original = await readReview(request);
+  try {
+    await page.goto("/?page=settings");
+    const form = page.locator("#settings-organization-review");
+    await form.getByRole("combobox", { name: /^Prompt To Fix With AI/ }).selectOption("off");
+    await saveOrganizationDefaults(page);
+    await expect.poll(async () => (await readReview(request)).fixWithAI).toBe(false);
+
+    await page.reload();
+    await expect(form.getByRole("combobox", { name: /^Prompt To Fix With AI/ })).toHaveValue("off");
+  } finally {
+    await saveReview(request, original);
+  }
+});
+
 /** The page opens on a repository, whose controls are locked while they follow the organization. */
 async function chooseAllRepositories(page: Page) {
   await page.getByRole("combobox", { name: "Scope", exact: true }).selectOption({ label: "All repositories" });

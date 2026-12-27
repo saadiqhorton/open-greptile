@@ -38,6 +38,8 @@ export interface SummarySettings {
   commentHeader?: string;
   /** Greptile requiredConfidenceScore (0-5): the score a review needs to pass. Unset or 0 requires none. */
   requiredConfidenceScore?: number;
+  /** Greptile fixWithAI: `false` drops the Prompt To Fix With AI block from finding comments. Unset keeps it (the default). */
+  fixWithAI?: boolean;
 }
 
 export function defaultSummarySettings(): SummarySettings {
@@ -197,7 +199,7 @@ function promptToFixBlock(finding: InlineFinding) {
  * A single-line suggestion on a changed RIGHT line becomes one-click fixable;
  * a multi-line suggestion, a deletion, or a line outside the diff stays text.
  */
-export function renderFindingComment(finding: InlineFinding, patch?: string, commentHeader?: string) {
+export function renderFindingComment(finding: InlineFinding, patch?: string, commentHeader?: string, options: { fixWithAI?: boolean } = {}) {
   const header = `**${finding.severity} · ${githubText(finding.title)}**`;
   const parts = [header, githubText(finding.body)];
   if (finding.suggestion) {
@@ -208,7 +210,7 @@ export function renderFindingComment(finding: InlineFinding, patch?: string, com
       : undefined;
     parts.push(block ?? `**Suggested fix**\n\n${githubText(finding.suggestion)}`);
   }
-  parts.push(promptToFixBlock(finding));
+  if (options.fixWithAI !== false) parts.push(promptToFixBlock(finding));
   // The comment type is hidden from readers and read back by the worker when it
   // reconciles the thread, so learned type preferences see what was posted.
   if (finding.category) parts.push(`<!-- opengreptile:category=${finding.category.replace(/[^a-z ]/gi, "")} -->`);

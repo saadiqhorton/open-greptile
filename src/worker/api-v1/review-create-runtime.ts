@@ -119,6 +119,7 @@ export async function runCommitReview(input: ReviewRunInput): Promise<ReviewResu
 export function refusedReviewCreateRoutes(): ApiRoute[] {
   return [{
     method: 'POST',
+    permission: 'reviews:create',
     path: '/v1/code-reviews',
     bodyLimit: maxReviewRequestBodyBytes,
     handler: async () => {

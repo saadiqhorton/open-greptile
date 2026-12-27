@@ -13,6 +13,8 @@ export class ApiProblem extends Error {
   readonly detail?: string;
   /** Response headers the problem needs, such as Retry-After. */
   headers?: Record<string, string>;
+  /** The permission a 403 permission_required names, so the client knows what its key lacks. */
+  permission?: string;
 
   constructor(status: number, code: string, title: string, detail?: string) {
     super(title);
@@ -29,6 +31,7 @@ export type ProblemBody = {
   title: string;
   status: number;
   detail?: string;
+  permission?: string;
   instance?: string;
 };
 
@@ -39,6 +42,7 @@ export function sendProblem(res: ServerResponse, problem: ApiProblem, instance?:
     title: problem.title,
     status: problem.status,
     ...(problem.detail !== undefined ? { detail: problem.detail } : {}),
+    ...(problem.permission !== undefined ? { permission: problem.permission } : {}),
     ...(instance !== undefined ? { instance } : {}),
   };
   const json = JSON.stringify(body);

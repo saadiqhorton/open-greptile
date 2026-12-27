@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
-import { verifyApiKey, type ApiKeyRecord } from './keys.ts';
+import { requirePermission, verifyApiKey, type ApiKeyRecord, type ApiPermission } from './keys.ts';
 import { ApiProblem, sendProblem } from './problem.ts';
 
 export type ApiRoute = {
@@ -8,6 +8,8 @@ export type ApiRoute = {
   /** Pattern such as `/v1/x/:id`; each `:name` segment matches one path segment. */
   path: string;
   bodyLimit?: number;
+  /** Checked against the key's role after routing and before the body is read; a missing permission is 403 permission_required. */
+  permission?: ApiPermission;
   /** Use z.strictObject for object bodies; undeclared keys are refused either way. */
   body?: z.ZodType;
   query?: z.ZodType;
@@ -29,6 +31,7 @@ export async function handleApiV1(req: IncomingMessage, res: ServerResponse, rou
       throw new ApiProblem(404, 'unknown_endpoint', 'Unknown endpoint', `No ${req.method ?? ''} ${url.pathname} endpoint exists.`);
     }
     const { route, params } = match;
+    if (route.permission !== undefined) requirePermission(key, route.permission);
     const body = await readJsonBody(req, res, route.bodyLimit ?? defaultBodyLimit);
     // A repeated key (?status=a&status=b) arrives as a list; schemas that expect one value reject it.
     const entries = [...new Set(url.searchParams.keys())].map((name) => {

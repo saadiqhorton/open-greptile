@@ -1,6 +1,6 @@
 import type { PullRequestComment, ReviewProgress, ReviewStageName } from "../worker/types";
 import type { ReviewSettings } from "../review/policy";
-import type { ApiKeyRecord } from "../worker/api-v1/keys";
+import type { ApiKeyRecord, ApiKeyRole } from "../worker/api-v1/keys";
 
 export interface LiveModelSnapshot {
   stage: ReviewStageName;
@@ -270,8 +270,8 @@ export async function listApiKeys(): Promise<ApiKeyRecord[]> {
   return (await request<{ keys: ApiKeyRecord[] }>("/api/api-keys")).keys;
 }
 
-export function createApiKey(name: string, expiresInDays: ApiKeyExpiry): Promise<CreatedApiKey> {
-  return update<CreatedApiKey>("/api/api-keys", { name, expiresInDays });
+export function createApiKey(name: string, expiresInDays: ApiKeyExpiry, role: ApiKeyRole): Promise<CreatedApiKey> {
+  return update<CreatedApiKey>("/api/api-keys", { name, expiresInDays, role });
 }
 
 export function revokeApiKey(id: string): Promise<void> {

@@ -201,6 +201,14 @@ describe("suggested fixes (P1-06)", () => {
     expect(body).not.toContain("Re-trigger");
   });
 
+  it("drops the Prompt To Fix With AI block only when fixWithAI is false", () => {
+    const off = renderFindingComment(finding, patch, undefined, { fixWithAI: false });
+    expect(off).not.toContain("Prompt To Fix With AI");
+    expect(off).toContain("```suggestion\n  return 120;\n```");
+    expect(renderFindingComment(finding, patch, undefined, { fixWithAI: true })).toContain("Prompt To Fix With AI");
+    expect(renderFindingComment(finding, patch)).toContain("Prompt To Fix With AI");
+  });
+
   it("escapes hostile finding text in the prompt block and every markdown surface", () => {
     const hostile: InlineFinding = {
       ...finding,

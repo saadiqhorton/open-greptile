@@ -260,6 +260,7 @@ export function ruleRoutes(): ApiRoute[] {
     },
     {
       method: 'POST',
+      permission: 'custom-rules:manage',
       path: '/v1/custom-rules',
       bodyLimit: ruleWriteBodyLimit,
       body: createBody,
@@ -287,6 +288,7 @@ export function ruleRoutes(): ApiRoute[] {
     },
     {
       method: 'PATCH',
+      permission: 'custom-rules:manage',
       path: '/v1/custom-rules/:id',
       bodyLimit: ruleWriteBodyLimit,
       body: updateBody,
@@ -309,6 +311,7 @@ export function ruleRoutes(): ApiRoute[] {
     },
     {
       method: 'DELETE',
+      permission: 'custom-rules:manage',
       path: '/v1/custom-rules/:id',
       handler: async ({ params }) => {
         const rule = findStoredRule(params.id);

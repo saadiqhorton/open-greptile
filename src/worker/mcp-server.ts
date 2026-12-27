@@ -4,7 +4,8 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { verifyApiKey } from './api-v1/keys.ts';
+import { requirePermission, verifyApiKey, type ApiKeyRecord } from './api-v1/keys.ts';
+import { ApiProblem } from './api-v1/problem.ts';
 import { McpToolError, type McpTool } from './mcp-tools/types.ts';
 
 const serverName = 'open-greptile-worker';
@@ -104,6 +105,22 @@ function isJsonRpcEnvelope(value: unknown): boolean {
   return messages.length > 0 && messages.every(isJsonRpcMessage);
 }
 
+/** A writing tool checks the key's role before it runs, as the matching /v1 route does. */
+function guardedTool(tool: McpTool, key: ApiKeyRecord): McpTool {
+  return {
+    ...tool,
+    handler: async (args) => {
+      try {
+        requirePermission(key, tool.permission ?? 'organization:admin');
+      } catch (error) {
+        if (error instanceof ApiProblem) throw new McpToolError(error.type, error.detail ?? error.title);
+        throw error;
+      }
+      return tool.handler(args);
+    },
+  };
+}
+
 /**
  * Serves one stateless MCP request on `/mcp`. Clients authenticate with an organization
  * API key, so the key's org binds the session and no org argument is read from the request.
@@ -117,7 +134,8 @@ export async function handleMcpHttp(req: IncomingMessage, res: ServerResponse, t
     }
 
     const match = /^Bearer (og_[A-Za-z0-9_-]+)$/i.exec(req.headers.authorization ?? '');
-    if (!match || !verifyApiKey(match[1])) {
+    const key = match ? verifyApiKey(match[1]) : undefined;
+    if (!key) {
       res.setHeader('www-authenticate', 'Bearer');
       rpcError(res, 401, -32000, 'Unauthorized: the API key is missing, malformed, unknown, expired or revoked.');
       return;
@@ -141,7 +159,7 @@ export async function handleMcpHttp(req: IncomingMessage, res: ServerResponse, t
       return;
     }
 
-    const server = createMcpServer(tools);
+    const server = createMcpServer(tools.map((tool) => (tool.readOnly ? tool : guardedTool(tool, key))));
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on('close', () => {
       void server.close();

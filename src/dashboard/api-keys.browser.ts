@@ -85,3 +85,37 @@ test("the API keys section fits a phone screen", async ({ page }) => {
   await expect(section.getByLabel("Key name")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
+
+test("a key created with the Viewer role is listed as Viewer and refused a review with permission_required", async ({ page, request, baseURL }) => {
+  const origin = new URL(baseURL!).origin;
+  const name = `Viewer key ${Date.now()}`;
+  let keyId: string | undefined;
+  try {
+    await page.goto("/?page=settings");
+    const section = keysSection(page);
+    await section.getByLabel("Key name").fill(name);
+    await section.getByRole("combobox", { name: "Role" }).selectOption("VIEWER");
+    await section.getByRole("button", { name: "Create API key" }).click();
+
+    const panel = page.getByRole("region", { name: "New API key", exact: true });
+    await expect(panel).toBeVisible();
+    const secret = ((await panel.locator("code").textContent()) ?? "").trim();
+
+    const row = section.locator("li").filter({ hasText: name });
+    await expect(row.getByText("Viewer", { exact: true })).toBeVisible();
+
+    keyId = (await listKeys(request)).find((key) => key.name === name)?.id;
+    expect(keyId).toBeDefined();
+
+    // A viewer key reads, but creating a review is refused and the problem names the missing permission.
+    const refused = await request.post("/v1/code-reviews", {
+      headers: { Authorization: `Bearer ${secret}` },
+      data: {},
+    });
+    expect(refused.status()).toBe(403);
+    expect(await refused.json()).toMatchObject({ type: "permission_required", permission: "reviews:create" });
+    expect((await whoami(request, secret)).status()).toBe(200);
+  } finally {
+    if (keyId) await request.delete(`/api/api-keys/${keyId}`, { headers: { Origin: origin } });
+  }
+});

@@ -1185,7 +1185,7 @@ export async function publishReviewWith(
       // `updateSummaryOnly` publishes the summary without inline comments (OUT-25).
       comments: settings.updateSummaryOnly ? [] : anchored.result.findings.map((finding) => ({
         path: finding.path, line: finding.line, side: finding.side,
-        body: renderFindingComment(finding, anchored.patches.get(finding.path), settings.commentHeader),
+        body: renderFindingComment(finding, anchored.patches.get(finding.path), settings.commentHeader, { fixWithAI: settings.fixWithAI }),
       })),
     });
     recordPublication(key, data.id);

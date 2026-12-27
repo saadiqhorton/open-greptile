@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { reviewSettingsSchema, type ReviewSettings } from '../../review/policy.ts';
 import { organizationReviewSettings, saveOrganizationReviewSettings, saveSettings, settingsFor } from '../store.ts';
+import { requirePermission } from './keys.ts';
 import { ApiProblem } from './problem.ts';
 import type { ApiRoute } from './router.ts';
 import { distinctRepositories, repositoryIdFor, type V1Repository } from './routes.ts';
@@ -135,15 +136,18 @@ export function reviewSettingsRoutes(deps: { repositories: () => Promise<V1Repos
     {
       method: 'PATCH',
       path: '/v1/review-settings',
+      permission: 'organization:admin',
       query: reviewSettingsQuery,
       bodyLimit: maxReviewSettingsBodyBytes,
       body: patchBody,
-      handler: async ({ query, body }) => {
+      handler: async ({ key, query, body }) => {
         const q = query as ReviewSettingsQuery;
         const patch = (body ?? {}) as Json;
         if (Object.keys(patch).length === 0) {
           throw new ApiProblem(400, 'bad_request', 'Invalid request', 'An update must set at least one field.');
         }
+        if ('enabled' in patch) requirePermission(key, 'repos:manage');
+        if (Object.keys(patch).some((name) => name !== 'enabled')) requirePermission(key, 'review-settings:manage');
         const target = await resolveReviewTarget(deps.repositories, q.repositoryId);
         applyReviewSettingsPatch(target, patch);
         return { status: 200, body: reviewSettingsView(target, readReviewSettings(target).effective) };

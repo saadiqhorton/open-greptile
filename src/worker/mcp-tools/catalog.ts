@@ -50,6 +50,7 @@ function defineTool<S extends z.ZodRawShape>(spec: {
   description: string;
   input: S;
   readOnly: boolean;
+  permission?: McpTool['permission'];
   run: (args: z.infer<z.ZodObject<S>>) => unknown;
 }): McpTool {
   return {
@@ -57,6 +58,7 @@ function defineTool<S extends z.ZodRawShape>(spec: {
     description: spec.description,
     input: spec.input,
     readOnly: spec.readOnly,
+    ...(spec.permission === undefined ? {} : { permission: spec.permission }),
     handler: async (args) => {
       try {
         return await spec.run(args as z.infer<z.ZodObject<S>>);
@@ -83,6 +85,7 @@ function customRuleTools(): McpTool[] {
         namespaceId: namespaceId.optional(),
       },
       readOnly: false,
+      permission: 'custom-rules:manage',
       run: (args) => {
         const all = listStoredRules();
         if (all.filter((rule) => rule.parentId === null).length >= maxUserTopLevelRules) {
@@ -166,6 +169,7 @@ function customRuleTools(): McpTool[] {
         namespaceId: namespaceId.nullable().optional(),
       },
       readOnly: false,
+      permission: 'custom-rules:manage',
       run: (args) => {
         const fields = [args.body, args.status, args.scopes, args.namespaceId];
         if (fields.every((field) => field === undefined)) {
@@ -190,6 +194,7 @@ function customRuleTools(): McpTool[] {
       description: 'Permanently delete a custom rule by id. Deleting a PATTERN rule also deletes its child rules, which cannot be deleted directly.',
       input: { id: ruleId },
       readOnly: false,
+      permission: 'custom-rules:manage',
       run: (args) => {
         const rule = findStoredRule(args.id);
         if (!rule) throw notFoundRule();

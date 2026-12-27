@@ -84,6 +84,7 @@ const formSettingKeys = [
   "enabled",
   "autoReview",
   "hideFooter",
+  "fixWithAI",
   "updateSummaryOnly",
   "requiredConfidenceScore",
   "commentHeader",
@@ -134,6 +135,7 @@ export interface ReviewSettingsDraft {
   enabled: "" | "on" | "off";
   autoReview: AutoReviewLevel;
   hideFooter: "" | "on" | "off";
+  fixWithAI: "" | "on" | "off";
   updateSummaryOnly: "" | "on" | "off";
   requiredConfidenceScore: "" | "0" | "1" | "2" | "3" | "4" | "5";
   commentHeader: string;
@@ -273,6 +275,7 @@ export function draftFromSettings(settings?: ReviewSettings): ReviewSettingsDraf
     enabled: onOffState(settings?.enabled),
     autoReview: autoReviewLevel(settings?.autoReview),
     hideFooter: onOffState(settings?.hideFooter),
+    fixWithAI: onOffState(settings?.fixWithAI),
     updateSummaryOnly: onOffState(settings?.updateSummaryOnly),
     requiredConfidenceScore: settings?.requiredConfidenceScore === undefined ? "" : String(settings.requiredConfidenceScore) as ReviewSettingsDraft["requiredConfidenceScore"],
     commentHeader: settings?.commentHeader ?? "",
@@ -367,6 +370,7 @@ export function settingsFromDraft(draft: ReviewSettingsDraft): { settings?: Revi
   if (draft.enabled) settings.enabled = draft.enabled === "on";
   if (draft.autoReview) settings.autoReview = [...autoReviewByLevel[draft.autoReview]];
   if (draft.hideFooter) settings.hideFooter = draft.hideFooter === "on";
+  if (draft.fixWithAI) settings.fixWithAI = draft.fixWithAI === "on";
   if (draft.updateSummaryOnly) settings.updateSummaryOnly = draft.updateSummaryOnly === "on";
   if (draft.requiredConfidenceScore) settings.requiredConfidenceScore = Number(draft.requiredConfidenceScore);
   if (draft.commentHeader.trim()) settings.commentHeader = draft.commentHeader;
@@ -474,6 +478,13 @@ export function ReviewSettingsFields({ idPrefix, draft, onChange, inheritLabel, 
 
       <fieldset className="flowcheck-settings" disabled={disabled}>
         <legend>Review output</legend>
+        <label>Prompt To Fix With AI
+          <select value={draft.fixWithAI} onChange={(event) => set({ fixWithAI: event.target.value as ReviewSettingsDraft["fixWithAI"] })}>
+            <option value="">{inheritLabel}</option>
+            <option value="on">Included</option>
+            <option value="off">Left out</option>
+          </select>
+        </label>
         <label>Hide footer
           <select value={draft.hideFooter} onChange={(event) => set({ hideFooter: event.target.value as ReviewSettingsDraft["hideFooter"] })}>
             <option value="">{inheritLabel}</option>

@@ -340,6 +340,7 @@ export function reviewCreateRoutes(deps: ReviewCreateDeps): ApiRoute[] {
   return [
     {
       method: 'POST',
+      permission: 'reviews:create',
       path: '/v1/code-reviews',
       bodyLimit: maxReviewRequestBodyBytes,
       body: createBody,
