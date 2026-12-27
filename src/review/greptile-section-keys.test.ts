@@ -81,6 +81,17 @@ describe("Greptile section keys (summarySection, confidenceScoreSection, finding
     expect(out).not.toContain("<summary><h3>Important Files Changed</h3></summary>");
   });
 
+  it.each([[false, "<details>"], [true, "<details open>"]])("OUT-30 renders the findings table as a details block with defaultOpen %s", async (defaultOpen, tag) => {
+    const out = await render({ findingsSection: { collapsible: true, defaultOpen } });
+    expect(out).toContain(`${tag}\n<summary><h3>Important Files Changed</h3></summary>`);
+  });
+
+  it("OUT-30 renders the findings table without a details wrapper when findingsSection collapsible is false", async () => {
+    const out = await render({ findingsSection: { collapsible: false, defaultOpen: true } });
+    expect(out).toContain("<h3>Important Files Changed</h3>");
+    expect(out).not.toContain("<summary><h3>Important Files Changed</h3></summary>");
+  });
+
   it("renders confidence non-collapsible by default and under confidenceScoreSection collapsible false", async () => {
     const plain = await render({});
     const explicit = await render({ confidenceScoreSection: { included: true, collapsible: false, defaultOpen: false } });

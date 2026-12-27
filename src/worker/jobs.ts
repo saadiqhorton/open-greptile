@@ -115,11 +115,13 @@ export async function learnFromClosedPull(
   const approval = approvalByUrl(discussion.feedback);
   const reacted = new Set(discussion.feedback.filter(({ up, down }) => up + down > 0).map(({ url }) => url));
   reviewFeedback(pull.owner, pull.repo, discussion.feedback);
+  // A finding a later commit addressed leaves its thread unresolved and its line unchanged; it was not ignored.
+  const addressed = new Set(listFindingStates(repository).filter((row) => row.state === 'addressed').map((row) => row.url));
   deleteFindingStatesByPrefix(repository, `pending:${repository}#${pull.number}:`);
   saveFindingStates(repository, (discussion.findings ?? []).map((finding) => ({
     ...finding,
     state: !finding.resolved && !finding.lineChanged && !reacted.has(finding.url)
-      ? 'dismissed' as const
+      ? addressed.has(finding.url) ? 'addressed' as const : 'dismissed' as const
       : findingState(finding, approval.get(finding.url) ?? 0),
   })));
 }
@@ -266,19 +268,21 @@ async function addressedByLaterCommits(job: Job, repository: string, priorFindin
     if (entry.savedAt === undefined || entry.pull?.repo !== repository || entry.pull.number !== job.number) continue;
     const review = loadReview(entry.id);
     for (const finding of [...(review?.findings ?? []), ...(review?.outsideDiff ?? [])]) {
-      const key = findingKey(finding);
-      const earliest = flaggedAt.get(key);
-      if (earliest === undefined || entry.savedAt < earliest) flaggedAt.set(key, entry.savedAt);
+      // Keyed with the line as well, so a later finding of the same title does not inherit an older one's time.
+      for (const key of [findingKey(finding), `${findingKey(finding)}:${finding.line}`]) {
+        const earliest = flaggedAt.get(key);
+        if (earliest === undefined || entry.savedAt < earliest) flaggedAt.set(key, entry.savedAt);
+      }
     }
   }
   const flagged = open.flatMap((finding) => {
-    const at = flaggedAt.get(findingKey(finding));
+    const at = flaggedAt.get(`${findingKey(finding)}:${finding.line}`) ?? flaggedAt.get(findingKey(finding));
     return at === undefined ? [] : [{ finding, at }];
   });
   if (flagged.length === 0) return new Set<string>();
   const commits = await pullRequestCommitFiles(job, Math.min(...flagged.map(({ at }) => at)));
   const touched = flagged.filter(({ finding, at }) =>
-    commits.some((commit) => commit.committedAt > at && commit.files.includes(finding.path)));
+    commits.some((commit) => commit.authoredAt > at && commit.files.includes(finding.path)));
   return new Set(touched.map(({ finding }) => finding.url));
 }
 

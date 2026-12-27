@@ -269,15 +269,16 @@ async function reviewOnMention(
     // A bare mention passes an empty string, which clears instructions an earlier mention left unread.
     const keepInstructions = (accepted: unknown) => {
       if (accepted === false) return;
-      // `review this draft` lets this one review of a draft through the draft opt-in (TRIG-4).
-      if (command.reviewDraft) {
-        onReviewEvent?.({ owner: command.owner, repo: command.repo, number: command.number, head: current.headSha, trigger: 'draft' });
-      }
       onReviewInstructions?.({
         owner: command.owner, repo: command.repo, number: command.number,
         head: current.headSha, instructions: command.instructions ?? '',
       });
     };
+    // `review this draft` lets this one review of a draft through the draft opt-in (TRIG-4). It is saved before the
+    // request, so a worker that claims the job at once already finds it.
+    if (command.reviewDraft) {
+      onReviewEvent?.({ owner: command.owner, repo: command.repo, number: command.number, head: current.headSha, trigger: 'draft' });
+    }
     // The coordinator keeps one job per head, so enqueueing a processed head does nothing: rerun it instead.
     const processed = (await listJobs()).find((job) => job.repositoryId === command.repositoryId &&
       job.number === command.number && job.head === current.headSha && job.commentId === undefined &&

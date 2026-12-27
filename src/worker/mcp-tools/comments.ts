@@ -158,7 +158,7 @@ async function pullComments(deps: CommentDeps, pull: ResolvedPull): Promise<Pull
   if (dated.length > 0 && pull.job) {
     const commits = await deps.commitFiles(pull.job, Math.min(...dated.map((entry) => entry.at)));
     for (const { row, at, file } of dated) {
-      if (commits.some((commit) => commit.committedAt > at && commit.files.includes(file))) row.comment.addressed = true;
+      if (commits.some((commit) => commit.authoredAt > at && commit.files.includes(file))) row.comment.addressed = true;
     }
   }
   return rows.map((row) => row.comment);

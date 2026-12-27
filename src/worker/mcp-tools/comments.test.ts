@@ -49,8 +49,8 @@ const review = (inline: unknown[], outsideDiff: unknown[]) => ({ findings: inlin
 
 const pr7 = { name: 'acme/app', remote: 'github', defaultBranch: 'main', prNumber: 7 };
 
-const commits = [{ sha: 'c1', committedAt: T1 + DAY, files: ['src/b.ts'] }];
-const commitFiles = vi.fn(async (_job: Job, sinceMs: number) => commits.filter((commit) => commit.committedAt > sinceMs));
+const commits = [{ sha: 'c1', authoredAt: T1 + DAY, files: ['src/b.ts'] }];
+const commitFiles = vi.fn(async (_job: Job, sinceMs: number) => commits.filter((commit) => commit.authoredAt > sinceMs));
 
 const jobs = [job('job-7', 7), job('job-9', 7, { createdAt: T2 }), job('job-10', 8)];
 const deps = { repositories: async () => [], jobs: async () => jobs, commitFiles } as unknown as CommentDeps;

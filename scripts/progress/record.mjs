@@ -271,7 +271,8 @@ const scenes = {
 
   async analytics(page, base) {
     await page.goto(`${base}/?page=analytics`);
-    await page.getByRole('table', { name: 'Findings in the selected period' }).waitFor();
+    const bugsTab = page.getByRole('tab', { name: 'Bugs Caught' });
+    await bugsTab.waitFor();
     await caption(page, 'New in this PR: Analytics over the reviews the worker stored (demo data)');
     await choose(page, page.getByRole('combobox', { name: /^Time period/ }), 'all');
     await caption(page, 'Filter by period, repository, author and severity', 1800);
@@ -280,6 +281,8 @@ const scenes = {
     await caption(page, 'Repository is multi-select: tick one or more repositories', 1500);
     await click(page, repositories.getByRole('group', { name: 'Repository', exact: true }).getByRole('checkbox').first());
     await page.waitForTimeout(1200);
+    await click(page, bugsTab);
+    await page.getByRole('table', { name: 'Findings in the selected period' }).waitFor();
     await caption(page, 'Findings table: every finding in the selected period, with its pull request', 3000);
     await type(page, page.getByLabel('Search findings'), 'rate');
     await caption(page, 'Search narrows the table as you type', 1500);

@@ -66,6 +66,7 @@ Owner decision 2026-12-25: OpenGreptile is free and MIT-licensed open source. Bi
 | 37 | 3 Haiku workers | changes reverted: they hid findings across a pull request, counted open comments as ignored, or added unused keys | no rows |
 | 38 | 3 Haiku workers, wired by Sonnet 5.6 | merge time in history, comment completeness, later-commit addressed state, `review this draft` | gate and browser suite pass; 329 pass, 542 todo, 46 excluded |
 | 39 | 3 Haiku scouts to re-audit, 3 Haiku workers, fixed by Sonnet 5.6 | rows already met, CLI rules and paging flags, `--include`, MCP search limit | gate passes; 345 pass, 526 todo, 46 excluded |
+| 40 | Sonnet reviewer audit of the rows passed since wave 36, fixes by Sonnet 5.6 | rebase no longer marks findings fixed, directory-prefix patch leak, closing keeps addressed, pattern rules refused; CLI-54 and CLI-86 back to todo | 343 pass, 528 todo, 46 excluded |
 
 Latest completed required gate (wave 14): typecheck, lint, 120 files / 1,801 tests and build passed. The corrected auth harness asks the worker for an OS-assigned port rather than releasing a reservation before binding; the actual worker announced its port, served the API, preserved the cross-origin 403 boundary and persisted a setting (`ephemeral-port-worker-after.json`). The earlier collision and the failing-before port-zero readiness are retained as evidence, not suppressed by retries. The Docker egress boundary, driver-v2 readiness and old-snapshot rejection evidence from wave 13 remain valid.
 

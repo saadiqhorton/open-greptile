@@ -67,7 +67,7 @@ export function parseCommand(body: string, botLogin: string): ParsedCommand | nu
   const keyword = /^[ \t]*(flowcheck|review)(?=\s|$)/i.exec(rest);
   // `review this draft` asks for one review of a draft pull request, regardless of the draft opt-in (TRIG-4).
   const draftPhrase = keyword?.[1].toLowerCase() === 'review'
-    ? /^[ \t]+this[ \t]+draft(?=\s|$)/i.exec(rest.slice(keyword[0].length))
+    ? /^[ \t]+this[ \t]+draft(?=[\s.!,?]|$)[.!,?]*/i.exec(rest.slice(keyword[0].length))
     : null;
   const text = rest.slice((keyword?.[0].length ?? 0) + (draftPhrase?.[0].length ?? 0)).trim();
   const instructions = Array.from(text).slice(0, maxInstructionChars).join('');

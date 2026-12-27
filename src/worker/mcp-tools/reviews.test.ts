@@ -169,6 +169,15 @@ describe('search_opengreptile_comments', () => {
     expect(await tool.handler(parsed(tool, { query: 'no-such-phrase-xyz' }))).toEqual({ matches: [], truncated: false });
   });
 
+  it('MCP-63 summarizes every match by addressed, unaddressed and with suggestions, whatever the limit', async () => {
+    const noted = job({ id: 'job-counted', number: 12, createdAt: 9_500 });
+    saveReview(runKey(noted), review([finding('src/g.ts', 'Counted one', 'zzsummary'), finding('src/h.ts', 'Counted two', 'zzsummary')]), { repo: 'acme/widgets', number: 12 });
+    const tool = toolNamed(reviewTools({ repositories: async () => [], jobs: async () => [noted] }), 'search_opengreptile_comments');
+    const result = await tool.handler(parsed(tool, { query: 'zzsummary', limit: 1 })) as { matches: unknown[]; summary: Record<string, number> };
+    expect(result.matches).toHaveLength(1);
+    expect(result.summary).toMatchObject({ addressed: 0, unaddressed: 2, withSuggestions: 0 });
+  });
+
   it('MCP-63 returns 10 matches by default, takes a limit up to 50 and reports truncation', async () => {
     const many = Array.from({ length: 105 }, (_, index) => finding(`src/f${index}.ts`, `Repeated note ${index}`, 'needle body'));
     const bulk = job({ id: 'job-bulk', number: 9, createdAt: 9_000 });

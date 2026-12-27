@@ -345,7 +345,7 @@ export async function runReview(options: ReviewOptions & { include?: readonly st
     autoApprove: policy.autoApprove(changes.flatMap(({ path, basePath }) => [path, basePath])),
     knowledgeOverview,
     // The reviewed patch travels with the review so the dashboard can show it, and stays on this worker.
-    diff: buildReviewDiff(patches, skipped),
+    diff: buildReviewDiff(patches, skipped, reviewablePath),
   };
 }
 

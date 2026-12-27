@@ -103,7 +103,7 @@ vi.mock('./flowcheck-service.ts', () => ({
   getFlowcheckService: () => ({ eventFor: mocks.eventFor }),
 }));
 
-import { cancelActiveReviewForPull, processJob, reviewProgress } from './jobs.ts';
+import { cancelActiveReviewForPull, learnFromClosedPull, processJob, reviewProgress } from './jobs.ts';
 import { liveModelKey, liveModelSnapshot } from './live-model.ts';
 
 const job: Job = {
@@ -696,7 +696,7 @@ describe('FIX-13 later commits and finding state', () => {
 
   it('FIX-13 marks an open finding addressed when a later commit touched its file', async () => {
     flaggedByStoredReview();
-    mocks.commitFiles.mockResolvedValue([{ sha: 'c2', committedAt: 2_000, files: [prior.path] }]);
+    mocks.commitFiles.mockResolvedValue([{ sha: 'c2', authoredAt: 2_000, files: [prior.path] }]);
     await processJob(job);
 
     expect(mocks.commitFiles).toHaveBeenCalledWith(job, flaggedAt);
@@ -716,9 +716,16 @@ describe('FIX-13 later commits and finding state', () => {
     expect(addressedRows()).toEqual([expect.objectContaining({ url: prior.url, state: 'addressed' })]);
   });
 
+  it('FIX-13 keeps a finding a later commit addressed when the pull request closes', async () => {
+    mocks.listFindingStates.mockReturnValue([{ ...prior, resolved: false, lineChanged: false, state: 'addressed', observedAt: 1 }]);
+    await learnFromClosedPull(job, async () => ({ ...priorDiscussion(), readFailed: false }) as never);
+
+    expect(addressedRows()).toEqual([expect.objectContaining({ url: prior.url, state: 'addressed' })]);
+  });
+
   it('FIX-13 keeps an open finding open when no later commit touched its file', async () => {
     flaggedByStoredReview();
-    mocks.commitFiles.mockResolvedValue([{ sha: 'c2', committedAt: 2_000, files: ['src/other.ts'] }]);
+    mocks.commitFiles.mockResolvedValue([{ sha: 'c2', authoredAt: 2_000, files: ['src/other.ts'] }]);
     await processJob(job);
 
     expect(addressedRows()).toEqual([]);
@@ -726,7 +733,7 @@ describe('FIX-13 later commits and finding state', () => {
 
   it('FIX-13 ignores a commit pushed before the review that flagged the finding', async () => {
     flaggedByStoredReview();
-    mocks.commitFiles.mockResolvedValue([{ sha: 'c0', committedAt: 500, files: [prior.path] }]);
+    mocks.commitFiles.mockResolvedValue([{ sha: 'c0', authoredAt: 500, files: [prior.path] }]);
     await processJob(job);
 
     expect(addressedRows()).toEqual([]);

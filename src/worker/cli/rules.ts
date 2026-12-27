@@ -282,6 +282,10 @@ async function ruleCreate(argv: string[], context: CliContext): Promise<number> 
     const document = await readInput(input, context);
     if (!document.ok) return usage(context, document.message);
     payload = document.value;
+    // CLI-119: the CLI creates custom instruction rules only; pattern rules are made in the dashboard.
+    if ((payload.type !== undefined && payload.type !== 'CUSTOM_INSTRUCTION') || payload.parentId !== undefined) {
+      return usage(context, 'rules create makes CUSTOM_INSTRUCTION rules only; create PATTERN rules in the dashboard.');
+    }
   } else {
     if (body !== undefined && parsed.values['body-file'] !== undefined) return usage(context, '--body and --body-file are exclusive.');
     let text: string | undefined = body;

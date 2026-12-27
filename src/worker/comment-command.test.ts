@@ -58,6 +58,10 @@ describe('parseCommand', () => {
     });
   });
 
+  it.each(['.', '!', ',', '?'])('TRIG-4 reads review this draft followed by %s as the draft request', (mark) => {
+    expect(parseCommand(`@${bot} review this draft${mark}`, bot)).toEqual({ command: 'review', reviewDraft: true });
+  });
+
   it('TRIG-4 does not read review this drafting as the draft request', () => {
     expect(parseCommand(`@${bot} review this drafting`, bot)).toEqual({
       command: 'review',

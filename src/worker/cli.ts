@@ -128,6 +128,9 @@ async function review(argv: string[]): Promise<void> {
   } else if (values.help || !base) {
     console.log(reviewUsage);
     process.exitCode = values.help ? 0 : EXIT_USAGE;
+  } else if (include.length > 0 && values['durable-preview'] === true) {
+    console.error('--include is not supported with --durable-preview.');
+    process.exitCode = EXIT_USAGE;
   } else if (values.head === undefined && detachedHead) {
     console.error('HEAD is detached. Pass --head <branch> to review a named branch.');
     process.exitCode = EXIT_USAGE;
@@ -191,6 +194,9 @@ function takeIncludes(argv: string[]): { include: string[]; rest: string[] } {
   let collecting = false;
   for (const arg of argv) {
     if (arg === '--include') {
+      collecting = true;
+    } else if (arg.startsWith('--include=')) {
+      include.push(arg.slice('--include='.length));
       collecting = true;
     } else if (collecting && !arg.startsWith('-')) {
       include.push(arg);

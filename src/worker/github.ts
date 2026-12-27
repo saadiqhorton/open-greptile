@@ -1280,7 +1280,8 @@ export async function answerThread(job: Job, provider: Provider, signal: AbortSi
 /** One commit on a pull request, with every path it touched (a rename contributes both names). Read-only. */
 export interface CommitFiles {
   sha: string;
-  committedAt: number;
+  /** The author date: a rebase rewrites the committer date of every commit, which would look like a fix. */
+  authoredAt: number;
   files: string[];
 }
 
@@ -1289,14 +1290,14 @@ export async function pullRequestCommitFiles(job: Job, sinceMs: number): Promise
   const { octokit } = await connection(job);
   const commits = await octokit.paginate(octokit.rest.pulls.listCommits, { ...params(job), per_page: 100 });
   const later = commits.filter((commit) => {
-    const committedAt = Date.parse(commit.commit.committer?.date ?? '');
-    return Number.isFinite(committedAt) && committedAt > sinceMs;
+    const authoredAt = Date.parse(commit.commit.author?.date ?? '');
+    return Number.isFinite(authoredAt) && authoredAt > sinceMs;
   });
   const result: CommitFiles[] = [];
   for (const commit of later) {
     const { data } = await octokit.rest.repos.getCommit({ owner: job.owner, repo: job.repo, ref: commit.sha });
     const files = (data.files ?? []).flatMap((file) => (file.previous_filename ? [file.filename, file.previous_filename] : [file.filename]));
-    result.push({ sha: commit.sha, committedAt: Date.parse(commit.commit.committer?.date ?? ''), files });
+    result.push({ sha: commit.sha, authoredAt: Date.parse(commit.commit.author?.date ?? ''), files });
   }
   return result;
 }

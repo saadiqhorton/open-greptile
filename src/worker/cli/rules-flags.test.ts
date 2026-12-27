@@ -262,3 +262,34 @@ it.each([
   expect(err.join('')).toContain(hint);
 });
 
+it.each([{ type: 'PATTERN' }, { parentId: 'rule-1' }])('CLI-119 rules create refuses an --input document with %o and sends nothing', async (extra) => {
+  const { context, configDir, err } = setup();
+  const file = join(configDir, 'pattern.json');
+  writeFileSync(file, JSON.stringify({ body: 'x', ...extra }));
+  expect(await rulesCommand(['create', '--input', file], context)).toBe(2);
+  expect(err.join('')).toContain('CUSTOM_INSTRUCTION rules only');
+  expect(seen).toHaveLength(0);
+});
+
+it('CLI-119 rules create sends a custom instruction rule', async () => {
+  const { context } = setup();
+  reply = () => ({ status: 201, body: ruleView() });
+  expect(await rulesCommand(['create', '--body', 'x'], context)).toBe(0);
+  expect(seen[0]?.body).toEqual({ body: 'x' });
+});
+
+it('CLI-118 rules get prints nested AND and OR scope lines', async () => {
+  const term = (value: string) => ({ field: 'filepath', operator: 'MATCHES', value });
+  reply = () => ({ status: 200, body: ruleView({ scopes: { AND: [term('src/**'), { OR: [term('a.ts'), term('b.ts')] }] } }) });
+  const { context, out } = setup();
+  expect(await rulesCommand(['get', 'rule-1'], context)).toBe(0);
+  expect(out.join('')).toContain('  AND\n    filepath MATCHES src/**\n    OR\n      filepath MATCHES a.ts\n      filepath MATCHES b.ts\n');
+});
+
+it('CLI-127 rules update takes inline JSON scopes and none', async () => {
+  reply = () => ({ status: 200, body: ruleView() });
+  const { context } = setup();
+  expect(await rulesCommand(['update', 'rule-1', '--scopes', '{"field":"filepath","operator":"MATCHES","value":"src/**"}'], context)).toBe(0);
+  expect(await rulesCommand(['update', 'rule-1', '--scopes', 'none'], context)).toBe(0);
+  expect(seen.map((entry) => (entry.body as { scopes: unknown }).scopes)).toEqual([{ field: 'filepath', operator: 'MATCHES', value: 'src/**' }, {}]);
+});
