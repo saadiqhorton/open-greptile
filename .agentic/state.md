@@ -89,27 +89,31 @@ After implementation, run `/review-code` with a fresh agent. It should write cha
 
 ### Parity handoff (2026-12-27)
 
-The owner resumed the run after wave 22 (the stop recorded here earlier was a mistake). After wave 24, `node scripts/check-parity-matrix.mjs` reports 917 rows: 212 pass, 659 todo, 46 excluded. No row is marked blocked. The goal is not complete. The group counts below date from wave 22.
+The run reached its 40-wave cap. `node scripts/check-parity-matrix.mjs` reports 343 pass, 528 todo, 46 excluded. No row is marked blocked. The goal is not complete.
 
 Remaining rows, grouped by what each group needs before work can start:
 
 | Group | Todo rows | Needs |
 | --- | --- | --- |
-| New server subsystems: accounts and roles (ACC), analytics (STAT), review tiers (TIER), security review (SEC), knowledge base (KB), repositories (REPO) | 108 | design and storage work; ACC also gates role checks across API, rules and Flowcheck |
-| External services: tickets (TICK), other Git hosts (GIT), agent plugins and fix-with-agent (PLUG, FIX) | 72 | credentials or third-party apps to verify against; GIT hosts were already out of scope in phase 02, so consider excluding |
-| Self-hosted deployment (DEPL) | 76 | product decisions on Kubernetes, air-gapped and multi-service layouts |
-| CLI (121), API (57), MCP (54) | 232 | mostly the review-creation API, invitations/members, analytics tools and CLI commands over `/v1` |
-| Review output, triggers, config, rules, context, learning, auto-approve, settings, UI, Flowcheck | 200 | feature work in the existing engine and dashboard; no blocker |
+| Server subsystems: accounts and roles (ACC), review tiers (TIER), security review (SEC), knowledge base (KB), repositories (REPO), analytics (STAT) | 92 | design and storage work; ACC also gates role checks across API, rules and Flowcheck |
+| External services: tickets (TICK), other Git hosts (GIT), agent plugins and fix-with-agent (PLUG, FIX) | 68 | credentials or third-party apps to verify against; consider excluding the other Git hosts |
+| Self-hosted deployment (DEPL) | 74 | product decisions on Kubernetes, air-gapped and multi-service layouts |
+| CLI, API, MCP | 163 | mostly invitations and members, onboarding, review creation options and analytics tools |
+| Review output, triggers, config, rules, context, learning, auto-approve, settings, UI, Flowcheck | 131 | feature work; several need the decisions below, and the dashboard's pull request actions need wider GitHub App permissions |
 
 Open product decisions:
-- Strictness 3: P0 only (CFG-4) or "no P2" (SET-1).
-- `org.review.*` config keys named by SET-2 and OUT-36: accept them, or exclude those spellings.
-- Summary section `collapsible` default (OUT-49). The `*Section` keys themselves shipped in wave 23.
-- `autoReview` default: the row says `['open']`; unset currently allows every automatic trigger (TRIG-1).
+- Strictness 3: P0 only (CFG-4) or "no P2" (SET-1). Strictness 1 and 2 currently behave the same.
+- Should the strictest folder config apply to the whole pull request (CFG-5)? It conflicts with per-directory precedence (CFG-28).
+- `--base` default: CLI-51 wants the default branch, CLI-88 wants exit 2 without `--base`.
+- `org.review.*` key names (SET-2, OUT-36), the summary `collapsible` default (OUT-49), the `autoReview` default.
+- Post the clean review summary by default (OUT-9, OUT-33, OUT-39).
+- Let the dashboard approve, merge and close pull requests (UI-11 and the other shortcuts).
 
-Behaviour changes to review before merge: Dependabot and Renovate are skipped by default; one thumbs-down silences a non-nitpick comment type; auto-approve exists (off by default); dashboard API keys can write review rules over `/v1` and `/mcp`.
+Behaviour changes to review before merge: Dependabot and Renovate are skipped by default; one thumbs-down silences a non-nitpick comment type; auto-approve exists (off by default); an invalid strictness now fails the review; `rules delete` needs a confirmation or `--force`; dashboard API keys can write review rules over `/v1` and `/mcp`.
 
-Not verified against real GitHub: review publication, skip comments, auto-approve (all exercised against fake HTTP or injected clients).
+Known limit: a fix made by amending a commit does not mark its finding addressed, because by date alone it looks like a rebase.
+
+Not verified against real GitHub: review publication, skip comments, auto-approve, draft review on request (all exercised against fake HTTP or injected clients).
 
 ## Ticket backend
 

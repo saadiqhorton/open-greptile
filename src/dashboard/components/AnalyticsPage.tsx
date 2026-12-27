@@ -648,7 +648,7 @@ export function AnalyticsPage() {
       {report && (
         <>
           <dl className="analytics-metrics">
-            <div className="analytics-metric"><dt>Pull requests</dt><dd>{report.summary.pullRequests}</dd></div>
+            <div className="analytics-metric"><dt>PRs reviewed</dt><dd>{report.summary.pullRequests}</dd></div>
             <div className="analytics-metric"><dt>Total PRs</dt><dd>{report.activity.mergedPullRequests}</dd></div>
             <div className="analytics-metric"><dt>Total reviews</dt><dd>{report.summary.reviews}</dd></div>
             <div className="analytics-metric"><dt>Findings</dt><dd>{report.summary.findings}</dd></div>
