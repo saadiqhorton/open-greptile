@@ -60,11 +60,11 @@ Before finishing, run the command in `.agent-gate` with `bash tools/quality-gate
 |---|---|---|---|---|
 | Worktree | `bash tools/quality-gate/scripts/check-worktree.sh` | yes | none | fails when this checkout has `core.bare=true` |
 | Typecheck | `npm run check` | yes | none | — |
-| Unit/integration | `npx vitest run --maxWorkers=4 --exclude '.claude/**'` | yes on the current working tree (497 tests) | excludes generated Claude worktrees, which are not project tests | cap workers to avoid resource-related auth-test timeouts |
+| Unit/integration | `npm test` | yes at the recorded baseline (497 tests) | none | — |
 | Build | `npm run build` | yes | none | — |
 | Browser E2E | `npm run test:browser` | 132/135 locally with `/usr/bin/chromium`; all functional tests pass | three screenshot baseline diffs: inbox at 375px, findings at 1440px, code at 1440px | review the actual UI changes before updating snapshots |
 | Docker smoke | `DASHBOARD_HOST_PORT=4319 npm run test:docker` | yes | the default host port 4311 is occupied locally | use a free `DASHBOARD_HOST_PORT`; the smoke test cleans up its own containers, volumes and image |
-| Lint | `npm run lint` | yes | none | oxlint with only the React hooks dependency rule; no formatter is configured |
+| Lint | `npm run lint` | yes | none | Oxlint checks React hook dependencies and SQLite insert columns. |
 
 Gate command: the first line of `.agent-gate` (`bash tools/quality-gate/project-gate.sh`).
 
@@ -77,6 +77,11 @@ Gate proof: the normal gate passed on the current working tree with 497 tests; a
 ## Working rules
 
 Each rule comes from a pattern in past sessions on this repo.
+
+| Rule | Enforcement |
+|---|---|
+| List the destination columns in SQLite inserts so writes tolerate extra columns in existing databases. | `sqlite/insert-columns` in `npm run lint`, backed by the existing legacy-schema store tests. |
+| Run unit and integration tests with at most four workers and exclude generated Claude worktrees. | `vitest.config.ts` defines both defaults for `npm test`, which the local and CI gate run. |
 
 - **UI redesigns.** Before building a redesign, show 2–3 options rendered with the tokens in `src/dashboard/styles.css` and let the user pick one. After building, capture it with `npm run shot -- <route>` and compare it with the pick before you say it's done.
 - **Pushing.** The pre-push hook (`tools/quality-gate/scripts/adapters/pre-push`) runs the browser tests when a push changes `src/`, `index.html`, `vite.config.ts` or the package files. Fix a red run before pushing. Don't skip it with `--no-verify`.

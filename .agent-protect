@@ -1,6 +1,9 @@
 # Gate inputs, CI enforcement and runner configuration.
 (^|/)AGENTS\.md$
 (^|/)package\.json$
+(^|/)vitest\.config\.ts$
+(^|/)\.oxlintrc\.json$
+(^|/)scripts/sqlite-lint\.mjs$
 (^|/)tools/quality-gate/project-gate\.sh$
 (^|/)tools/quality-gate/scripts/
 (^|/)src/dashboard/playwright\.config\.ts$
