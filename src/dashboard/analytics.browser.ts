@@ -37,6 +37,11 @@ const fixture: AnalyticsReport = {
     { repository: "octo/app", number: 12, pullRequest: "https://github.com/octo/app/pull/12", pullRequestTitle: "", path: "src/cache.ts", line: 8, severity: "P1", security: false, status: "open", title: "Race in cache refresh", author: "ada", createdAt: "2026-12-26T11:00:00Z" },
     { repository: "octo/api", number: 7, pullRequest: "https://github.com/octo/api/pull/7", pullRequestTitle: "", path: "src/routes.ts", line: 3, severity: "P2", security: false, status: "open", title: "Unused import", author: "lin", createdAt: "2026-12-27T09:00:00Z" },
   ],
+  activity: {
+    mergedPullRequests: 2,
+    days: [{ date: "2026-12-26", pullRequests: 2, reviews: 2, comments: [2, 1] }],
+    pullRequests: [{ repository: "octo/app", number: 12, title: "Race in cache refresh", reviews: 2, comments: 2 }],
+  },
   options: { repositories: ["octo/api", "octo/app"], authors: ["ada", "lin"] },
 };
 
@@ -97,9 +102,10 @@ test("the Analytics page opens from the sidebar and drives every filter through 
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Analytics");
   await expect(metric(page, "Findings")).toHaveText("3");
 
-  await expect(page.getByRole("img", { name: "Findings per day by severity" })).toBeVisible();
   await expect(page.getByRole("table", { name: "Repositories ranked by findings" })).toBeVisible();
   await expect(page.getByRole("table", { name: "Contributors ranked by pull requests" })).toBeVisible();
+  await page.getByRole("tab", { name: "Bugs Caught" }).click();
+  await expect(page.getByRole("img", { name: "Findings per day by severity" })).toBeVisible();
   await expect(page.getByRole("table", { name: "Findings in the selected period" }).getByRole("row")).toHaveCount(4);
   await expect(metric(page, "Addressed rate")).toHaveText("50%");
 
@@ -178,6 +184,7 @@ test.describe("phone layout", () => {
     // The sidebar is hidden on phones, so the page is opened by its URL.
     await page.goto("/?page=analytics");
     await expect(metric(page, "Findings")).toHaveText("3");
+    await page.getByRole("tab", { name: "Bugs Caught" }).click();
     await expect(page.getByRole("img", { name: "Findings per day by severity" })).toBeVisible();
 
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);

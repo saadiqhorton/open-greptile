@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { AnalyticsReport, BugRow, FindingStatus } from './analytics-types.ts';
+import type { AnalyticsReport, BugRow, FindingStatus, PullRequestActivity } from './analytics-types.ts';
 import { normalizeSeverity, severities, type Severity } from '../review/severity.ts';
 import { listFeedbackVotes, listFindingStates, loadReview } from './store.ts';
 import { repoKey, type Job } from './types.ts';
@@ -173,9 +173,9 @@ export function analyticsReport(jobs: Job[], query: Record<string, string | unde
   const keep = (finding: FlatFinding) => (parsed.severity === undefined || finding.severity === parsed.severity)
     && (parsed.status === undefined || finding.status === parsed.status)
     && (parsed.security === undefined || finding.security);
-  const findings = reviewed
-    .flatMap((job) => findingsOf(job, load, marks))
-    .filter(keep)
+  const perJob = reviewed.map((job) => ({ job, rows: findingsOf(job, load, marks).filter(keep) }));
+  const findings = perJob
+    .flatMap(({ rows }) => rows)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.repository.localeCompare(b.repository) || a.number - b.number || a.path.localeCompare(b.path) || a.line - b.line);
 
   const days = new Map(dates.map((date) => [date, { reviews: 0, findings: { P0: 0, P1: 0, P2: 0 } }]));
@@ -197,6 +197,32 @@ export function analyticsReport(jobs: Job[], query: Record<string, string | unde
 
   const optionRepositories = [...new Set(jobs.map(jobRepository))].sort();
   const optionAuthors = [...new Set(jobs.map((job) => job.author).filter((author): author is string => Boolean(author)))].sort();
+
+  // Each reviewed job is one review; its comments are the findings it posted. Days and pull requests group those reviews.
+  const dayPulls = new Map(dates.map((date) => [date, new Map<string, { reviews: number; comments: number }>()]));
+  const pulls = new Map<string, { repository: string; number: number; title: string; reviews: number; comments: number }>();
+  for (const { job, rows } of perJob) {
+    const repository = jobRepository(job);
+    const key = pullKey(repository, job.number);
+    const byPull = dayPulls.get(utcDay(job.createdAt))!;
+    const today = byPull.get(key) ?? { reviews: 0, comments: 0 };
+    today.reviews++;
+    today.comments += rows.length;
+    byPull.set(key, today);
+    const pull = pulls.get(key) ?? { repository, number: job.number, title: job.title ?? '', reviews: 0, comments: 0 };
+    pull.reviews++;
+    pull.comments += rows.length;
+    if (pull.title === '' && job.title) pull.title = job.title;
+    pulls.set(key, pull);
+  }
+  const activity: PullRequestActivity = {
+    mergedPullRequests: new Set(reviewed.filter((job) => job.pullState === 'merged').map((job) => pullKey(jobRepository(job), job.number))).size,
+    days: dates.map((date) => {
+      const entries = [...dayPulls.get(date)!.values()];
+      return { date, pullRequests: entries.length, reviews: entries.reduce((sum, entry) => sum + entry.reviews, 0), comments: entries.map((entry) => entry.comments) };
+    }),
+    pullRequests: [...pulls.values()].sort((a, b) => b.comments - a.comments || a.repository.localeCompare(b.repository) || a.number - b.number),
+  };
 
   return {
     from,
@@ -235,6 +261,7 @@ export function analyticsReport(jobs: Job[], query: Record<string, string | unde
       createdAt: finding.createdAt,
     })),
     options: { repositories: optionRepositories, authors: optionAuthors },
+    activity,
   };
 }
 

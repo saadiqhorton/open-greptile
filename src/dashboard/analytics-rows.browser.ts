@@ -35,6 +35,17 @@ const fixture: AnalyticsReport = {
   ],
   findings: [],
   bugs,
+  activity: {
+    mergedPullRequests: 2,
+    days: [
+      { date: "2026-12-26", pullRequests: 2, reviews: 2, comments: [2, 1] },
+      { date: "2026-12-27", pullRequests: 1, reviews: 2, comments: [0, 1] },
+    ],
+    pullRequests: [
+      { repository: "octo/app", number: 12, title: "Race in cache refresh", reviews: 2, comments: 2 },
+      { repository: "octo/api", number: 7, title: "Unused import", reviews: 1, comments: 1 },
+    ],
+  },
   options: { repositories: ["octo/api", "octo/app"], authors: ["ada", "lin"] },
 };
 
@@ -135,6 +146,7 @@ test("STAT-7 the repository filter selects several repositories at once", async 
 test("STAT-2 the severity filter narrows the bugs over time and P0 is described as must fix", async ({ page }) => {
   const requests = await routeAnalytics(page);
   await page.goto("/?page=analytics");
+  await page.getByRole("tab", { name: "Bugs Caught" }).click();
   await expect(page.getByRole("img", { name: "Findings per day by severity" })).toBeVisible();
   await expect(page.locator(".analytics-bar")).toHaveCount(3);
   await expect(page.getByText("P0: must fix before merge (security, data loss, severe crash risk)")).toBeVisible();
@@ -179,6 +191,7 @@ test("STAT-5 Export CSV downloads the current analytics data", async ({ page }) 
 test("STAT-14 the bugs table shows the finding, severity, pull request link and status, with no author column", async ({ page }) => {
   await routeAnalytics(page);
   await page.goto("/?page=analytics");
+  await page.getByRole("tab", { name: "Bugs Caught" }).click();
   const table = page.getByRole("table", { name: "Findings in the selected period" });
   await expect(table.getByRole("columnheader")).toHaveText(["Finding", "Severity", "Pull request", "Status", "Date"]);
   await expect(table.getByRole("link", { name: "octo/app #12" }).first()).toHaveAttribute("href", "https://github.com/octo/app/pull/12");
@@ -189,6 +202,7 @@ test("STAT-14 the bugs table shows the finding, severity, pull request link and 
 test("STAT-15 search and the status, severity and security filters narrow the bugs list", async ({ page }) => {
   const requests = await routeAnalytics(page);
   await page.goto("/?page=analytics");
+  await page.getByRole("tab", { name: "Bugs Caught" }).click();
   const table = page.getByRole("table", { name: "Findings in the selected period" });
   await expect(table.getByRole("row")).toHaveCount(4);
 
@@ -231,4 +245,58 @@ test("STAT-22 top contributors lists merged pull requests and the repositories e
   await expect(table.getByRole("columnheader", { name: "Repositories shipped to" })).toBeVisible();
   await expect(table.getByRole("row", { name: /ada/ })).toContainText("octo/app");
   await expect(table.getByRole("row", { name: /ada/ }).locator(".analytics-bars")).toHaveCount(1);
+});
+
+test("STAT-10 the analytics page splits into PR Reviews and Bugs Caught tabs", async ({ page }) => {
+  await routeAnalytics(page);
+  await page.goto("/?page=analytics");
+  const reviewsTab = page.getByRole("tab", { name: "PR Reviews" });
+  const bugsTab = page.getByRole("tab", { name: "Bugs Caught" });
+  await expect(reviewsTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("heading", { name: "PRs reviewed" })).toBeVisible();
+  await bugsTab.click();
+  await expect(bugsTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("table", { name: "Findings in the selected period" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "PRs reviewed" })).toHaveCount(0);
+});
+
+test("STAT-16 the Bugs Caught stat cards count all bugs, security issues and each severity", async ({ page }) => {
+  await routeAnalytics(page);
+  await page.goto("/?page=analytics");
+  await page.getByRole("tab", { name: "Bugs Caught" }).click();
+  await expect(metric(page, "All bugs")).toHaveText("3");
+  await expect(metric(page, "Security issues")).toHaveText("0");
+  await expect(metric(page, "P0")).toHaveText("1");
+  await expect(metric(page, "P1")).toHaveText("1");
+  await expect(metric(page, "P2")).toHaveText("1");
+});
+
+test("STAT-17 the PRs reviewed chart switches metric and the comment metrics list the PRs with most comments", async ({ page }) => {
+  await routeAnalytics(page);
+  await page.goto("/?page=analytics");
+  await expect(page.getByRole("img", { name: "PRs reviewed per day" })).toBeVisible();
+  const metricSelect = page.getByRole("combobox", { name: /^Metric/ });
+  await metricSelect.selectOption("reviews");
+  await expect(page.getByRole("img", { name: "Total reviews per day" })).toBeVisible();
+  await metricSelect.selectOption("meanComments");
+  await expect(page.getByRole("heading", { name: "PRs With Most Comments" })).toBeVisible();
+  const ranking = page.getByRole("table", { name: "Pull requests ranked by comments" });
+  await expect(ranking.getByRole("row", { name: /octo\/app #12/ })).toContainText("2");
+  await metricSelect.selectOption("pulls");
+  await expect(page.getByRole("heading", { name: "Top Repos by Review Count" })).toBeVisible();
+});
+
+test("STAT-20 Total PRs metric counts the merged pull requests in the period", async ({ page }) => {
+  await routeAnalytics(page);
+  await page.goto("/?page=analytics");
+  await expect(metric(page, "Total PRs")).toHaveText("2");
+});
+
+test("STAT-3 the see all bugs caught button opens the Bugs Caught tab from the repos leaderboard", async ({ page }) => {
+  await routeAnalytics(page);
+  await page.goto("/?page=analytics");
+  await expect(page.getByRole("heading", { name: "Repos with most bugs" })).toBeVisible();
+  await page.getByRole("button", { name: "See all bugs caught" }).click();
+  await expect(page.getByRole("tab", { name: "Bugs Caught" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("table", { name: "Findings in the selected period" })).toBeVisible();
 });

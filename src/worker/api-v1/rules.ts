@@ -34,6 +34,7 @@ const maxNamespaceIdLength = 256;
 const ruleWriteBodyLimit = 6 * maxRuleBodyBytes + maxScopesBytes + 4_096;
 
 const notFound = () => new ApiProblem(404, 'not_found', 'Not found', 'No custom rule has this id.');
+const invalid = (detail: string) => new ApiProblem(400, 'bad_request', 'Invalid request', detail);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -133,27 +134,36 @@ const listQuery = z.strictObject({
   parentId: z.string().min(1).optional(),
 });
 
-const createBody = z.strictObject({
+const parentIdField = z.uuid();
+
+/** Fields a rule create accepts. The MCP create tool adds scopeRequest to them. */
+export const createFields = {
   body: ruleBody,
+  type: z.enum(ruleTypes).optional(),
+  parentId: parentIdField.nullable().optional(),
   scopes: scopesField(false).optional(),
   status: z.enum(['ACTIVE', 'INACTIVE', 'SUGGESTED']).optional(),
   namespaceId: namespaceId.nullable().optional(),
-});
+};
+const createBody = z.strictObject(createFields);
 
+/** Fields a merge patch accepts; at least one must be set. */
+export const updateFields = {
+  body: ruleBody.optional(),
+  type: z.enum(ruleTypes).optional(),
+  scopes: scopesField(true).optional(),
+  status: z.enum(['ACTIVE', 'INACTIVE', 'IGNORED']).optional(),
+  namespaceId: namespaceId.nullable().optional(),
+};
 const updateBody = z
-  .strictObject({
-    body: ruleBody.optional(),
-    scopes: scopesField(true).optional(),
-    status: z.enum(['ACTIVE', 'INACTIVE', 'IGNORED']).optional(),
-    namespaceId: namespaceId.nullable().optional(),
-  })
+  .strictObject(updateFields)
   .refine((patch) => Object.keys(patch).length > 0, 'an update must set at least one field');
 
 type ListQuery = z.infer<typeof listQuery>;
 type CreateBody = z.infer<typeof createBody>;
 type UpdateBody = z.infer<typeof updateBody>;
 
-/** Public view of a rule. No rules are generated yet, so openGreptileGenerated is always false. */
+/** Public view of a rule. childCount counts the rules whose parentId is this rule. */
 export function view(rule: StoredRule, all: StoredRule[]) {
   return {
     id: rule.id,
@@ -164,10 +174,75 @@ export function view(rule: StoredRule, all: StoredRule[]) {
     namespaceId: rule.namespaceId,
     parentId: rule.parentId,
     childCount: all.filter((child) => child.parentId === rule.id).length,
-    openGreptileGenerated: false,
+    openGreptileGenerated: rule.openGreptileGenerated === true,
     createdAt: rule.createdAt,
     updatedAt: rule.updatedAt,
   };
+}
+
+/** Maps the natural-language scope requests the MCP create tool accepts to scope values; null when unrecognized. */
+export function scopesFromRequest(request: string): Scopes | null {
+  const text = request.trim();
+  if (/^everywhere$/i.test(text)) return {};
+  if (/^(all )?typescript files$/i.test(text)) return { AND: [{ field: 'filepath', operator: 'MATCHES', value: '**/*.ts' }] };
+  if (/^(an? |the )?api folder$/i.test(text)) return { AND: [{ field: 'filepath', operator: 'MATCHES', value: '**/api/**' }] };
+  if (/^[\w.-]+\/[\w.-]+$/.test(text)) return { AND: [{ field: 'repository', operator: 'MATCHES', value: text }] };
+  return null;
+}
+
+/**
+ * Stores a new rule. Throws ApiProblem when a child names no top-level PATTERN rule, when a PATTERN
+ * rule would be a child, or when the organization is at its top-level user-written limit.
+ */
+export function createRule(input: CreateBody, all: StoredRule[] = listStoredRules()): StoredRule {
+  const type = input.type ?? 'CUSTOM_INSTRUCTION';
+  const parentId = input.parentId ?? null;
+  if (parentId !== null) {
+    if (type === 'PATTERN') throw invalid('A PATTERN rule cannot be a child rule, so parentId must be omitted.');
+    const parent = all.find((rule) => rule.id === parentId);
+    if (parent?.type !== 'PATTERN' || parent.parentId !== null) throw invalid('parentId must name a top-level PATTERN rule.');
+  } else if (all.filter((rule) => rule.parentId === null && !rule.openGreptileGenerated).length >= maxUserTopLevelRules) {
+    throw invalid(`An organization can have at most ${maxUserTopLevelRules.toLocaleString('en-US')} custom rules.`);
+  }
+  const now = new Date().toISOString();
+  const rule: StoredRule = {
+    id: randomUUID(),
+    type,
+    body: input.body,
+    status: input.status ?? 'ACTIVE',
+    scopes: (input.scopes ?? {}) as Scopes,
+    namespaceId: input.namespaceId ?? null,
+    parentId,
+    openGreptileGenerated: false,
+    createdAt: now,
+    updatedAt: now,
+  };
+  saveRule(rule);
+  return rule;
+}
+
+/**
+ * Applies a merge patch and stores the result. Throws ApiProblem when a type change would break
+ * the parent link of the rule or of its children.
+ */
+export function patchRule(rule: StoredRule, patch: UpdateBody, all: StoredRule[] = listStoredRules()): StoredRule {
+  const type = patch.type ?? rule.type;
+  if (type === 'PATTERN' && rule.parentId !== null) throw invalid('A child rule cannot become a PATTERN rule.');
+  if (type === 'CUSTOM_INSTRUCTION' && rule.type === 'PATTERN' && all.some((child) => child.parentId === rule.id)) {
+    throw invalid('A PATTERN rule with child rules cannot become a CUSTOM_INSTRUCTION rule.');
+  }
+  // Merge patch: an absent field keeps its value; null clears scopes to {} or makes namespaceId org-wide.
+  const updated: StoredRule = {
+    ...rule,
+    type,
+    body: patch.body ?? rule.body,
+    scopes: patch.scopes === undefined ? rule.scopes : patch.scopes === null ? {} : (patch.scopes as Scopes),
+    status: patch.status ?? rule.status,
+    namespaceId: patch.namespaceId === undefined ? rule.namespaceId : patch.namespaceId,
+    updatedAt: new Date().toISOString(),
+  };
+  saveRule(updated);
+  return updated;
 }
 
 export type Filters = {
@@ -182,8 +257,8 @@ export type Filters = {
 export function matches(rule: StoredRule, filters: Filters): boolean {
   if (filters.statuses.length > 0 && !filters.statuses.includes(rule.status)) return false;
   if (filters.type !== undefined && rule.type !== filters.type) return false;
-  // Every rule is person-written, so none matches openGreptileGenerated=true.
-  if (filters.openGreptileGenerated === 'true') return false;
+  // Rules that OpenGreptile learned carry openGreptileGenerated=true; the rest are person-written.
+  if (filters.openGreptileGenerated !== undefined && (rule.openGreptileGenerated === true) !== (filters.openGreptileGenerated === 'true')) return false;
   if (filters.search !== undefined && !rule.body.toLowerCase().includes(filters.search.toLowerCase())) return false;
   if (filters.namespaceId !== undefined && rule.namespaceId !== filters.namespaceId) return false;
   if (filters.parentId !== undefined && rule.parentId !== filters.parentId) return false;
@@ -265,25 +340,8 @@ export function ruleRoutes(): ApiRoute[] {
       bodyLimit: ruleWriteBodyLimit,
       body: createBody,
       handler: async ({ body }) => {
-        const input = body as CreateBody;
-        const all = listStoredRules();
-        if (all.filter((rule) => rule.parentId === null).length >= maxUserTopLevelRules) {
-          throw new ApiProblem(400, 'bad_request', 'Invalid request', `An organization can have at most ${maxUserTopLevelRules.toLocaleString('en-US')} custom rules.`);
-        }
-        const now = new Date().toISOString();
-        const rule: StoredRule = {
-          id: randomUUID(),
-          type: 'CUSTOM_INSTRUCTION',
-          body: input.body,
-          status: input.status ?? 'ACTIVE',
-          scopes: (input.scopes ?? {}) as Scopes,
-          namespaceId: input.namespaceId ?? null,
-          parentId: null,
-          createdAt: now,
-          updatedAt: now,
-        };
-        saveRule(rule);
-        return { status: 201, body: view(rule, [...all, rule]) };
+        const rule = createRule(body as CreateBody);
+        return { status: 201, body: view(rule, listStoredRules()) };
       },
     },
     {
@@ -295,17 +353,7 @@ export function ruleRoutes(): ApiRoute[] {
       handler: async ({ params, body }) => {
         const rule = findStoredRule(params.id);
         if (!rule) throw notFound();
-        const patch = body as UpdateBody;
-        // Merge patch: an absent field keeps its value; null clears scopes to {} or makes namespaceId org-wide.
-        const updated: StoredRule = {
-          ...rule,
-          body: patch.body ?? rule.body,
-          scopes: patch.scopes === undefined ? rule.scopes : patch.scopes === null ? {} : (patch.scopes as Scopes),
-          status: patch.status ?? rule.status,
-          namespaceId: patch.namespaceId === undefined ? rule.namespaceId : patch.namespaceId,
-          updatedAt: new Date().toISOString(),
-        };
-        saveRule(updated);
+        const updated = patchRule(rule, body as UpdateBody);
         return { status: 200, body: view(updated, listStoredRules()) };
       },
     },

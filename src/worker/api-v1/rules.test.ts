@@ -76,6 +76,7 @@ function ruleRecord(index: number, overrides: Partial<StoredRule> = {}): StoredR
     scopes: {},
     namespaceId: null,
     parentId: null,
+    openGreptileGenerated: false,
     createdAt: stamp,
     updatedAt: stamp,
     ...overrides,

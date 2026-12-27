@@ -345,6 +345,177 @@ function BugsTable({ bugs }: { bugs: AnalyticsReport["bugs"] }) {
   );
 }
 
+type AnalyticsTab = "reviews" | "bugs";
+const tabKeys: AnalyticsTab[] = ["reviews", "bugs"];
+const tabLabels: Record<AnalyticsTab, string> = { reviews: "PR Reviews", bugs: "Bugs Caught" };
+
+type PullMetric = "pulls" | "reviews" | "reviewsPerPull" | "medianComments" | "meanComments";
+const pullMetricKeys: PullMetric[] = ["pulls", "reviews", "reviewsPerPull", "medianComments", "meanComments"];
+const pullMetricLabels: Record<PullMetric, string> = {
+  pulls: "PRs reviewed",
+  reviews: "Total reviews",
+  reviewsPerPull: "Avg reviews / PR",
+  medianComments: "Median comments / PR",
+  meanComments: "Mean comments / PR",
+};
+
+type PullDay = AnalyticsReport["activity"]["days"][number];
+
+function median(values: number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2;
+}
+
+/** One metric for one day; null when the day has no pull requests to measure. */
+function pullValue(metric: PullMetric, day: PullDay): number | null {
+  switch (metric) {
+    case "pulls": return day.pullRequests;
+    case "reviews": return day.reviews;
+    case "reviewsPerPull": return day.pullRequests === 0 ? null : day.reviews / day.pullRequests;
+    case "medianComments": return median(day.comments);
+    case "meanComments": return day.comments.length === 0 ? null : day.comments.reduce((sum, value) => sum + value, 0) / day.comments.length;
+  }
+}
+
+function PullsChart({ days, metric }: { days: PullDay[]; metric: PullMetric }) {
+  const titleId = useId();
+  const descId = useId();
+  const width = 720;
+  const height = 200;
+  const bottom = 24;
+  const values = days.map((day) => pullValue(metric, day));
+  const max = Math.max(1, ...values.map((value) => value ?? 0));
+  const slot = width / Math.max(days.length, 1);
+  const label = pullMetricLabels[metric];
+  return (
+    <div className="analytics-chart-wrap">
+      <svg className="analytics-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-labelledby={`${titleId} ${descId}`}>
+        <title id={titleId}>{label} per day</title>
+        <desc id={descId}>{`${label} for each day in the selected period. The table below gives the exact values.`}</desc>
+        <line className="analytics-axis" x1="0" x2={width} y1={height - bottom} y2={height - bottom} />
+        {days.map((day, index) => {
+          const value = values[index];
+          if (value === null || value === undefined) return null;
+          const barHeight = ((height - bottom) * value) / max;
+          return (
+            <rect
+              key={day.date}
+              className="analytics-pull-bar"
+              x={index * slot + slot * 0.15}
+              y={height - bottom - barHeight}
+              width={slot * 0.7}
+              height={barHeight}
+              data-value={value}
+            />
+          );
+        })}
+      </svg>
+      <details className="analytics-data">
+        <summary>Chart data as a table</summary>
+        <div className="analytics-table-scroll">
+          <table className="analytics-table">
+            <caption className="sr-only">{label} per day</caption>
+            <thead><tr><th scope="col">Date</th><th scope="col">{label}</th></tr></thead>
+            <tbody>
+              {days.map((day, index) => {
+                const value = values[index];
+                return (
+                  <tr key={day.date}>
+                    <td data-label="Date">{day.date}</td>
+                    <td data-label={label}>{value === null || value === undefined ? "No data" : metric === "pulls" || metric === "reviews" ? value : value.toFixed(1)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </div>
+  );
+}
+
+function PullRequestsPanel({ activity, repositories }: { activity: AnalyticsReport["activity"]; repositories: AnalyticsReport["repositories"] }) {
+  const metricId = useId();
+  const [metric, setMetric] = useState<PullMetric>("pulls");
+  const commentMetric = metric === "medianComments" || metric === "meanComments";
+  const topRepositories = [...repositories].sort((a, b) => b.reviews - a.reviews || a.repository.localeCompare(b.repository));
+  return (
+    <section className="analytics-panel" aria-labelledby="analytics-pulls-heading">
+      <div className="analytics-panel-head">
+        <h2 id="analytics-pulls-heading">PRs reviewed</h2>
+        <label className="analytics-field" htmlFor={metricId}>
+          <span>Metric</span>
+          <select id={metricId} value={metric} onChange={(event) => setMetric(event.target.value as PullMetric)}>
+            {pullMetricKeys.map((key) => <option key={key} value={key}>{pullMetricLabels[key]}</option>)}
+          </select>
+        </label>
+      </div>
+      <PullsChart days={activity.days} metric={metric} />
+      {commentMetric ? (
+        <section aria-labelledby="analytics-comments-heading">
+          <h3 id="analytics-comments-heading">PRs With Most Comments</h3>
+          {activity.pullRequests.length === 0 ? <p className="subtle">No pull requests in this period.</p> : (
+            <div className="analytics-table-scroll">
+              <table className="analytics-table">
+                <caption className="sr-only">Pull requests ranked by comments</caption>
+                <thead><tr><th scope="col">Pull request</th><th scope="col">Reviews</th><th scope="col">Comments</th></tr></thead>
+                <tbody>
+                  {activity.pullRequests.map((row) => (
+                    <tr key={`${row.repository}#${row.number}`}>
+                      <td data-label="Pull request"><span className="mono">{row.repository} #{row.number}</span> {row.title}</td>
+                      <td data-label="Reviews">{row.reviews}</td>
+                      <td data-label="Comments">{row.comments}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      ) : (
+        <section aria-labelledby="analytics-top-repos-heading">
+          <h3 id="analytics-top-repos-heading">Top Repos by Review Count</h3>
+          {topRepositories.length === 0 ? <p className="subtle">No repositories in this period.</p> : (
+            <div className="analytics-table-scroll">
+              <table className="analytics-table">
+                <caption className="sr-only">Repositories ranked by review count</caption>
+                <thead><tr><th scope="col">Repository</th><th scope="col">Reviews</th></tr></thead>
+                <tbody>
+                  {topRepositories.map((row) => (
+                    <tr key={row.repository}>
+                      <td data-label="Repository"><span className="mono">{row.repository}</span></td>
+                      <td data-label="Reviews">{row.reviews}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+    </section>
+  );
+}
+
+function BugStats({ bugs }: { bugs: AnalyticsReport["bugs"] }) {
+  const cards: Array<[string, number]> = [
+    ["All bugs", bugs.length],
+    ["Security issues", bugs.filter((bug) => bug.security).length],
+    ["P0", bugs.filter((bug) => bug.severity === "P0").length],
+    ["P1", bugs.filter((bug) => bug.severity === "P1").length],
+    ["P2", bugs.filter((bug) => bug.severity === "P2").length],
+  ];
+  return (
+    <dl className="analytics-metrics">
+      {cards.map(([label, value]) => (
+        <div className="analytics-metric" key={label}><dt>{label}</dt><dd>{value}</dd></div>
+      ))}
+    </dl>
+  );
+}
+
 /**
  * Analytics over the reviews the worker has stored. Filters live in the URL (`?page=analytics&...`) so a reload or a
  * shared link restores them, and are sent as the query string of `GET /api/analytics`.
@@ -362,6 +533,8 @@ export function AnalyticsPage() {
   const [choices, setChoices] = useState<Choices>({ repositories: [], authors: [] });
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ key: string; report?: AnalyticsReport; error?: string }>();
+  const [tab, setTab] = useState<AnalyticsTab>("reviews");
+  const tabsId = useId();
 
   const update = (patch: Partial<AnalyticsFilters>) => setFilters((current) => ({ ...current, ...patch }));
   const query = searchFor(filters, new Date());
@@ -476,20 +649,36 @@ export function AnalyticsPage() {
         <>
           <dl className="analytics-metrics">
             <div className="analytics-metric"><dt>Pull requests</dt><dd>{report.summary.pullRequests}</dd></div>
+            <div className="analytics-metric"><dt>Total PRs</dt><dd>{report.activity.mergedPullRequests}</dd></div>
             <div className="analytics-metric"><dt>Total reviews</dt><dd>{report.summary.reviews}</dd></div>
             <div className="analytics-metric"><dt>Findings</dt><dd>{report.summary.findings}</dd></div>
             <div className="analytics-metric"><dt>Repositories with bugs</dt><dd>{reposWithBugs}</dd></div>
             <div className="analytics-metric"><dt>Addressed rate</dt><dd>{report.summary.addressedRate === null ? "No data" : `${Math.round(report.summary.addressedRate * 100)}%`}</dd></div>
           </dl>
 
+          <div className="analytics-tabs" role="tablist" aria-label="Analytics views">
+            {tabKeys.map((key) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                id={`${tabsId}-${key}`}
+                aria-selected={tab === key}
+                aria-controls={`${tabsId}-${key}-panel`}
+                tabIndex={tab === key ? 0 : -1}
+                className="analytics-tab"
+                onClick={() => setTab(key)}
+              >
+                {tabLabels[key]}
+              </button>
+            ))}
+          </div>
+
           {empty ? (
             <p className="analytics-empty subtle">No reviews or findings in this period. Change the filters to see other activity.</p>
-          ) : (
-            <>
-              <section className="analytics-panel" aria-labelledby="analytics-chart-heading">
-                <div className="analytics-panel-head"><h2 id="analytics-chart-heading">Findings over time</h2></div>
-                <FindingsChart days={report.days} />
-              </section>
+          ) : tab === "reviews" ? (
+            <div role="tabpanel" id={`${tabsId}-reviews-panel`} aria-labelledby={`${tabsId}-reviews`} className="analytics-tabpanel">
+              <PullRequestsPanel activity={report.activity} repositories={report.repositories} />
 
               <section className="analytics-panel" aria-labelledby="analytics-addressed-heading">
                 <div className="analytics-panel-head"><h2 id="analytics-addressed-heading">Addressed rate over time</h2></div>
@@ -498,7 +687,10 @@ export function AnalyticsPage() {
 
               <div className="analytics-rankings">
                 <section className="analytics-panel" aria-labelledby="analytics-repositories-heading">
-                  <div className="analytics-panel-head"><h2 id="analytics-repositories-heading">Repos with most bugs</h2></div>
+                  <div className="analytics-panel-head">
+                    <h2 id="analytics-repositories-heading">Repos with most bugs</h2>
+                    <button type="button" className="button" onClick={() => setTab("bugs")}>See all bugs caught</button>
+                  </div>
                   {report.repositories.length === 0 ? <p className="subtle">No repositories in this period.</p> : (
                     <div className="analytics-table-scroll">
                       <table className="analytics-table">
@@ -569,9 +761,18 @@ export function AnalyticsPage() {
                   )}
                 </section>
               </div>
+            </div>
+          ) : (
+            <div role="tabpanel" id={`${tabsId}-bugs-panel`} aria-labelledby={`${tabsId}-bugs`} className="analytics-tabpanel">
+              <BugStats bugs={report.bugs} />
+
+              <section className="analytics-panel" aria-labelledby="analytics-chart-heading">
+                <div className="analytics-panel-head"><h2 id="analytics-chart-heading">Findings over time</h2></div>
+                <FindingsChart days={report.days} />
+              </section>
 
               <BugsTable bugs={report.bugs} />
-            </>
+            </div>
           )}
         </>
       )}

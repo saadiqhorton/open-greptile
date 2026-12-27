@@ -28,6 +28,9 @@ export type StoredRule = {
   scopes: Scopes;
   namespaceId: string | null;
   parentId: string | null;
+  /** True when OpenGreptile learned the rule; false when a person wrote it. */
+  /** True for a rule OpenGreptile learned; absent reads as written by a person. */
+  openGreptileGenerated?: boolean;
   createdAt: string;
   updatedAt: string;
 };
@@ -53,7 +56,8 @@ function readRules(): StoredRule[] {
   if (value?.version !== 1 || !Array.isArray(value.rules)) throw new Error(`${path} is damaged.`);
   // Tighten a file someone loosened by hand; it holds rule text an operator may not want shared.
   if ((statSync(path).mode & 0o077) !== 0) chmodSync(path, 0o600);
-  return value.rules as StoredRule[];
+  // Records written before the flag existed were all person-written.
+  return (value.rules as StoredRule[]).map((rule) => ({ ...rule, openGreptileGenerated: rule.openGreptileGenerated === true }));
 }
 
 function writeRules(rules: StoredRule[]) {

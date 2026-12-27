@@ -42,6 +42,7 @@ function seedRule(overrides: Partial<StoredRule> & { id: string }): void {
     scopes: {},
     namespaceId: null,
     parentId: null,
+    openGreptileGenerated: false,
     createdAt: now,
     updatedAt: now,
     ...overrides,

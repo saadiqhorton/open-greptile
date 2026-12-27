@@ -28,6 +28,7 @@ let base = '';
 let head = '';
 let modelRequests: string[] = [];
 let modelFindings: unknown[] = [];
+let modelDiagram: string | null = null;
 let server: Server;
 
 function git(cwd: string, ...args: string[]) {
@@ -60,12 +61,13 @@ beforeEach(async () => {
 
   modelRequests = [];
   modelFindings = [];
+  modelDiagram = null;
   server = createServer(async (incoming, outgoing) => {
     const chunks: Buffer[] = [];
     for await (const chunk of incoming) chunks.push(chunk as Buffer);
     modelRequests.push(Buffer.concat(chunks).toString());
     outgoing.setHeader('content-type', 'application/json');
-    outgoing.end(JSON.stringify({ message: { content: JSON.stringify({ summary: 'Stub review.', findings: modelFindings, diagram: null, draftTests: null }) } }));
+    outgoing.end(JSON.stringify({ message: { content: JSON.stringify({ summary: 'Stub review.', findings: modelFindings, diagram: modelDiagram, draftTests: null }) } }));
   });
   const listening = Promise.withResolvers<void>();
   server.listen(0, '127.0.0.1', () => listening.resolve());
@@ -119,6 +121,13 @@ describe('review-create runtime review', () => {
     expect(result.summary).toContain('Stub review.');
     expect(modelRequests.length).toBeGreaterThan(0);
     expect(modelRequests.join('\n')).toContain('app.ts');
+  });
+
+  it.each([['OUT-16', 'erDiagram\n  ORDER ||--o{ LINE_ITEM : contains'], ['OUT-17', 'classDiagram\n  Dog --|> Animal']])('%s keeps the diagram type the model chose through the engine', async (_row, source) => {
+    modelDiagram = source;
+    const checked = await checkoutCommits({ owner, repo, repositoryId: '4242', baseCommitKey: base, headCommitKey: head, signal: new AbortController().signal }, fetchFromRemote);
+    const result = await runCommitReview({ owner, repo, ...checked, instructions: null, signal: new AbortController().signal });
+    expect(result.diagram).toBe(source);
   });
 
   it('LEARN-1 keeps the comment type the model gave each finding', async () => {

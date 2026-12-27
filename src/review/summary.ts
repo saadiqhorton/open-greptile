@@ -218,7 +218,7 @@ export function renderFindingComment(finding: InlineFinding, patch?: string, com
   return (heading ? [heading, ...parts] : parts).join("\n\n");
 }
 
-const diagramStart = /^(?:sequenceDiagram|flowchart|graph)\b/;
+const diagramStart = /^(?:sequenceDiagram|erDiagram|classDiagram|flowchart|graph)\b/;
 const unsafeDiagram = /(?:%%\{|click\s|javascript:|<|`|\u0000)/i;
 export const diagramRenderLimit = 4_000;
 
@@ -236,6 +236,22 @@ export function diagramBlock(source: string | undefined): DiagramBlock {
     return { kind: "text", source: text.slice(0, diagramRenderLimit + 500) };
   }
   return { kind: "mermaid", source: text };
+}
+
+/** The Mermaid type a diagram source opens with, or undefined for other text. */
+export function diagramKind(source: string) {
+  return source.trim().match(diagramStart)?.[0] as "sequenceDiagram" | "erDiagram" | "classDiagram" | "flowchart" | "graph" | undefined;
+}
+
+/** The section heading for a diagram, named after its type (OUT-15, OUT-16, OUT-17, OUT-18). */
+export function diagramTitle(source: string) {
+  switch (diagramKind(source)) {
+    case "erDiagram": return "Entity Relation Diagram";
+    case "classDiagram": return "Class Diagram";
+    case "flowchart":
+    case "graph": return "Flow Diagram";
+    default: return "Sequence Diagram";
+  }
 }
 
 function badgeMarkdown(url: string | undefined, review: Pick<SummaryReview, "verdict" | "findings" | "outsideDiff">) {
@@ -381,7 +397,7 @@ export function renderSummary(
       const body = diagram.kind === "mermaid"
         ? "```mermaid\n" + diagram.source + "\n```"
         : "The diagram could not be rendered safely. Showing its source:\n\n" + fenceFor(diagram.source) + "text\n" + diagram.source + "\n" + fenceFor(diagram.source);
-      lines.push(sectionBlock("diagram", "<h3>Sequence Diagram</h3>", body, settings.sections.diagram));
+      lines.push(sectionBlock("diagram", `<h3>${diagramTitle(diagram.source)}</h3>`, body, settings.sections.diagram));
     }
   }
 

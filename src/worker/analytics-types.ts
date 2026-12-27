@@ -35,6 +35,14 @@ export interface BugRow {
   createdAt: string;
 }
 
+/** Reviewed pull requests in the period. Comments are the findings a review posted, after the severity and status filters. */
+export interface PullRequestActivity {
+  mergedPullRequests: number;
+  /** One entry per day in the range, oldest first. `comments` holds one count per pull request reviewed that day. */
+  days: Array<{ date: string; pullRequests: number; reviews: number; comments: number[] }>;
+  pullRequests: Array<{ repository: string; number: number; title: string; reviews: number; comments: number }>;
+}
+
 export interface AnalyticsReport {
   from: string;
   to: string;
@@ -54,4 +62,6 @@ export interface AnalyticsReport {
   bugs: BugRow[];
   /** Choices for the filter controls, from all data rather than the filtered range. */
   options: { repositories: string[]; authors: string[] };
+  /** Pull request activity for the PR Reviews charts. `mergedPullRequests` counts reviewed pull requests whose state is merged. */
+  activity: PullRequestActivity;
 }

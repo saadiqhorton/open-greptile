@@ -55,6 +55,7 @@ function seedRule(overrides: Partial<StoredRule> & { id: string }): StoredRule {
     scopes: {},
     namespaceId: null,
     parentId: null,
+    openGreptileGenerated: false,
     createdAt: now,
     updatedAt: now,
     ...overrides,
@@ -109,7 +110,7 @@ describe('MCP-16/39 create_custom_rule', () => {
   it('refuses a create once 5,000 top-level rules exist', async () => {
     const now = new Date().toISOString();
     const rules = Array.from({ length: 5_000 }, (_, index): StoredRule => (
-      { id: `cap-${index}`, type: 'CUSTOM_INSTRUCTION', body: 'Prefer early returns.', status: 'ACTIVE', scopes: {}, namespaceId: null, parentId: null, createdAt: now, updatedAt: now }
+      { id: `cap-${index}`, type: 'CUSTOM_INSTRUCTION', body: 'Prefer early returns.', status: 'ACTIVE', scopes: {}, namespaceId: null, parentId: null, openGreptileGenerated: false, createdAt: now, updatedAt: now }
     ));
     // One write: saveRule rewrites the whole file, so seeding through it is quadratic.
     writeFileSync(join(state.dataDir, 'custom-rules.json'), JSON.stringify({ version: 1, rules }));

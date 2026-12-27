@@ -112,3 +112,9 @@
 
 .analytics-bars { display: block; width: 100%; height: 6px; margin-top: 4px; }
 .analytics-bars rect { fill: currentColor; opacity: 0.6; }
+.analytics-pull-bar { fill: currentColor; opacity: 0.6; }
+
+.analytics-tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--line-strong); }
+.analytics-tab { margin-bottom: -1px; padding: 8px 12px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--text-2); font: inherit; font-size: 13px; cursor: pointer; }
+.analytics-tab[aria-selected="true"] { color: var(--text); border-bottom-color: currentColor; }
+.analytics-tabpanel { min-width: 0; display: grid; gap: 16px; }

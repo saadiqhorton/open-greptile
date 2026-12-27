@@ -635,7 +635,7 @@ function verifyResult(
     // The renderer (GitHub) and the dashboard decide whether the source is safe
     // and small enough to draw; oversized or unsafe source degrades to text.
     diagram: (extras || summarySettings.sections.diagram.enabled) &&
-      /^(?:sequenceDiagram|flowchart|graph)\b/.test(response.diagram?.trim() ?? "")
+      /^(?:sequenceDiagram|erDiagram|classDiagram|flowchart|graph)\b/.test(response.diagram?.trim() ?? "")
       ? response.diagram?.trim().slice(0, MAX_DIAGRAM_SOURCE)
       : undefined,
     draftTests: extras ? response.draftTests?.trim().slice(0, 4000) || undefined : undefined,

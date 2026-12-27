@@ -1,14 +1,15 @@
-import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { paginate } from '../api-v1/pagination.ts';
 import { ApiProblem } from '../api-v1/problem.ts';
 import { distinctRepositories, repositoryIdFor, type V1Repository } from '../api-v1/routes.ts';
 import {
   matches,
-  maxUserTopLevelRules,
+  createFields,
+  createRule,
   namespaceId,
-  ruleBody,
-  scopesField,
+  patchRule,
+  scopesFromRequest,
+  updateFields,
   view as ruleView,
   type Filters,
 } from '../api-v1/rules.ts';
@@ -18,10 +19,7 @@ import {
   listStoredRules,
   ruleStatuses,
   ruleTypes,
-  saveRule,
   type RuleStatus,
-  type Scopes,
-  type StoredRule,
 } from '../api-v1/rules-store.ts';
 import { getKnowledge, getOverview } from '../store.ts';
 import { McpToolError, type McpDeps, type McpTool } from './types.ts';
@@ -77,34 +75,23 @@ function customRuleTools(): McpTool[] {
   return [
     defineTool({
       name: 'create_custom_rule',
-      description: 'Create an organization custom instruction. Status defaults to ACTIVE; omit namespaceId for organization-wide.',
+      description: 'Create a custom instruction or PATTERN rule. Status defaults to ACTIVE and type to CUSTOM_INSTRUCTION; omit namespaceId for organization-wide. Send scopeRequest (everywhere, TypeScript files, an api folder, or owner/repo) instead of scopes; omit both for everywhere.',
       input: {
-        body: ruleBody,
-        status: z.enum(['ACTIVE', 'INACTIVE', 'SUGGESTED']).optional(),
-        scopes: scopesField(false).optional(),
-        namespaceId: namespaceId.optional(),
+        ...createFields,
+        scopeRequest: z.string().min(1).max(200).optional(),
       },
       readOnly: false,
       permission: 'custom-rules:manage',
       run: (args) => {
-        const all = listStoredRules();
-        if (all.filter((rule) => rule.parentId === null).length >= maxUserTopLevelRules) {
-          throw new McpToolError('bad_request', `An organization can have at most ${maxUserTopLevelRules.toLocaleString('en-US')} custom rules.`);
+        const { scopeRequest, ...fields } = args;
+        if (scopeRequest !== undefined && fields.scopes !== undefined) {
+          throw new McpToolError('bad_request', 'Send scopes or scopeRequest, not both.');
         }
-        const now = new Date().toISOString();
-        const rule: StoredRule = {
-          id: randomUUID(),
-          type: 'CUSTOM_INSTRUCTION',
-          body: args.body,
-          status: args.status ?? 'ACTIVE',
-          scopes: (args.scopes ?? {}) as Scopes,
-          namespaceId: args.namespaceId ?? null,
-          parentId: null,
-          createdAt: now,
-          updatedAt: now,
-        };
-        saveRule(rule);
-        return ruleView(rule, [...all, rule]);
+        const scopes = scopeRequest === undefined ? fields.scopes : scopesFromRequest(scopeRequest);
+        if (scopes === null) {
+          throw new McpToolError('bad_request', 'scopeRequest must be everywhere, TypeScript files, an api folder, or owner/repo.');
+        }
+        return ruleView(createRule({ ...fields, scopes }), listStoredRules());
       },
     }),
     defineTool({
@@ -139,7 +126,6 @@ function customRuleTools(): McpTool[] {
         const filters: Filters = {
           statuses,
           type: args.type,
-          // Every stored rule is person-written, so openGreptileGenerated=true matches none.
           openGreptileGenerated: args.openGreptileGenerated === undefined ? undefined : args.openGreptileGenerated ? 'true' : 'false',
           search: args.search,
           namespaceId: args.namespaceId,
@@ -163,30 +149,18 @@ function customRuleTools(): McpTool[] {
       description: 'Update a custom rule by id with merge-patch semantics. Omitted fields stay unchanged; null clears scopes to {} or makes the rule organization-wide.',
       input: {
         id: ruleId,
-        body: ruleBody.optional(),
-        status: z.enum(['ACTIVE', 'INACTIVE', 'IGNORED']).optional(),
-        scopes: scopesField(true).optional(),
-        namespaceId: namespaceId.nullable().optional(),
+        ...updateFields,
       },
       readOnly: false,
       permission: 'custom-rules:manage',
       run: (args) => {
-        const fields = [args.body, args.status, args.scopes, args.namespaceId];
-        if (fields.every((field) => field === undefined)) {
+        const { id, ...patch } = args;
+        if (Object.values(patch).every((field) => field === undefined)) {
           throw new McpToolError('bad_request', 'An update must set at least one field.');
         }
-        const rule = findStoredRule(args.id);
+        const rule = findStoredRule(id);
         if (!rule) throw notFoundRule();
-        const updated: StoredRule = {
-          ...rule,
-          body: args.body ?? rule.body,
-          scopes: args.scopes === undefined ? rule.scopes : args.scopes === null ? {} : (args.scopes as Scopes),
-          status: args.status ?? rule.status,
-          namespaceId: args.namespaceId === undefined ? rule.namespaceId : args.namespaceId,
-          updatedAt: new Date().toISOString(),
-        };
-        saveRule(updated);
-        return ruleView(updated, listStoredRules());
+        return ruleView(patchRule(rule, patch), listStoredRules());
       },
     }),
     defineTool({
