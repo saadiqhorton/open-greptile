@@ -153,7 +153,7 @@ type ListQuery = z.infer<typeof listQuery>;
 type CreateBody = z.infer<typeof createBody>;
 type UpdateBody = z.infer<typeof updateBody>;
 
-/** Public view of a rule. Greptile generates no rules here, so greptileGenerated is always false. */
+/** Public view of a rule. No rules are generated yet, so openGreptileGenerated is always false. */
 export function view(rule: StoredRule, all: StoredRule[]) {
   return {
     id: rule.id,
@@ -164,7 +164,7 @@ export function view(rule: StoredRule, all: StoredRule[]) {
     namespaceId: rule.namespaceId,
     parentId: rule.parentId,
     childCount: all.filter((child) => child.parentId === rule.id).length,
-    greptileGenerated: false,
+    openGreptileGenerated: false,
     createdAt: rule.createdAt,
     updatedAt: rule.updatedAt,
   };

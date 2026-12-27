@@ -23,6 +23,9 @@ import { projectClosedStatus, projectOpenStatus, receiveWebhook } from './webhoo
 import { parseBody, rawBody, respond, sendEvidenceFile } from './http-util.ts';
 import { configuredEmbedder, keywordIndexPath, semanticIndexPath } from './semantic.ts';
 import { reviewRoutes } from './api-v1/reviews.ts';
+import { reviewSettingsRoutes } from './api-v1/review-settings.ts';
+import { settingsTools } from './mcp-tools/settings.ts';
+import { analyticsReport } from './analytics.ts';
 import { slowReviewMs, summarizeTimings, timingStats } from './timings.ts';
 import { repoKey, type Job } from './types.ts';
 import { ReviewPolicy, reviewSettingsSchema } from '../review/policy.ts';
@@ -160,21 +163,19 @@ async function dashboardRepos() {
   return installedRepositories().catch(() => history());
 }
 
-/** The `/v1` routes read the same repository list the dashboard shows. */
+/** `/v1` and `/mcp` read the same repository list the dashboard shows. */
+const apiRepositories = async () => (await dashboardRepos() as V1Repository[]).map(({ owner, repo, repositoryId }) => ({ owner, repo, repositoryId }));
+
 const v1Routes = [
-  ...apiV1Routes({
-    repositories: async () => (await dashboardRepos() as V1Repository[]).map(({ owner, repo, repositoryId }) => ({ owner, repo, repositoryId })),
-  }),
+  ...apiV1Routes({ repositories: apiRepositories }),
   ...ruleRoutes(),
   ...reviewRoutes({ jobs: history }),
+  ...reviewSettingsRoutes({ repositories: apiRepositories }),
 ];
 
 /** The `/mcp` tools read the same repository and job lists as `/v1`. */
-const mcpDeps: McpDeps = {
-  repositories: async () => (await dashboardRepos() as V1Repository[]).map(({ owner, repo, repositoryId }) => ({ owner, repo, repositoryId })),
-  jobs: history,
-};
-const mcpTools = [...reviewTools(mcpDeps), ...catalogTools(mcpDeps)];
+const mcpDeps: McpDeps = { repositories: apiRepositories, jobs: history };
+const mcpTools = [...reviewTools(mcpDeps), ...catalogTools(mcpDeps), ...settingsTools(mcpDeps)];
 
 function getRepo(repositories: Array<{ owner: string; repo: string }>, owner: string, repo: string) {
   const match = repositories.find((entry) => repoKey(entry.owner, entry.repo) === repoKey(owner, repo));
@@ -270,6 +271,15 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     return;
   }
   if (path.startsWith('/api/flowcheck/')) return await flowcheckApi(req, res, url);
+  if (method === 'GET' && path === '/api/analytics') {
+    try {
+      const load = demo ? (job: Job) => (job.findingCount ? demoReview(job) : undefined) : undefined;
+      return respond(res, 200, analyticsReport(await history(), Object.fromEntries(url.searchParams), new Date(), load));
+    } catch (error) {
+      if (error instanceof z.ZodError || error instanceof RangeError) return respond(res, 400, { error: 'invalid_request' });
+      throw error;
+    }
+  }
   if (method === 'GET' && path === '/api/history') {
     const limit = historyLimit(url.searchParams.get('limit'));
     let coordinatorUnavailable = false;

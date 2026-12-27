@@ -1,0 +1,140 @@
+import { z } from 'zod';
+import { reviewSettingsSchema, type ReviewSettings } from '../../review/policy.ts';
+import { organizationReviewSettings, saveOrganizationReviewSettings, saveSettings, settingsFor } from '../store.ts';
+import { ApiProblem } from './problem.ts';
+import type { ApiRoute } from './router.ts';
+import { distinctRepositories, repositoryIdFor, type V1Repository } from './routes.ts';
+
+type Json = Record<string, unknown>;
+
+const reviewSettingsQuery = z.strictObject({ repositoryId: z.string().min(1).max(2048).optional() });
+type ReviewSettingsQuery = z.infer<typeof reviewSettingsQuery>;
+
+/** The PATCH body is kept raw: the router's schema parse would strip nested unknown keys before they can be rejected. */
+const patchBody = z.record(z.string(), z.unknown());
+
+export type ReviewSettingsTarget =
+  | { kind: 'ORGANIZATION' }
+  | { kind: 'REPOSITORY'; repositoryId: string; owner: string; repo: string };
+
+const isPlainObject = (value: unknown): value is Json =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** RFC 7396 JSON merge patch: objects merge recursively, null deletes a key, anything else replaces. */
+export function mergePatch(target: Json, patch: Json): Json {
+  const out: Json = { ...target };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === null) delete out[key];
+    else if (isPlainObject(value)) {
+      const existing = out[key];
+      out[key] = mergePatch(isPlainObject(existing) ? existing : {}, value);
+    } else out[key] = value;
+  }
+  return out;
+}
+
+/** Zod strips unknown keys silently; this lists every patch key the schema dropped, by dotted path. */
+function droppedKeys(raw: unknown, parsed: unknown, path: string[] = []): string[] {
+  if (isPlainObject(raw)) {
+    if (!isPlainObject(parsed)) return [];
+    return Object.entries(raw).flatMap(([key, value]) => {
+      if (value === null) return [];
+      const here = [...path, key];
+      if (!(key in parsed)) return [here.join('.')];
+      return droppedKeys(value, parsed[key], here);
+    });
+  }
+  if (Array.isArray(raw) && Array.isArray(parsed) && raw.length === parsed.length) {
+    return raw.flatMap((item, index) => droppedKeys(item, parsed[index], [...path, String(index)]));
+  }
+  return [];
+}
+
+/** Resolves the optional repositoryId: absent is the organization, present must name a known repository. */
+export async function resolveReviewTarget(
+  repositories: () => Promise<V1Repository[]>,
+  repositoryId: string | undefined,
+): Promise<ReviewSettingsTarget> {
+  if (repositoryId === undefined) return { kind: 'ORGANIZATION' };
+  const found = distinctRepositories(await repositories()).find((entry) => repositoryIdFor(entry) === repositoryId);
+  if (!found) throw new ApiProblem(404, 'not_found', 'Not found', 'No repository has this id.');
+  return { kind: 'REPOSITORY', repositoryId, owner: found.owner, repo: found.repo };
+}
+
+/** The settings a target stores itself, and the effective settings (repository layer over organization). */
+export function readReviewSettings(target: ReviewSettingsTarget): { own: Json; effective: Json } {
+  const organization = (organizationReviewSettings() ?? {}) as Json;
+  if (target.kind === 'ORGANIZATION') return { own: organization, effective: organization };
+  const own = (settingsFor(target.owner, target.repo).review ?? {}) as Json;
+  return { own, effective: mergePatch(organization, own) };
+}
+
+/**
+ * Applies an RFC 7396 merge patch to the target's own settings. The merged result must satisfy
+ * reviewSettingsSchema and the patch may not name any key the schema does not define.
+ */
+export function applyReviewSettingsPatch(target: ReviewSettingsTarget, patch: Json): ReviewSettings {
+  const merged = mergePatch(readReviewSettings(target).own, patch);
+  const parsed = reviewSettingsSchema.safeParse(merged);
+  if (!parsed.success) {
+    const detail = parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ');
+    throw new ApiProblem(400, 'bad_request', 'Invalid review settings', detail);
+  }
+  const dropped = droppedKeys(patch, parsed.data);
+  if (dropped.length > 0) {
+    throw new ApiProblem(400, 'unknown_field', 'Unknown field', `Not review settings: ${dropped.join(', ')}.`);
+  }
+  writeReviewSettings(target, parsed.data);
+  return parsed.data;
+}
+
+function writeReviewSettings(target: ReviewSettingsTarget, value: ReviewSettings) {
+  const empty = Object.keys(value).length === 0;
+  if (target.kind === 'ORGANIZATION') {
+    saveOrganizationReviewSettings(empty ? undefined : value);
+    return;
+  }
+  saveSettings({ ...settingsFor(target.owner, target.repo), review: empty ? undefined : value });
+}
+
+export function reviewSettingsView(target: ReviewSettingsTarget, effective: Json) {
+  if (target.kind === 'ORGANIZATION') return { level: 'ORGANIZATION', settings: effective };
+  return {
+    level: 'REPOSITORY',
+    repositoryId: target.repositoryId,
+    fullName: `${target.owner}/${target.repo}`,
+    reviewDrafts: effective.reviewDrafts === true,
+    settings: effective,
+  };
+}
+
+export function reviewSettingsRoutes(deps: { repositories: () => Promise<V1Repository[]> }): ApiRoute[] {
+  return [
+    {
+      method: 'GET',
+      path: '/v1/review-settings',
+      query: reviewSettingsQuery,
+      handler: async ({ query }) => {
+        const q = query as ReviewSettingsQuery;
+        const target = await resolveReviewTarget(deps.repositories, q.repositoryId);
+        return { status: 200, body: reviewSettingsView(target, readReviewSettings(target).effective) };
+      },
+    },
+    {
+      method: 'PATCH',
+      path: '/v1/review-settings',
+      query: reviewSettingsQuery,
+      body: patchBody,
+      handler: async ({ query, body }) => {
+        const q = query as ReviewSettingsQuery;
+        const patch = (body ?? {}) as Json;
+        if (Object.keys(patch).length === 0) {
+          throw new ApiProblem(400, 'bad_request', 'Invalid request', 'An update must set at least one field.');
+        }
+        const target = await resolveReviewTarget(deps.repositories, q.repositoryId);
+        applyReviewSettingsPatch(target, patch);
+        return { status: 200, body: reviewSettingsView(target, readReviewSettings(target).effective) };
+      },
+    },
+  ];
+}

@@ -11,6 +11,8 @@ export class ApiProblem extends Error {
   readonly type: string;
   readonly title: string;
   readonly detail?: string;
+  /** Response headers the problem needs, such as Retry-After. */
+  headers?: Record<string, string>;
 
   constructor(status: number, code: string, title: string, detail?: string) {
     super(title);

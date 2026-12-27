@@ -46,13 +46,15 @@ node scripts/progress/server.mjs --port 4323
 
 Open `http://127.0.0.1:4323/`. This read-only local artifact shows the orchestrator's reported agents, checks, blockers and events from `.data/parity-progress/runtime.json`, alongside the actual rows in `.agentic/spec/parity-matrix.md`. File changes stream to the page without a reload. It does not launch workers, inspect their credentials, or control the review service. Missing, stale or invalid progress data is shown explicitly; a finished worker is not a claim that its changes passed verification.
 
-**Visual proofs** sit near the top of the same page. Eight fixed artifacts include the configuration, environments and flows tabs at 375 px or 1440 px, settings at 1440 px, the run viewer, a short deterministic-fixture recording, an actual configured-model recording, and the isolated-egress browser screenshot. The manifest at `GET /api/proofs` lists them; each entry names an id served by `GET /evidence/<id>`, so an image opens full-size when clicked and recordings play with the browser's own controls.
+**Walkthrough videos** sit near the top of the same page: reading a review, saving organization review rules, creating a Flowcheck flow, using an API key on `/v1` and `/mcp`, and the `opengreptile` command. Each is captioned and shows a visible cursor. Record them again after a change with a built dashboard:
 
-The set is a hand-curated allowlist, not a scan: those eight ids are the only names either route answers, so a path such as `/evidence/../runtime.json`, a directory listing, or any other repository file is a `404`. The server refuses a symlink, a non-regular file, or a file over 8 MiB and reports it in the manifest as unavailable instead of serving it. The manifest carries the type, size, capture time and a plain-language status per entry; it never contains a filesystem path. When a capture is missing, that tile says so plainly, and the rest of the page keeps working — the gallery is fetched independently of the progress snapshot and stream.
+```sh
+npm run build && node scripts/progress/record.mjs
+```
+
+The recorder starts a throwaway demo worker, so it needs `ffmpeg` and Playwright's Chromium but no credentials; the CLI scene uses a stand-in model. `GET /api/proofs` lists the videos and `GET /evidence/<id>` serves them. They are a fixed allowlist, so any other path is a `404`, and they are demo captures, not certification of a review or merge.
+
 Recordings support bounded single-byte ranges (`206`, or `416` when unsatisfiable), so native seeking works; `HEAD` returns metadata without reading a body. The gallery and worker use the same pure range parser, and streaming releases the opened descriptor on completion or client abort.
-
-These are observed local fixtures, not mockups or production certification. The short recording uses a deterministic model protocol fixture; the longer recording used the configured OpenCode / DeepSeek V4.1 Flash model with an actual built snapshot, behavioral Git change, grounded check and stored history. Seek near 1:42 in that recording for the Saved OpenGreptile confirmation. The egress screenshot accompanies an actual allowed-and-blocked Docker probe. Neither run published to GitHub, and none of these captures certifies a review or merge.
-
 
 ## Set up from the dashboard
 

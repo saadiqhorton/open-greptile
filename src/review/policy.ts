@@ -5,7 +5,7 @@ import { sourceAllowed } from "./context.ts";
 import { CONFIG_FILE, FILES_FILE, reviewFolderFile, SINGLE_FILE } from "./config-folder.ts";
 import { globMatch, matchFilter, type ListFilterField, type MatchedFilter, type PullRequestFacts } from "./filters.ts";
 import type { BlobEntry, Repository } from "./git.ts";
-import { defaultSummarySettings, summarySectionIds, type SummarySettings, type SummaryTarget } from "./summary.ts";
+import { defaultSummarySettings, summarySectionIds, type SummarySectionId, type SummarySettings, type SummaryTarget } from "./summary.ts";
 import { normalizeSeverity, severityRank, type Severity } from "./severity.ts";
 import { autoApprovePolicySchema, strictestAutoApprovePolicy, type ResolvedAutoApprovePolicy } from "../worker/auto-approve.ts";
 
@@ -28,6 +28,13 @@ const summarySettings = z.object({
   badge: z.boolean().optional(),
   target: z.enum(["review", "description", "both"]).optional(),
 });
+// Greptile's section keys: `included` enables the section, `collapsible` wraps it in a details block, `defaultOpen` is the opposite of collapsed. Null leaves a field unset.
+const greptileSection = z.object({
+  included: z.boolean().nullish(),
+  collapsible: z.boolean().nullish(),
+  defaultOpen: z.boolean().nullish(),
+});
+type GreptileSection = z.infer<typeof greptileSection>;
 // Comment types and the nitpick level are enforced after finding validation (P2-05).
 export const commentTypes = ["logic", "syntax", "style"] as const;
 export type CommentType = (typeof commentTypes)[number];
@@ -88,6 +95,21 @@ export const reviewSettingsSchema = z.object({
   statusCommentsEnabled: z.boolean().optional(),
   // Approve a clean 5/5 review on GitHub (APPR-2). Off unless a layer sets `enabled`.
   autoApprove: autoApprovePolicySchema.optional(),
+  // Greptile section keys (OUT-12, OUT-13, OUT-29 to OUT-32, OUT-49, OUT-50), mapped onto the summary sections in summary().
+  summarySection: greptileSection.optional(),
+  findingsSection: greptileSection.optional(),
+  issuesTableSection: greptileSection.optional(),
+  confidenceScoreSection: greptileSection.optional(),
+  sequenceDiagramSection: greptileSection.optional(),
+  includeConfidenceScore: z.boolean().optional(),
+  includeIssuesTable: z.boolean().optional(),
+  includeSequenceDiagram: z.boolean().optional(),
+  // Greptile PR-level keys (OUT-21, OUT-25, OUT-26, OUT-37, OUT-38). Unset keeps the current behaviour.
+  hideFooter: z.boolean().optional(),
+  updateSummaryOnly: z.boolean().optional(),
+  shouldUpdateDescription: z.boolean().optional(),
+  requiredConfidenceScore: z.number().int().min(0).max(5).optional(),
+  commentHeader: z.string().max(10_000).nullish(),
 });
 const references = z.object({
   files: z.array(z.object({
@@ -240,6 +262,29 @@ function matchListFilters(settings: ListFilterSettings, facts: PullRequestFacts)
     ?? includedBy("includeKeywords", usable(settings.includeKeywords), texts, firstKeyword);
 }
 
+/** Fields one section key sets; an undefined field leaves the current value alone. */
+type SectionPatch = { enabled?: boolean; collapsed?: boolean; collapsible?: boolean };
+
+/** Greptile's `included`, `collapsible` and `defaultOpen` as a section patch. */
+function greptilePatch(value: GreptileSection | undefined): SectionPatch {
+  if (!value) return {};
+  return {
+    enabled: value.included ?? undefined,
+    collapsible: value.collapsible ?? undefined,
+    collapsed: value.defaultOpen == null ? undefined : !value.defaultOpen,
+  };
+}
+
+/** Sets the named fields; an unset `collapsible` stays unset so the section keeps its own wrapping rule. */
+function applySection(result: SummarySettings, id: SummarySectionId, patch: SectionPatch) {
+  const current = result.sections[id];
+  const collapsible = patch.collapsible ?? current.collapsible;
+  result.sections[id] = {
+    enabled: patch.enabled ?? current.enabled,
+    collapsed: patch.collapsed ?? current.collapsed,
+    ...(collapsible === undefined ? {} : { collapsible }),
+  };
+}
 
 export class ReviewPolicy {
   private readonly configs = new Map<string, ScopedConfig>();
@@ -445,16 +490,24 @@ export class ReviewPolicy {
       const config = settings.summary;
       for (const id of summarySectionIds) {
         const value = config?.[id];
-        if (value === undefined) continue;
-        const next = typeof value === "boolean" ? { enabled: value, collapsed: result.sections[id].collapsed } : value;
-        result.sections[id] = {
-          enabled: next.enabled ?? result.sections[id].enabled,
-          collapsed: next.collapsed ?? result.sections[id].collapsed,
-        };
+        if (value !== undefined) applySection(result, id, typeof value === "boolean" ? { enabled: value } : value);
       }
+      // Greptile section keys and include booleans apply after the legacy keys in the same layer.
+      applySection(result, "text", greptilePatch(settings.summarySection));
+      applySection(result, "findings", greptilePatch(settings.findingsSection));
+      applySection(result, "findings", greptilePatch(settings.issuesTableSection));
+      applySection(result, "confidence", greptilePatch(settings.confidenceScoreSection));
+      applySection(result, "diagram", greptilePatch(settings.sequenceDiagramSection));
+      if (settings.includeConfidenceScore !== undefined) applySection(result, "confidence", { enabled: settings.includeConfidenceScore });
+      if (settings.includeIssuesTable !== undefined) applySection(result, "findings", { enabled: settings.includeIssuesTable });
+      if (settings.includeSequenceDiagram !== undefined) applySection(result, "diagram", { enabled: settings.includeSequenceDiagram });
       if (config?.badge !== undefined) result.badge = config.badge;
-      const target = config?.target ?? settings.summaryTarget;
+      const target = config?.target ?? settings.summaryTarget ?? (settings.shouldUpdateDescription ? "description" : undefined);
       if (target !== undefined) result.target = target as SummaryTarget;
+      if (settings.hideFooter !== undefined) result.hideFooter = settings.hideFooter;
+      if (settings.updateSummaryOnly !== undefined) result.updateSummaryOnly = settings.updateSummaryOnly;
+      if (settings.requiredConfidenceScore !== undefined) result.requiredConfidenceScore = settings.requiredConfidenceScore;
+      if (settings.commentHeader !== undefined) result.commentHeader = settings.commentHeader ?? undefined;
     }
     return result;
   }

@@ -11,7 +11,7 @@ export type ApiRoute = {
   /** Use z.strictObject for object bodies; undeclared keys are refused either way. */
   body?: z.ZodType;
   query?: z.ZodType;
-  handler: (ctx: { key: ApiKeyRecord; params: Record<string, string>; query: unknown; body: unknown }) => Promise<{ status: number; body?: unknown }>;
+  handler: (ctx: { key: ApiKeyRecord; params: Record<string, string>; query: unknown; body: unknown }) => Promise<{ status: number; body?: unknown; headers?: Record<string, string> }>;
 };
 
 const defaultBodyLimit = 128_000;
@@ -42,6 +42,7 @@ export async function handleApiV1(req: IncomingMessage, res: ServerResponse, rou
     req.resume();
     if (error instanceof ApiProblem) {
       if (error.status === 401) res.setHeader('www-authenticate', 'Bearer');
+      for (const [name, value] of Object.entries(error.headers ?? {})) res.setHeader(name, value);
       sendProblem(res, error, instance);
       return;
     }
@@ -164,7 +165,8 @@ function validate(schema: z.ZodType | undefined, value: unknown, what: 'body' | 
   throw new ApiProblem(400, 'bad_request', 'Invalid request', `${where}${issue?.message ?? `The ${what} is invalid.`}`);
 }
 
-function sendResult(res: ServerResponse, result: { status: number; body?: unknown }) {
+function sendResult(res: ServerResponse, result: { status: number; body?: unknown; headers?: Record<string, string> }) {
+  for (const [name, value] of Object.entries(result.headers ?? {})) res.setHeader(name, value);
   if (result.body === undefined) {
     res.writeHead(result.status);
     res.end();

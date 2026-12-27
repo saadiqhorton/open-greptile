@@ -1,0 +1,88 @@
+import { randomBytes } from 'node:crypto';
+import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { dataDir } from '../config.ts';
+
+/**
+ * Reviews created through POST /v1/code-reviews, kept in DATA_DIR/created-code-reviews.json.
+ * Written 0600 through a temp file and a rename, as rules-store.ts is. Every function here is
+ * synchronous, so a read-modify-write cannot interleave with another request in this process.
+ */
+export const createdReviewStatuses = ['PENDING', 'REVIEWING_FILES', 'GENERATING_SUMMARY', 'COMPLETED', 'FAILED', 'SKIPPED'] as const;
+export type CreatedReviewStatus = (typeof createdReviewStatuses)[number];
+
+export const finalCreatedReviewStatuses: readonly CreatedReviewStatus[] = ['COMPLETED', 'FAILED', 'SKIPPED'];
+
+export type CreatedReviewRecord = {
+  id: string;
+  changeType: 'COMMITS';
+  repositoryId: string;
+  owner: string;
+  repo: string;
+  baseCommitKey: string;
+  headCommitKey: string;
+  sourceBranch: string;
+  targetBranch: string;
+  instructions: string | null;
+  status: CreatedReviewStatus;
+  skipReason: 'CANCELLED' | null;
+  summary: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+const fileName = 'created-code-reviews.json';
+
+/** A missing file is an empty list; a damaged one throws so requests fail closed (500). */
+function readRecords(): CreatedReviewRecord[] {
+  const path = join(dataDir, fileName);
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+  let value: { version?: unknown; reviews?: unknown } | null;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new Error(`${path} is not valid JSON.`);
+  }
+  if (value?.version !== 1 || !Array.isArray(value.reviews)) throw new Error(`${path} is damaged.`);
+  // Tighten a file someone loosened by hand; it holds review inputs an operator may not want shared.
+  if ((statSync(path).mode & 0o077) !== 0) chmodSync(path, 0o600);
+  return value.reviews as CreatedReviewRecord[];
+}
+
+function writeRecords(reviews: CreatedReviewRecord[]) {
+  const path = join(dataDir, fileName);
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const temp = `${path}.${randomBytes(6).toString('hex')}.tmp`;
+  writeFileSync(temp, JSON.stringify({ version: 1, reviews, updatedAt: new Date().toISOString() }, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+  renameSync(temp, path);
+}
+
+/** Every created review, oldest first. */
+export function listCreatedReviewRecords(): CreatedReviewRecord[] {
+  return readRecords();
+}
+
+export function findCreatedReviewRecord(id: string): CreatedReviewRecord | undefined {
+  return readRecords().find((review) => review.id === id);
+}
+
+export function insertCreatedReview(record: CreatedReviewRecord): void {
+  writeRecords([...readRecords(), record]);
+}
+
+/** Returns the updated record, or undefined when no review has this id. */
+export function updateCreatedReview(id: string, patch: Partial<CreatedReviewRecord>): CreatedReviewRecord | undefined {
+  const reviews = readRecords();
+  const index = reviews.findIndex((review) => review.id === id);
+  if (index === -1) return undefined;
+  const updated = { ...reviews[index], ...patch };
+  reviews[index] = updated;
+  writeRecords(reviews);
+  return updated;
+}

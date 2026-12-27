@@ -799,9 +799,18 @@ export interface ReviewCheckFacts {
   summary: string;
 }
 
-export function reviewCheckFacts(review: Pick<StoredReview, 'verdict' | 'findings' | 'outsideDiff'>): ReviewCheckFacts {
+export function reviewCheckFacts(review: Pick<StoredReview, 'verdict' | 'findings' | 'outsideDiff'> & Partial<Pick<StoredReview, 'confidence' | 'summarySettings'>>): ReviewCheckFacts {
   const all = [...review.findings, ...review.outsideDiff];
   const highest = [...all].sort((a, b) => severityRank[a.severity] - severityRank[b.severity])[0]?.severity;
+  // A clean verdict still fails when the repository requires a higher confidence score (OUT-37).
+  const required = review.summarySettings?.requiredConfidenceScore ?? 0;
+  if (review.verdict === 'clean' && review.confidence !== undefined && review.confidence < required) {
+    return {
+      conclusion: 'failure',
+      title: `OpenGreptile: confidence ${review.confidence}/5 is below the required ${required}/5`,
+      summary: 'No actionable regressions were found, but this repository requires a higher confidence score to pass.',
+    };
+  }
   if (review.verdict === 'clean') {
     return {
       conclusion: 'success',
@@ -1116,9 +1125,10 @@ export async function publishReviewWith(
       : body;
     const { data } = await client.createReview({
       ...params(job), commit_id: job.head, event: 'COMMENT', body: reviewBody,
-      comments: anchored.result.findings.map((finding) => ({
+      // `updateSummaryOnly` publishes the summary without inline comments (OUT-25).
+      comments: settings.updateSummaryOnly ? [] : anchored.result.findings.map((finding) => ({
         path: finding.path, line: finding.line, side: finding.side,
-        body: renderFindingComment(finding, anchored.patches.get(finding.path)),
+        body: renderFindingComment(finding, anchored.patches.get(finding.path), settings.commentHeader),
       })),
     });
     recordPublication(key, data.id);

@@ -16,6 +16,11 @@ export interface SummarySectionSettings {
   enabled: boolean;
   /** Collapsed by default. A section that is enabled but collapsed still renders. */
   collapsed: boolean;
+  /**
+   * Whether the section sits in a details block. Unset keeps the section's own
+   * default: text, findings and diagram always do; confidence only when collapsed.
+   */
+  collapsible?: boolean;
 }
 
 export type SummaryTarget = "review" | "description" | "both";
@@ -25,6 +30,14 @@ export interface SummarySettings {
   target: SummaryTarget;
   /** Embed the badge image in the summary when a public badge URL is configured. */
   badge: boolean;
+  /** Greptile hideFooter: drops the trailing reviews, commit and files-reviewed lines. */
+  hideFooter?: boolean;
+  /** Greptile updateSummaryOnly: post the review without inline comments. Unset posts them. */
+  updateSummaryOnly?: boolean;
+  /** Greptile commentHeader: text placed above each inline finding comment. */
+  commentHeader?: string;
+  /** Greptile requiredConfidenceScore (0-5): the score a review needs to pass. Unset or 0 requires none. */
+  requiredConfidenceScore?: number;
 }
 
 export function defaultSummarySettings(): SummarySettings {
@@ -107,6 +120,12 @@ function details(title: string, body: string, collapsed: boolean) {
   return `<details${collapsed ? "" : " open"}>\n<summary>${title}</summary>\n\n${body}\n\n</details>`;
 }
 
+/** A section in a details block, or a plain heading and body. Unset `collapsible` keeps the section's own default: confidence wraps only when collapsed. */
+function sectionBlock(id: SummarySectionId, title: string, body: string, section: SummarySectionSettings) {
+  const wrapped = section.collapsible ?? (id === "confidence" ? section.collapsed : true);
+  return wrapped ? details(title, body, section.collapsed) : `${title}\n\n${body}`;
+}
+
 function fencedMarkdown(language: string, body: string) {
   const fence = fenceFor(body);
   return `${fence}${language}\n${body}\n${fence}`;
@@ -173,7 +192,7 @@ function promptToFixBlock(finding: InlineFinding) {
  * A single-line suggestion on a changed RIGHT line becomes one-click fixable;
  * a multi-line suggestion, a deletion, or a line outside the diff stays text.
  */
-export function renderFindingComment(finding: InlineFinding, patch?: string) {
+export function renderFindingComment(finding: InlineFinding, patch?: string, commentHeader?: string) {
   const header = `**${finding.severity} · ${githubText(finding.title)}**`;
   const parts = [header, githubText(finding.body)];
   if (finding.suggestion) {
@@ -185,7 +204,8 @@ export function renderFindingComment(finding: InlineFinding, patch?: string) {
     parts.push(block ?? `**Suggested fix**\n\n${githubText(finding.suggestion)}`);
   }
   parts.push(promptToFixBlock(finding));
-  return parts.join("\n\n");
+  const heading = commentHeader?.trim();
+  return (heading ? [heading, ...parts] : parts).join("\n\n");
 }
 
 const diagramStart = /^(?:sequenceDiagram|flowchart|graph)\b/;
@@ -301,13 +321,13 @@ export function renderSummary(
   if (badge) lines.push(badge);
 
   if (settings.sections.text.enabled) {
-    lines.push(details("<h3>OpenGreptile Summary</h3>", githubText(review.summary), settings.sections.text.collapsed));
+    lines.push(sectionBlock("text", "<h3>OpenGreptile Summary</h3>", githubText(review.summary), settings.sections.text));
   }
 
   if (settings.sections.confidence.enabled) {
     const heading = `<h3>Confidence Score: ${review.confidence}/5</h3>`;
     const note = `${scoreVerdict(review.confidence)}\n\n${verdictSentence(review.verdict)}`;
-    lines.push(settings.sections.confidence.collapsed ? details(heading, note, true) : `${heading}\n\n${note}`);
+    lines.push(sectionBlock("confidence", heading, note, settings.sections.confidence));
   }
 
   if (settings.sections.findings.enabled) {
@@ -337,7 +357,7 @@ export function renderSummary(
         ...(finding.suggestion ? [`  **Suggested fix:** ${githubText(finding.suggestion)}`] : []),
       ].join("\n")).join("\n"));
     }
-    lines.push(details("<h3>Important Files Changed</h3>", blocks.join("\n\n"), settings.sections.findings.collapsed));
+    lines.push(sectionBlock("findings", "<h3>Important Files Changed</h3>", blocks.join("\n\n"), settings.sections.findings));
   }
 
   if (settings.sections.diagram.enabled) {
@@ -346,7 +366,7 @@ export function renderSummary(
       const body = diagram.kind === "mermaid"
         ? "```mermaid\n" + diagram.source + "\n```"
         : "The diagram could not be rendered safely. Showing its source:\n\n" + fenceFor(diagram.source) + "text\n" + diagram.source + "\n" + fenceFor(diagram.source);
-      lines.push(details("<h3>Sequence Diagram</h3>", body, settings.sections.diagram.collapsed));
+      lines.push(sectionBlock("diagram", "<h3>Sequence Diagram</h3>", body, settings.sections.diagram));
     }
   }
 
@@ -358,7 +378,7 @@ export function renderSummary(
     lines.push(`### CI at review time\n\n${review.checks.slice(0, 6).map((item) =>
       `- [${githubText(item.name)}](<${item.url}>) · ${githubText(item.conclusion ?? item.status)}`).join("\n")}`);
   }
-  if (review.reviews !== undefined || review.commit) {
+  if (!settings.hideFooter && (review.reviews !== undefined || review.commit)) {
     const parts: string[] = [];
     if (review.reviews !== undefined) parts.push(`Reviews (${review.reviews})`);
     if (review.commit) {
@@ -367,7 +387,7 @@ export function renderSummary(
     }
     lines.push(`<sub>${parts.join(" · ")}</sub>`);
   }
-  lines.push(`<sub>Files reviewed: ${review.filesReviewed}${all.length ? ` · Findings: ${all.length}` : ""}</sub>`);
+  if (!settings.hideFooter) lines.push(`<sub>Files reviewed: ${review.filesReviewed}${all.length ? ` · Findings: ${all.length}` : ""}</sub>`);
   return lines.filter(Boolean).join("\n\n").slice(0, 60_000);
 }
 

@@ -222,7 +222,7 @@ describe('API v1 custom rules', () => {
 
     const found = await call(port, 'GET', `/v1/custom-rules/${rule.id}`, { headers: bearer(secret) });
     expect(found.status).toBe(200);
-    expect(found.json).toMatchObject({ id: rule.id, type: 'CUSTOM_INSTRUCTION', body: 'Prefer early returns', status: 'ACTIVE', scopes: {}, namespaceId: 'ns-1', parentId: null, childCount: 0, greptileGenerated: false });
+    expect(found.json).toMatchObject({ id: rule.id, type: 'CUSTOM_INSTRUCTION', body: 'Prefer early returns', status: 'ACTIVE', scopes: {}, namespaceId: 'ns-1', parentId: null, childCount: 0, openGreptileGenerated: false });
 
     const missing = await call(port, 'GET', `/v1/custom-rules/${randomUUID()}`, { headers: bearer(secret) });
     expect(missing.status).toBe(404);
@@ -334,7 +334,7 @@ describe('API v1 custom rules', () => {
     const secret = newSecret();
     const res = await post(port, secret, { body: 'Prefer early returns' });
     expect(res.status).toBe(201);
-    expect(res.json).toMatchObject({ type: 'CUSTOM_INSTRUCTION', body: 'Prefer early returns', status: 'ACTIVE', scopes: {}, namespaceId: null, parentId: null, childCount: 0, greptileGenerated: false });
+    expect(res.json).toMatchObject({ type: 'CUSTOM_INSTRUCTION', body: 'Prefer early returns', status: 'ACTIVE', scopes: {}, namespaceId: null, parentId: null, childCount: 0, openGreptileGenerated: false });
     expect(typeof res.json.id).toBe('string');
 
     expect((await post(port, secret, { body: 'Draft', status: 'SUGGESTED' })).json.status).toBe('SUGGESTED');

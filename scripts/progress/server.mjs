@@ -10,7 +10,7 @@
 // spawned, no process or git state is polled, and no other repository file is exposed.
 //
 // The visual-proof gallery adds two fixed, read-only views: /api/proofs describes exactly
-// eight curated files under `.data/parity-progress/evidence/`, and /evidence/<id> serves one
+// five curated walkthrough videos under `.data/parity-progress/evidence/`, and /evidence/<id> serves one
 // of them. Both are allowlists: a request id is a map key, never a path, so traversal,
 // directory listing and any unlisted file (or a symlink) answer 404. No environment value,
 // directory scan or user-supplied path reaches either route.
@@ -51,68 +51,44 @@ const DEFAULT_EVIDENCE_DIR = ".data/parity-progress/evidence";
 // the path, appears in URLs and in the manifest.
 const PROOF_ASSETS = [
   {
-    id: "real-model-recording",
-    file: "journey-recording-real-model-v2.webm",
+    id: "review",
+    file: "walkthrough-review.webm",
     mediaType: "video/webm",
     kind: "video",
-    title: "Configured real-model Flowcheck recording",
-    description: "OpenCode / DeepSeek V4.1 Flash planned and checked this actual Docker/browser run on a built v2 snapshot. Seek near 1:42 for Saved OpenGreptile. Local Git fixture; no GitHub publication.",
+    title: "Reading a review",
+    description: "Inbox, overview, findings, diff, tour and chat on the demo dashboard.",
   },
   {
-    id: "egress-boundary",
-    file: "egress-allowed-browser.png",
-    mediaType: "image/png",
-    kind: "image",
-    title: "Actual isolated-egress browser proof",
-    description: "The allowed page reached through the managed proxy. The accompanying local Docker proof also verified direct bypass blocked, unlisted HTTP/CONNECT denied, and owned resources removed.",
-  },
-  {
-    id: "configuration-phone",
-    file: "shots/configuration/page-flowcheck-tab-configuration-repo-northstar-2fbilling-375.png",
-    mediaType: "image/png",
-    kind: "image",
-    title: "Configuration tab, phone — 375 px",
-    description: "Flowcheck configuration tab for the Northstar billing fixture, captured from the local dashboard.",
-  },
-  {
-    id: "environments-desktop",
-    file: "shots/environments/page-flowcheck-tab-environments-repo-northstar-2fbilling-1440.png",
-    mediaType: "image/png",
-    kind: "image",
-    title: "Environments tab, desktop — 1440 px",
-    description: "Flowcheck environments tab for the Northstar billing fixture, captured from the local dashboard.",
-  },
-  {
-    id: "flows-phone",
-    file: "shots/flows/page-flowcheck-tab-flows-repo-northstar-2fbilling-375.png",
-    mediaType: "image/png",
-    kind: "image",
-    title: "Flows tab, phone — 375 px",
-    description: "Flowcheck flows tab for the Northstar billing fixture, captured from the local dashboard.",
-  },
-  {
-    id: "settings-desktop",
-    file: "shots/settings/page-settings-1440.png",
-    mediaType: "image/png",
-    kind: "image",
-    title: "Settings page, desktop — 1440 px",
-    description: "Repository settings page, captured from the local dashboard.",
-  },
-  {
-    id: "run-viewer",
-    file: "flowcheck-viewer-latest.webp",
-    mediaType: "image/webp",
-    kind: "image",
-    title: "Flowcheck run viewer",
-    description: "Run viewer over the deterministic fixture journey, captured from the local dashboard.",
-  },
-  {
-    id: "journey-recording",
-    file: "journey-recording-driver-v1.webm",
+    id: "settings",
+    file: "walkthrough-settings.webm",
     mediaType: "video/webm",
     kind: "video",
-    title: "Recorded fixture journey",
-    description: "Short WebM recording of the fixture journey in a real browser. Deterministic protocol fixture, not a live-model benchmark.",
+    title: "Setting organization review rules",
+    description: "Choose strictness, skip filters and a custom rule, save, reload and see them persisted.",
+  },
+  {
+    id: "flowcheck",
+    file: "walkthrough-flowcheck.webm",
+    mediaType: "video/webm",
+    kind: "video",
+    title: "Creating a Flowcheck flow",
+    description: "Write a user journey, save it, then visit its configuration and sandbox tabs.",
+  },
+  {
+    id: "api",
+    file: "walkthrough-api.webm",
+    mediaType: "video/webm",
+    kind: "video",
+    title: "API keys, /v1 and /mcp",
+    description: "Create a key in Settings, then call the running worker with it: real requests and responses.",
+  },
+  {
+    id: "cli",
+    file: "walkthrough-cli.webm",
+    mediaType: "video/webm",
+    kind: "video",
+    title: "The opengreptile command",
+    description: "Sign in and review a local branch. Real CLI output against a stand-in model that returns one fixed review.",
   },
 ];
 const PROOF_BY_ID = new Map(PROOF_ASSETS.map((asset) => [asset.id, asset]));
@@ -365,8 +341,8 @@ export function createProgressServer(options = {}) {
     const available = assets.filter((asset) => asset.available).length;
     return {
       generatedAt: new Date().toISOString(),
-      source: "curated local Flowcheck execution captures",
-      note: "Observed dashboard, sandbox network, deterministic-fixture and configured-model captures. Not production or GitHub publication certification.",
+      source: "walkthroughs recorded by scripts/progress/record.mjs",
+      note: "Recorded against a demo worker with demo data. Not production or GitHub publication certification.",
       summary: { total: assets.length, available, unavailable: assets.length - available },
       assets,
     };

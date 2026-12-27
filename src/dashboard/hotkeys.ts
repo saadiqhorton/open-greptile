@@ -11,7 +11,7 @@ export type ShortcutRow = { keys: string; label: string };
 
 /** Where the keyboard is: which page is open, whether a review is open, and whether the chat question box has focus. */
 export type ShortcutContext = {
-  page: "reviews" | "flowcheck" | "settings" | "setup";
+  page: "reviews" | "flowcheck" | "analytics" | "settings" | "setup";
   reviewOpen: boolean;
   chatFocused: boolean;
 };

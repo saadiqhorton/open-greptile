@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { MatchedFilter, PullRequestFacts } from '../review/filters.ts';
 import type { ReviewResult } from '../review/types.ts';
 import type { Job } from './types.ts';
+import type { FlowcheckHookResult } from './flowcheck-hook.ts';
 
 /** Risk levels, lowest first. `critical` is the default ceiling, which caps nothing. */
 export const riskLevels = ['low', 'medium', 'high', 'critical'] as const;
@@ -74,6 +75,20 @@ export type WithholdReason =
 export type AutoApprovalDecision =
   | { approve: true; input: AutoApprovalInput }
   | { approve: false; reason: WithholdReason; input: AutoApprovalInput };
+
+/**
+ * Flowcheck gate (FLOW-1). When the repository's `autoApprove` run setting is on, approval waits for
+ * the Flowcheck result and proceeds only on a `passed` run; any other outcome, or no result at all,
+ * withholds it by disabling this decision's policy. When the setting is off the run is ignored.
+ */
+export function gateApprovalOnFlowcheck<Policy extends AutoApprovePolicy>(
+  policy: Policy | undefined,
+  flowcheckAutoApprove: boolean,
+  status: FlowcheckHookResult['flowcheckStatus'] | undefined,
+): Policy | { enabled: false; riskCeiling?: RiskLevel } | undefined {
+  if (!flowcheckAutoApprove) return policy;
+  return status === 'passed' ? policy : { ...policy, enabled: false };
+}
 
 /** Pure decision (APPR-2, 4, 5, 6, 7, 9, 13, 18). The first failing rule decides. */
 export function decideAutoApproval(input: AutoApprovalInput): AutoApprovalDecision {

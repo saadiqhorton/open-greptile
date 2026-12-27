@@ -7,6 +7,7 @@ import { loadReview } from './store.ts';
 import { createMcpServer } from './mcp-server.ts';
 import { catalogTools } from './mcp-tools/catalog.ts';
 import { reviewTools } from './mcp-tools/reviews.ts';
+import { settingsTools } from './mcp-tools/settings.ts';
 import type { McpDeps, McpTool } from './mcp-tools/types.ts';
 
 const deps: McpDeps = {
@@ -35,5 +36,5 @@ const localTools: McpTool[] = [
   },
 ];
 
-const server = createMcpServer([...localTools, ...reviewTools(deps), ...catalogTools(deps)]);
+const server = createMcpServer([...localTools, ...reviewTools(deps), ...catalogTools(deps), ...settingsTools(deps)]);
 await server.connect(new StdioServerTransport());

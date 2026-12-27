@@ -735,7 +735,7 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
   .workspace[data-page="settings"] .workspace-body, .workspace[data-page="setup"] .workspace-body { padding: 12px; }
   .top-bar { position: sticky; z-index: 10; top: 0; padding: 0 12px; background: var(--canvas); }
   .top-bar .crumb-sep, .top-bar .crumb-current { display: none; }
-  .top-links { display: flex; gap: 14px; }
+  .top-links { display: flex; gap: 14px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
   .top-links button { height: 40px; padding: 0; border: 0; border-bottom: 1px solid transparent; color: var(--text-3); background: transparent; font-weight: 500; }
   .top-links button[aria-current] { border-bottom-color: var(--text); color: var(--text); }
   .top-bar .top-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }

@@ -13,10 +13,10 @@ beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'opengreptile-gallery-range-'));
   const evidence = join(root, '.data/parity-progress/evidence');
   await mkdir(evidence, { recursive: true });
-  await writeFile(join(evidence, 'journey-recording-real-model-v2.webm'), bytes);
+  await writeFile(join(evidence, 'walkthrough-review.webm'), bytes);
   app = createProgressServer({ root, port: 0 });
   const address = await app.start();
-  url = `http://127.0.0.1:${address.port}/evidence/real-model-recording`;
+  url = `http://127.0.0.1:${address.port}/evidence/review`;
 });
 
 afterEach(async () => {

@@ -17,6 +17,8 @@ import { recordReviewTimings, stageTimer } from './timings.ts';
 import { badgeFacts } from './badge.ts';
 import { runFlowcheckForJob, type FlowcheckHookResult } from './flowcheck-hook.ts';
 import { getFlowcheckService } from './flowcheck-service.ts';
+import { gateApprovalOnFlowcheck } from './auto-approve.ts';
+import { resolveRunSettings } from '../flowcheck/run-settings.ts';
 import { keywordIndexPath, semanticRetriever, snapshotKey, updateSemanticIndex } from './semantic.ts';
 import { ReviewEngineError, reviewPreflight, runReview } from '../review/index.ts';
 import { severityCounts as countSeverities } from '../review/severity.ts';
@@ -385,8 +387,6 @@ export async function processJob(job: Job) {
     // A clean automatic review posts no inline review, so nothing has published a
     // check run for this head yet (P2-02).
     if (publicationMode === 'automatic' && !findingCount && statusCheck) await reportReviewCheck(job, finalReview);
-    // Off unless the repository's trusted policy enables it, and never from a preview.
-    if (publicationMode === 'automatic' && finalReview.autoApprove?.enabled) await autoApproveReview(job, finalReview);
     if (reviewId !== undefined || publicationMode === 'automatic') timer.lap('publish');
     // Stage timings are worker data: Convex receives counts and codes only (P2-01).
     timer.timings.total = timer.elapsed();
@@ -406,6 +406,20 @@ export async function processJob(job: Job) {
       }, { signal: controller.signal, posting: publicationMode === 'automatic' });
     } catch (error) {
       console.error(`Flowcheck for ${label} failed; the review is unaffected: ${redact(errorDetail(error))}`);
+    }
+    // Off unless the repository's trusted policy enables it, and never from a preview.
+    if (publicationMode === 'automatic' && finalReview.autoApprove?.enabled) {
+      // FLOW-1: with the repository's Flowcheck autoApprove setting on, only a passed run approves.
+      // Fails closed: an unreadable setting waits for a passed run too.
+      let gated = true;
+      try {
+        const { settings } = getFlowcheckService();
+        gated = resolveRunSettings(settings.getOverrides('*'), settings.getOverrides(`${job.owner}/${job.repo}`)).settings.autoApprove;
+      } catch (error) {
+        console.warn(`Flowcheck settings for ${label} could not be read: ${redact(errorDetail(error))}`);
+      }
+      const policy = gateApprovalOnFlowcheck(finalReview.autoApprove, gated, flowcheck?.flowcheckStatus);
+      if (policy?.enabled) await autoApproveReview(job, { ...finalReview, autoApprove: policy });
     }
     await request('finish', {
       ...lease, status: 'completed', findingCount, severityCounts, reviewId,
