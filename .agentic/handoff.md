@@ -10,6 +10,16 @@ Read this first, then `.agentic/spec/parity-matrix.md`. No agents or watchers ar
 | Flowcheck must look and work like Greptile's runtime testing (TREX), screens and flows | **Partly.** Researched from public material; three design options drawn, **no pick yet**; only the pull request tab rebuilt, unverified. |
 | Continue the rest of parity | **Partly.** Small rows pushed; review tiers built but uncommitted and not fully verified. |
 
+## Update 2026-12-27 (second session)
+
+- **Committed and pushed** as 595bb87 on `feat/greptile-parity` (PR #32). The tree is clean. Full chain was green: `npm run check`, `npm run lint`, vitest (253 files, 2862 tests), quality gate, `npm run test:browser` (240), Docker smoke on port 4319.
+- **Orca browser works.** Run `tab list --json` (not `--worktree all`) and use `snapshot`, `click`, `goto`, `full-screenshot`; `exec` is not forwarded. The read-only walk of every Greptile screen is done: captures are in `.data/greptile-screens/` (git-ignored) with Haiku comparisons in `analysis/`.
+- **TREX is plan-gated for the owner.** Gated screens come from the public-docs research in `.data/flowcheck-research/`, not from the live walk.
+- **Tiers:** TIER-8, 9, 10, 13, 14, 18 to 22 and 25 are now `pass`. A configured NONE can no longer be turned on by a rule, and `autoMaxTier` is refused unless `defaultTier` is AUTO. Still todo: TIER-1 to 7, 11, 12, 15, 16, 17, 23, 24 (CLI `org.review.*` keys wait on an owner decision on key names; TIER-17 needs "refuse when saved rules are dashboard-only").
+- **Flowcheck design is waiting on the owner.** The real Flows area is a master-detail tree that matches none of the old options A to C. Three revised options are rendered in `.data/flowcheck-research/options2/` (a: Mirror, b: Mirror plus evidence, c: Keep our layout). Recommendation: Option 2 (b). Do not rebuild the Flowcheck screens until the owner picks.
+- **Needs the owner:** apply the CI label `agent-approved-test-changes` (this commit edits protected tests), pick the Flowcheck option, and rule on the open decisions below. Never merge before Greptile 5/5.
+- Haiku analysts were wrong at least once (TIER map said API/MCP lacked `autoMaxTier` and `tierRules`). Verify before acting.
+
 ## Repository and PR state
 
 - Branch `feat/greptile-parity`, PR [#32](https://github.com/saadiqhorton/open-greptile/pull/32), open, mergeable, **not merged**.
