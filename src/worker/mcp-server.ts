@@ -3,10 +3,9 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js';
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
-import { z } from 'zod';
 import { requirePermission, verifyApiKey, type ApiKeyRecord } from './api-v1/keys.ts';
 import { ApiProblem } from './api-v1/problem.ts';
-import { McpToolError, type McpTool } from './mcp-tools/types.ts';
+import { inputSchemaOf, McpToolError, type McpTool } from './mcp-tools/types.ts';
 
 const serverName = 'open-greptile-worker';
 const serverVersion = '0.1.0';
@@ -46,7 +45,7 @@ export function createMcpServer(tools: McpTool[]): Server {
     tools: tools.map((tool) => ({
       name: tool.name,
       description: tool.description,
-      inputSchema: toJsonSchemaCompat(z.object(tool.input)),
+      inputSchema: toJsonSchemaCompat(inputSchemaOf(tool)),
       annotations: { readOnlyHint: tool.readOnly },
     })),
   }));
@@ -54,7 +53,7 @@ export function createMcpServer(tools: McpTool[]): Server {
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const tool = byName.get(request.params.name);
     if (!tool) throw new McpError(ErrorCode.InvalidParams, `Unknown tool: ${request.params.name}`);
-    const parsed = z.object(tool.input).safeParse(request.params.arguments ?? {});
+    const parsed = inputSchemaOf(tool).safeParse(request.params.arguments ?? {});
     if (!parsed.success) {
       const detail = parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ');
       throw new McpError(ErrorCode.InvalidParams, `Invalid arguments for ${tool.name}: ${detail}`);

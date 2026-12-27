@@ -10,7 +10,8 @@ const runKey = (job: Job) => `${job.id}:${job.generation}`;
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 100;
 const MAX_QUERY_LENGTH = 200;
-const MAX_SEARCH_MATCHES = 100;
+const DEFAULT_SEARCH_LIMIT = 10;
+const MAX_SEARCH_LIMIT = 50;
 
 /** The worker records jobs as `filtered` when a filter skipped them; that is what SKIPPED means here. */
 const STATUS_BY_FILTER = { COMPLETED: 'completed', FAILED: 'failed', SKIPPED: 'filtered' } as const;
@@ -119,7 +120,7 @@ function summarize(candidates: Candidate[]) {
 function searchOpengreptileComments(deps: McpDeps): McpTool {
   return {
     name: 'search_opengreptile_comments',
-    description: 'Search the text of OpenGreptile review findings across every repository this worker has reviewed. Filters: filePath, hasSuggestion, addressed, createdAfter (ISO 8601). Addressed findings are hidden unless includeAddressed is true or addressed is set. A summary counts every finding that matches the query and the filters, and is omitted when none matches.',
+    description: 'Search the text of OpenGreptile review findings across every repository this worker has reviewed. Filters: filePath, hasSuggestion, addressed, createdAfter (ISO 8601). limit (1-50, default 10) caps the matches returned. Addressed findings are hidden unless includeAddressed is true or addressed is set. A summary counts every finding that matches the query and the filters, and is omitted when none matches.',
     input: {
       query: z.string().min(1).max(MAX_QUERY_LENGTH),
       filePath: z.string().min(1).max(512).optional(),
@@ -127,6 +128,7 @@ function searchOpengreptileComments(deps: McpDeps): McpTool {
       addressed: z.boolean().optional(),
       includeAddressed: z.boolean().default(false),
       createdAfter: z.iso.datetime().optional(),
+      limit: z.number().int().min(1).max(MAX_SEARCH_LIMIT).default(DEFAULT_SEARCH_LIMIT),
     },
     readOnly: true,
     handler: async (args) => {
@@ -199,8 +201,9 @@ function searchOpengreptileComments(deps: McpDeps): McpTool {
       const visible = candidates.filter((candidate) => (addressedOnly === undefined
         ? includeAddressed || !candidate.addressed
         : candidate.addressed === addressedOnly));
-      const matches = visible.slice(0, MAX_SEARCH_MATCHES).map((candidate) => candidate.match);
-      const truncated = visible.length > MAX_SEARCH_MATCHES;
+      const limit = args.limit as number;
+      const matches = visible.slice(0, limit).map((candidate) => candidate.match);
+      const truncated = visible.length > limit;
       if (candidates.length === 0) return { matches, truncated };
       return { matches, truncated, summary: summarize(candidates) };
     },

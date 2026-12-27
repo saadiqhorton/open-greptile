@@ -85,8 +85,11 @@ export async function reviewPreflight(options: {
   return match && filterReason(match);
 }
 
-export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
+export async function runReview(options: ReviewOptions & { include?: readonly string[] }): Promise<ReviewResult> {
   const repository = new Repository(options.repositoryPath, options.signal);
+  // CLI --include names changed files that the sensitive-path filter would otherwise hold back.
+  const included = new Set(options.include ?? []);
+  const reviewablePath = (path: string) => included.has(path) || sourceAllowed(path);
   const [base, head] = await Promise.all([repository.resolve(options.base), repository.resolve(options.head)]);
   const policyRef = options.policyRef ? await repository.resolve(options.policyRef) : base;
   const [changes, baseTree, headTree, policyTree] = await Promise.all([
@@ -97,14 +100,14 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
   const policy = new ReviewPolicy();
   await policy.load(repository, rulesTree, options.settingsDefaults);
   const knowledgeOverview = trackedOverview(head, [...headTree.keys()]
-    .filter((path) => sourceAllowed(path) && policy.allowed(path)));
+    .filter((path) => reviewablePath(path) && policy.allowed(path)));
   if (options.durable && options.provider.kind === "openai-compatible") {
     const { investigateChanges } = await import("./durable-review.ts");
     const result = await investigateChanges({
       run: options.durable, options, repository, base, head, policyRef, policy, changes, baseTree, headTree, rulesTree,
     });
     const verified = verifyResult(
-      result.inspectedPatches, result.snippets, result.response, policy, 0, 0, options.extras === true, result.summarySettings,
+      result.inspectedPatches, result.snippets, result.response, policy, 0, 0, options.extras === true, result.summarySettings, reviewablePath,
     );
     return {
       ...verified,
@@ -127,7 +130,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
   for (const file of changes) {
     if (!policy.allowed(file.path) || !policy.allowed(file.basePath)) continue;
     const size = Math.max(baseTree.get(file.basePath)?.size ?? 0, headTree.get(file.path)?.size ?? 0);
-    if (!sourceAllowed(file.path) || !sourceAllowed(file.basePath)) {
+    if (!reviewablePath(file.path) || !reviewablePath(file.basePath)) {
       skipped++;
       continue;
     }
@@ -337,7 +340,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
   options.record?.("model", performance.now() - modelStarted);
 
   return {
-    ...verifyResult(patches, snippets, result, policy, skipped, skippedLines, options.extras === true, summarySettings),
+    ...verifyResult(patches, snippets, result, policy, skipped, skippedLines, options.extras === true, summarySettings, reviewablePath),
     // Every touched directory has a say, including through ignored files and old rename paths (APPR-15).
     autoApprove: policy.autoApprove(changes.flatMap(({ path, basePath }) => [path, basePath])),
     knowledgeOverview,
@@ -549,6 +552,7 @@ function verifyResult(
   skippedLines: number,
   extras: boolean,
   summarySettings = defaultSummarySettings(),
+  reviewablePath: (path: string) => boolean = sourceAllowed,
 ): ReviewResult {
   const findings: InlineFinding[] = [];
   const outsideDiff: Finding[] = [];
@@ -560,7 +564,7 @@ function verifyResult(
   for (const finding of sorted) {
     if (findings.length + outsideDiff.length >= 5) break;
     if (!finding.title.trim() || !finding.body.trim()) continue;
-    if (!sourceAllowed(finding.path) || finding.line <= 0 || !finding.evidence.trim()) {
+    if (!reviewablePath(finding.path) || finding.line <= 0 || !finding.evidence.trim()) {
       rejected++;
       continue;
     }

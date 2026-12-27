@@ -169,7 +169,7 @@ describe('search_opengreptile_comments', () => {
     expect(await tool.handler(parsed(tool, { query: 'no-such-phrase-xyz' }))).toEqual({ matches: [], truncated: false });
   });
 
-  it('caps the result at 100 matches and reports truncation', async () => {
+  it('MCP-63 returns 10 matches by default, takes a limit up to 50 and reports truncation', async () => {
     const many = Array.from({ length: 105 }, (_, index) => finding(`src/f${index}.ts`, `Repeated note ${index}`, 'needle body'));
     const bulk = job({ id: 'job-bulk', number: 9, createdAt: 9_000 });
     saveReview(runKey(bulk), review(many), { repo: 'acme/widgets', number: 9 });
@@ -178,8 +178,11 @@ describe('search_opengreptile_comments', () => {
       'search_opengreptile_comments',
     );
     const result = await tool.handler(parsed(tool, { query: 'needle' })) as { matches: unknown[]; truncated: boolean };
-    expect(result.matches).toHaveLength(100);
+    expect(result.matches).toHaveLength(10);
     expect(result.truncated).toBe(true);
+    const widest = await tool.handler(parsed(tool, { query: 'needle', limit: 50 })) as { matches: unknown[] };
+    expect(widest.matches).toHaveLength(50);
+    expect(() => parsed(tool, { query: 'needle', limit: 51 })).toThrow();
   });
 
   it('rejects an empty query', () => {

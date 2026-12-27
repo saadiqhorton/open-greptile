@@ -8,7 +8,7 @@ export function changedPathsBetween(repositoryPath: string, base: string, head: 
   return output.split('\0').filter((path) => path !== '');
 }
 
-/** CLI-132: changed paths the review engine never reads because they look like secrets. */
-export function heldBackSensitivePaths(paths: string[]): string[] {
-  return paths.filter((path) => !sourceAllowed(path));
+/** CLI-132: changed paths the review engine never reads because they look like secrets. `--include` names are sent, so they are not held back. */
+export function heldBackSensitivePaths(paths: string[], include: readonly string[] = []): string[] {
+  return paths.filter((path) => !include.includes(path) && !sourceAllowed(path));
 }

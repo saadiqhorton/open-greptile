@@ -22,7 +22,7 @@ import { restReviewOf } from './cli/rest-review.ts';
 // Exit codes: 0 = review completed, 1 = review failed or incomplete, 2 = usage error.
 const EXIT_INCOMPLETE = 1;
 const EXIT_USAGE = 2;
-const reviewUsage = 'Usage: npm run review -- --base <ref> [-b, --target-branch <ref>] [--head <branch>] [--repo .] [--instructions <text>] [--json | --agent | --text] [--color | --no-color] [--context 0-60] [--layout comments|diff] [--width 40-240] [--extras] [--durable-preview [--durable-generation 1]]\nCommands:\n  review get <ID> [--json | --agent | --text] [--layout comments|diff] [--context 0-60] [--width 40-240] [--color | --no-color]\n  review list [--status S] [--repository-id ID] [--cursor C] [--json]\n  review status [--commit SHA] [--repo PATH] [--json]\n  findings list --review-id ID [--cursor C] [--json]\n  rules [list|get|create|update|delete] [--json] [-n|--dry-run]\n  settings list|get|set|unset|path [--json] | settings repositories list|get\n  login [--api-key] | logout | whoami | --version';
+const reviewUsage = 'Usage: npm run review -- --base <ref> [-b, --target-branch <ref>] [--head <branch>] [--repo .] [--include <paths...>] [--instructions <text>] [--json | --agent | --text] [--color | --no-color] [--context 0-60] [--layout comments|diff] [--width 40-240] [--extras] [--durable-preview [--durable-generation 1]]\nCommands:\n  review get <ID> [--json | --agent | --text] [--layout comments|diff] [--context 0-60] [--width 40-240] [--color | --no-color]\n  review list [--status S] [--repository-id ID] [--cursor C] [--json]\n  review status [--commit SHA] [--repo PATH] [--json]\n  findings list --review-id ID [--cursor C] [--json]\n  rules [list|get|create|update|delete] [--json] [-n|--dry-run]\n  settings list|get|set|unset|path [--json] | settings repositories list|get\n  login [--api-key] | logout | whoami | --version';
 
 const context: CliContext = {
   env: process.env,
@@ -94,10 +94,11 @@ async function review(argv: string[]): Promise<void> {
     process.exitCode = EXIT_USAGE;
     return;
   }
+  const { include, rest: reviewArgs } = takeIncludes(format.rest);
   let values;
   try {
     ({ values } = parseArgs({
-      args: format.rest,
+      args: reviewArgs,
       options: {
         base: { type: 'string' }, head: { type: 'string' },
         'target-branch': { type: 'string', short: 'b' }, instructions: { type: 'string' },
@@ -146,7 +147,7 @@ async function review(argv: string[]): Promise<void> {
       const headSha = sha(`refs/heads/${head}`);
       const mergeBase = execFileSync('git', ['merge-base', sha(base), headSha], { cwd: values.repo, encoding: 'utf8' }).trim();
       // CLI-132: changed files that look like secrets are never sent to the model; name them on stderr.
-      const held = heldBackSensitivePaths(changedPathsBetween(values.repo, mergeBase, headSha));
+      const held = heldBackSensitivePaths(changedPathsBetween(values.repo, mergeBase, headSha), include);
       if (held.length > 0) console.error(`Held back as sensitive, not sent to review: ${held.join(', ')}`);
       const provider = getProvider(defaultProvider);
       const durablePreview = values['durable-preview'] === true && defaultProvider === 'opencode' && process.env.OPENCODE_PLAN === 'go';
@@ -164,7 +165,7 @@ async function review(argv: string[]): Promise<void> {
             generation,
           },
         } : {}),
-        extras: values.extras,
+        extras: values.extras, include,
         ...(instructions !== undefined ? { settingsDefaults: [{ instructions }] } : {}),
         batchConcurrency: parseReviewBatchWorkers(process.env.REVIEW_BATCH_WORKERS),
         batchChars: parseReviewBatchChars(process.env.REVIEW_BATCH_CHARS),
@@ -181,4 +182,22 @@ async function review(argv: string[]): Promise<void> {
       process.exitCode = 1;
     }
   }
+}
+
+/** CLI-55: `--include <PATHS...>` takes each following value up to the next flag. */
+function takeIncludes(argv: string[]): { include: string[]; rest: string[] } {
+  const include: string[] = [];
+  const rest: string[] = [];
+  let collecting = false;
+  for (const arg of argv) {
+    if (arg === '--include') {
+      collecting = true;
+    } else if (collecting && !arg.startsWith('-')) {
+      include.push(arg);
+    } else {
+      collecting = false;
+      rest.push(arg);
+    }
+  }
+  return { include, rest };
 }

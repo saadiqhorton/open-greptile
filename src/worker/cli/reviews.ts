@@ -1,6 +1,7 @@
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { apiGet, git, githubRepoOf, printJson } from './remote.ts';
 import type { CliCommand, CliContext } from './context.ts';
+import { askForNextPage, nextPageCommand } from './paging.ts';
 import { formatReview, parseFormatFlags, type FormattableFinding, type FormattableReview } from './format.ts';
 import { readSettings, type SavedSettings } from './settings.ts';
 import { isSeverity } from '../../review/severity.ts';
@@ -138,7 +139,7 @@ async function reviewList(argv: string[], context: CliContext, cursorOverride?: 
   if (result.nextCursor !== null) {
     // CLI-84: a terminal asks for the next page; piped output keeps the hint on stderr.
     const answer = context.isTTY && context.stdinIsTTY !== false && context.ask ? await context.ask('More reviews available. Enter for next page, q to quit: ') : undefined;
-    if (answer === undefined) context.stderr(`More reviews available. Next page: opengreptile review list --cursor ${result.nextCursor}\n`);
+    if (answer === undefined) context.stderr(`More reviews available. Next page: ${nextPageCommand('opengreptile review list', argv)} --cursor ${result.nextCursor}\n`);
     else if (answer.trim().toLowerCase() !== 'q') return reviewList(argv, context, result.nextCursor);
   }
   return 0;
@@ -199,12 +200,17 @@ type Finding = { reviewId: string; filePath: string; lineStart: number | null; t
 /** `opengreptile findings list --review-id ID [--cursor C] [--json]`. */
 export const findingsCommand: CliCommand = async (argv, context) => {
   const [subcommand, ...rest] = argv;
-  const parsed = parse(rest, { json: { type: 'boolean' }, 'review-id': { type: 'string' }, cursor: { type: 'string' } });
-  if (subcommand !== 'list' || !parsed || parsed.positionals.length !== 0 || parsed.values['review-id'] === undefined) {
+  if (subcommand !== 'list') return usage(context, 'usage: opengreptile findings list --review-id ID [--cursor C] [--json]');
+  return findingsList(rest, context);
+};
+
+async function findingsList(argv: string[], context: CliContext, cursorOverride?: string): Promise<number> {
+  const parsed = parse(argv, { json: { type: 'boolean' }, 'review-id': { type: 'string' }, cursor: { type: 'string' } });
+  if (!parsed || parsed.positionals.length !== 0 || parsed.values['review-id'] === undefined) {
     return usage(context, 'usage: opengreptile findings list --review-id ID [--cursor C] [--json]');
   }
   const reviewId = parsed.values['review-id'];
-  const result = await apiGet(context, '/v1/findings', { reviewId, cursor: parsed.values.cursor });
+  const result = await apiGet(context, '/v1/findings', { reviewId, cursor: cursorOverride ?? parsed.values.cursor });
   if (!result.ok) {
     context.stderr(`${result.message}\n`);
     return 1;
@@ -217,6 +223,9 @@ export const findingsCommand: CliCommand = async (argv, context) => {
   for (const finding of page.items) {
     context.stdout(`${finding.severity ?? '-'}\t${finding.filePath}:${finding.lineStart ?? '-'}\t${finding.title}\n`);
   }
-  if (page.nextCursor !== null) context.stderr(`More findings available. Next page: opengreptile findings list --review-id ${reviewId} --cursor ${page.nextCursor}\n`);
+  // CLI-84: a terminal is asked for the next page; piped output keeps the hint on stderr.
+  if (page.nextCursor !== null && (await askForNextPage(context, 'findings', nextPageCommand('opengreptile findings list', argv), page.nextCursor))) {
+    return findingsList(argv, context, page.nextCursor);
+  }
   return 0;
-};
+}

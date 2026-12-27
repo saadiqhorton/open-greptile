@@ -56,6 +56,7 @@ function defineTool<S extends z.ZodRawShape>(spec: {
   input: S;
   readOnly: boolean;
   permission?: McpTool['permission'];
+  strictInput?: boolean;
   run: (args: z.infer<z.ZodObject<S>>) => unknown;
 }): McpTool {
   return {
@@ -64,6 +65,7 @@ function defineTool<S extends z.ZodRawShape>(spec: {
     input: spec.input,
     readOnly: spec.readOnly,
     ...(spec.permission === undefined ? {} : { permission: spec.permission }),
+    ...(spec.strictInput === undefined ? {} : { strictInput: spec.strictInput }),
     handler: async (args) => {
       try {
         return await spec.run(args as z.infer<z.ZodObject<S>>);
@@ -237,12 +239,14 @@ function repositoryTools(deps: McpDeps): McpTool[] {
     }),
     defineTool({
       name: 'list_repositories',
-      description: 'List repositories sorted by name. limit (1-100, default 20) and page (zero-based, default 0) paginate; nameContains filters names case-insensitively.',
+      description: 'List repositories sorted by name. limit (1-100, default 20) and page (zero-based, default 0) paginate; nameContains filters names case-insensitively. offset is not accepted.',
       input: {
         limit: z.number().int().min(1).max(100).default(20),
         page: z.number().int().min(0).default(0),
         nameContains: z.string().max(128).optional(),
       },
+      // Zod would drop an unknown key such as offset and answer the first page as if it had applied (MCP-54).
+      strictInput: true,
       readOnly: true,
       run: async (args) => {
         const wanted = args.nameContains?.toLowerCase();
