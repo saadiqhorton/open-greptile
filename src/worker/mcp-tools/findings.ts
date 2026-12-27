@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import { distinctRepositories, repositoryIdFor } from '../api-v1/routes.ts';
+import { findCreatedReview, findCreatedReviewFindings, listCreatedReviews } from '../api-v1/review-create.ts';
 import { loadReview } from '../store.ts';
-import type { Job } from '../types.ts';
+import { repoKey, type Job } from '../types.ts';
 import { McpToolError, type McpDeps, type McpTool } from './types.ts';
 
 // Same key as `runKey` in jobs.ts and reviews.ts; copied because importing jobs.ts loads the review engine.
@@ -53,29 +54,39 @@ function listFindings(deps: McpDeps): McpTool {
       }
 
       const jobs = await deps.jobs();
-      let selected: Job[];
+      let selected: Job[] = [];
+      // Reviews created over /v1 are not coordinator jobs; they are selected beside them.
+      const created: string[] = [];
       if (reviewId !== undefined) {
         const job = latestGeneration(jobs, reviewId);
-        if (!job) throw new McpToolError('not_found', 'No review has this reviewId.');
-        selected = [job];
+        if (job) selected = [job];
+        else if (findCreatedReview(reviewId)) created.push(reviewId);
+        else throw new McpToolError('not_found', 'No review has this reviewId.');
       } else {
         const repository = distinctRepositories(await deps.repositories()).find((entry) => repositoryIdFor(entry) === repositoryId);
         if (!repository) throw new McpToolError('not_found', 'No repository has this repositoryId.');
         const ids = new Set(jobs
-          .filter((job) => job.owner === repository.owner && job.repo === repository.repo && String(job.number) === mergeRequestKey)
+          .filter((job) => repoKey(job.owner, job.repo) === repoKey(repository.owner, repository.repo) && String(job.number) === mergeRequestKey)
           .map((job) => job.id));
         selected = [...ids].map((id) => latestGeneration(jobs, id)).filter((job): job is Job => job !== undefined);
+        created.push(...listCreatedReviews()
+          .filter((review) => review.repositoryId === repositoryId && String(review.number) === mergeRequestKey)
+          .map((review) => review.id));
       }
 
       const all: Array<Record<string, unknown>> = [];
-      for (const job of selected.sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id))) {
-        if (job.status !== 'completed') continue;
-        const review = loadReview(runKey(job));
+      const stored = [
+        ...selected.sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id))
+          .filter((job) => job.status === 'completed')
+          .map((job) => ({ id: job.id, review: loadReview(runKey(job)) })),
+        ...created.map((id) => ({ id, review: findCreatedReviewFindings(id) })),
+      ];
+      for (const { id, review } of stored) {
         if (!review) continue;
         for (const [kind, findings] of [['inline', review.findings], ['outside_diff', review.outsideDiff]] as const) {
           for (const finding of findings) {
             all.push({
-              reviewId: job.id,
+              reviewId: id,
               kind,
               path: finding.path,
               line: finding.line,
@@ -102,7 +113,11 @@ function getCodeReview(deps: McpDeps): McpTool {
     readOnly: true,
     handler: async (args) => {
       const job = latestGeneration(await deps.jobs(), args.id as string);
-      if (!job) throw new McpToolError('not_found', 'No review has this id.');
+      if (!job) {
+        const created = findCreatedReview(args.id as string);
+        if (!created) throw new McpToolError('not_found', 'No review has this id.');
+        return created.status === 'COMPLETED' ? { ...created, ...findCreatedReviewFindings(created.id) } : null;
+      }
       if (job.status !== 'completed') return null;
       const review = loadReview(runKey(job));
       if (!review) return null;

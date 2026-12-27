@@ -92,6 +92,12 @@ export function insertCreatedReview(record: CreatedReviewRecord): void {
   writeRecords([...readRecords(), record]);
 }
 
+/** Applies one patch to several records in a single write. */
+export function updateCreatedReviews(ids: ReadonlySet<string>, patch: Partial<CreatedReviewRecord>): void {
+  if (!ids.size) return;
+  writeRecords(readRecords().map((review) => (ids.has(review.id) ? { ...review, ...patch } : review)));
+}
+
 /** Returns the updated record, or undefined when no review has this id. */
 export function updateCreatedReview(id: string, patch: Partial<CreatedReviewRecord>): CreatedReviewRecord | undefined {
   const reviews = readRecords();

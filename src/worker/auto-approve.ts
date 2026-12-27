@@ -275,9 +275,9 @@ export async function readPull(client: AutoApproveClient, job: Pick<Job, 'owner'
   const params = { owner: job.owner, repo: job.repo, pull_number: job.number };
   const { data } = await client.getPull(params);
   const pathFilters = filterSetsOf(policy).some((filters) => (filters.includePaths?.length ?? 0) + (filters.excludePaths?.length ?? 0) > 0);
-  const paths = pathFilters && client.listFiles
-    ? (await client.listFiles(params)).flatMap((file) => [file.filename, file.previous_filename].filter((name): name is string => Boolean(name)))
-    : undefined;
+  // Unread paths withhold approval; a failed read must not stop an earlier approval being dismissed.
+  const files = pathFilters && client.listFiles ? await client.listFiles(params).catch(() => undefined) : undefined;
+  const paths = files?.flatMap((file) => [file.filename, file.previous_filename].filter((name): name is string => Boolean(name)));
   return {
     headSha: data.head?.sha,
     open: data.state === 'open',

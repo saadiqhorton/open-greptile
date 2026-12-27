@@ -262,11 +262,15 @@ async function reviewOnMention(
     const current = await currentPullLifecycle(command.installationId, command.owner, command.repo, command.number);
     if (current.state !== 'open') return;
     // The text after the keyword is stored for the review of this head only; comment text never reaches Convex.
+    // It is kept only once the coordinator accepts the request, so a rejected one cannot leak into a later rerun.
     // A bare mention passes an empty string, which clears instructions an earlier mention left unread.
-    onReviewInstructions?.({
-      owner: command.owner, repo: command.repo, number: command.number,
-      head: current.headSha, instructions: command.instructions ?? '',
-    });
+    const keepInstructions = (accepted: unknown) => {
+      if (accepted === false) return;
+      onReviewInstructions?.({
+        owner: command.owner, repo: command.repo, number: command.number,
+        head: current.headSha, instructions: command.instructions ?? '',
+      });
+    };
     // The coordinator keeps one job per head, so enqueueing a processed head does nothing: rerun it instead.
     const processed = (await listJobs()).find((job) => job.repositoryId === command.repositoryId &&
       job.number === command.number && job.head === current.headSha && job.commentId === undefined &&
@@ -274,17 +278,17 @@ async function reviewOnMention(
     if (processed) {
       // A rerun starts from a clean diagnostic slate, as the dashboard's rerun route does.
       clearFailureReason(processed.id);
-      await request('rerun', { id: processed.id });
+      keepInstructions(await request('rerun', { id: processed.id }));
       return;
     }
     const sourceAt = typeof current.updatedAt === 'string' ? Date.parse(current.updatedAt) : NaN;
     if (!Number.isFinite(sourceAt)) return;
-    await request('enqueue', {
+    keepInstructions(await request('enqueue', {
       installationId: command.installationId, repositoryId: command.repositoryId, owner: command.owner,
       repo: command.repo, number: command.number, head: current.headSha, sourceAt,
       // Without the flag a mention on a draft is rejected later as a stale revision.
       ...(current.draft === true ? { draft: true as const } : {}),
-    });
+    }));
   } catch (error) {
     console.warn(
       `The review of ${command.owner}/${command.repo}#${command.number} could not be requested from a mention ` +

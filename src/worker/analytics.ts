@@ -111,6 +111,8 @@ export function analyticsReport(jobs: Job[], query: Record<string, string | unde
   const to = parsed.to ?? utcDay(now.getTime());
   const from = parsed.from ?? (parsed.all ? earliestDay(jobs, to) : utcDay(Date.parse(`${to}T00:00:00Z`) - 29 * DAY_MS));
   if (from > to) throw new RangeError('from must not be after to');
+  // One bucket is built per day, so an unbounded range would allocate millions of them.
+  if (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`) > 3660 * DAY_MS) throw new RangeError('the range must not exceed 10 years');
 
   const repositoryFilter = parsed.repository && new Set(parsed.repository.map((value) => value.trim().toLowerCase()));
   const authorFilter = parsed.author && new Set(parsed.author.map((value) => value.trim().toLowerCase()));

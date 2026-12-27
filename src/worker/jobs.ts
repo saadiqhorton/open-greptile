@@ -10,7 +10,7 @@ import {
   listFindingStates, listFeedbackVotes, listPreferences, purgeReviewsBefore, reviewFeedback, saveBadge, saveFailureReason, saveFilterReason,
   saveFindingStates, saveOverview, savePreferences, priorReviewCount, saveReview, settingsFor, reviewDefaults,
   takeReviewTrigger,
-  takeReviewInstructions,
+  saveReviewInstructions, takeReviewInstructions,
 } from './store.ts';
 import { errorDetail, redact } from './redact.ts';
 import { activeRulesFor } from './api-v1/rules.ts';
@@ -267,6 +267,8 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
     console.error(`Review of ${label} stopped: its coordinator lease could not be renewed (${code}). Another claim will run it again.`);
     controller.abort();
   });
+  // Read once from the store, and put back if the coordinator will retry this run.
+  let instructions: string | undefined;
   try {
     const settings = settingsFor(job.owner, job.repo);
     const providerName = settings.provider ?? defaultProvider;
@@ -363,7 +365,7 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
     const feedback = reviewFeedback(job.owner, job.repo, previousDiscussion.feedback);
     const knowledge = notes ? [{ title: 'Maintainer notes', content: notes }] : [];
     if (feedback.length) knowledge.push({ title: 'Prior review feedback (up/down counts)', content: JSON.stringify(feedback) });
-    const instructions = takeReviewInstructions(job);
+    instructions = takeReviewInstructions(job);
     if (instructions) knowledge.unshift({ title: 'Review instructions', content: instructions });
     const stored = listPreferences(repository);
     const preferenceInput = { findings: listFindingStates(repository), feedback: listFeedbackVotes(job.owner, job.repo) };
@@ -541,6 +543,7 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
     const detail = redact(disposition.detail ?? '');
     const reason = `failed at ${progress.stage}: ${disposition.code}${detail && detail !== disposition.code ? ` — ${detail}` : ''}`;
     saveFailureReason(job.id, reason);
+    if (instructions && disposition.retry) saveReviewInstructions({ ...job, instructions });
     // The new head has no passing review, so an approval of an earlier one must not stand (APPR-8).
     if (disposition.code !== 'stale_revision' && progress.automatic && !job.commentId) {
       await settleApproval(job, label, undefined, undefined, { repositoryPath: '' }, controller.signal);

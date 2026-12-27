@@ -147,7 +147,10 @@ export function reviewRoutes(deps: { jobs: () => Promise<Job[]> }): ApiRoute[] {
       handler: async ({ params }) => {
         // Created reviews answer with Retry-After while they run, so clients poll at the documented interval.
         const created = findCreatedReview(params.id);
-        if (created) return { status: 200, body: created, headers: createdReviewHeaders(params.id) };
+        if (created) {
+          const body = { ...created, findings: findingsOf(created.id, findCreatedReviewFindings(created.id)) };
+          return { status: 200, body, headers: createdReviewHeaders(params.id) };
+        }
         const job = (await deps.jobs()).find((entry) => entry.id === params.id && !isCommentReply(entry));
         if (!job) throw new ApiProblem(404, 'not_found', 'Not found', 'No code review has this id.');
         // API-67: a job still queued or running answers with the same Retry-After a created review does.

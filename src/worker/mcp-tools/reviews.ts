@@ -122,7 +122,8 @@ function searchOpengreptileComments(deps: McpDeps): McpTool {
               break search;
             }
             matches.push({
-              jobId: job?.id ?? target.id,
+              // The coordinator id, whether or not the job is still listed.
+              jobId: job?.id ?? target.id.replace(/:\d+$/, ''),
               ...locate(target, job),
               kind,
               path: finding.path,

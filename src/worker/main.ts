@@ -17,7 +17,7 @@ import {
   clearFailureReason, deletePreference, deleteRepositoryData, getKnowledge, getOverview, getWorkerSetting, listFindingStates,
   listPreferences, loadBadge, loadFailureReason, loadFilterReason, isDurablePreview, loadReview, savePreferences, saveSettings,
   setKnowledge, setWorkerSetting, settingsFor, organizationReviewSettings, reviewDefaults, saveOrganizationReviewSettings,
-  saveReviewTrigger, saveReviewInstructions,
+  saveReviewTrigger, takeReviewTrigger, saveReviewInstructions,
 } from './store.ts';
 import { reviewFiles } from './review-files.ts';
 import { projectClosedStatus, projectOpenStatus, receiveWebhook } from './webhook.ts';
@@ -595,6 +595,9 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
       // A rerun starts from a clean diagnostic slate; a stale reason would
       // describe the previous attempt on the next result.
       clearFailureReason(id);
+      // A redelivered event can leave a trigger for a head that queued nothing; a person's rerun must not consume it.
+      const job = (await history()).find((item) => item.id === id);
+      if (job) takeReviewTrigger(job);
       await request('rerun', { id });
     }
     return respond(res, 200, { ok: true });

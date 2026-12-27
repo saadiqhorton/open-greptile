@@ -9,7 +9,7 @@ import {
   findCreatedReviewRecord,
   insertCreatedReview,
   listCreatedReviewRecords,
-  updateCreatedReview,
+  updateCreatedReview, updateCreatedReviews,
   type CreatedReviewRecord,
 } from './review-create-store.ts';
 
@@ -164,13 +164,23 @@ function enforceCreationLimit(now: number) {
  * that has not finished yet. A cancelled review ends SKIPPED with skipReason CANCELLED.
  */
 function cancelSameHeadReviews(repositoryId: string, headCommitKey: string, now: string) {
-  for (const other of listCreatedReviewRecords()) {
-    if (other.repositoryId !== repositoryId || other.headCommitKey !== headCommitKey) continue;
-    if (finalCreatedReviewStatuses.includes(other.status)) continue;
-    updateCreatedReview(other.id, { status: 'SKIPPED', skipReason: 'CANCELLED', updatedAt: now });
-    running.get(other.id)?.abort();
-    running.delete(other.id);
+  cancelReviews(listCreatedReviewRecords().filter((other) => other.repositoryId === repositoryId &&
+    other.headCommitKey === headCommitKey && !finalCreatedReviewStatuses.includes(other.status)), now);
+}
+
+function cancelReviews(reviews: CreatedReviewRecord[], now: string) {
+  updateCreatedReviews(new Set(reviews.map((review) => review.id)), { status: 'SKIPPED', skipReason: 'CANCELLED', updatedAt: now });
+  for (const { id } of reviews) {
+    running.get(id)?.abort();
+    running.delete(id);
   }
+}
+
+/** Cancels every running review of this commit but the most recently requested one. */
+function supersedeSameCommit(record: CreatedReviewRecord, headSha: string, now: string) {
+  const same = listCreatedReviewRecords().filter((other) => other.repositoryId === record.repositoryId &&
+    other.headSha === headSha && headSha.startsWith(other.headCommitKey) && !finalCreatedReviewStatuses.includes(other.status));
+  cancelReviews(same.slice(0, -1), now);
 }
 
 function startReview(record: CreatedReviewRecord, controller: AbortController, deps: ReviewCreateDeps, clock: () => number, diff: string | null) {
@@ -196,6 +206,9 @@ function startReview(record: CreatedReviewRecord, controller: AbortController, d
       const diffHead = diff === null ? commits.head : await deps.applyDiff({ repositoryPath: commits.repositoryPath, base: commits.base, diff, signal });
       if (signal.aborted) return;
       settle({ status: 'REVIEWING_FILES', headSha: diffHead });
+      // A short and a full id name one commit, which only checkout reveals: the older review of it is cancelled.
+      if (diff === null) supersedeSameCommit(record, diffHead, new Date(clock()).toISOString());
+      if (signal.aborted) return;
       const result = await deps.review({
         owner: record.owner,
         repo: record.repo,

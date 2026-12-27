@@ -74,7 +74,8 @@ function getAnalyticsOverview(deps: McpDeps): McpTool {
       try {
         report = analyticsReport(jobs, query, now);
       } catch (error) {
-        if (error instanceof RangeError) throw new McpToolError('bad_request', error.message);
+        // An impossible calendar date passes the input pattern and fails the report's own schema.
+        if (error instanceof RangeError || error instanceof z.ZodError) throw new McpToolError('bad_request', error instanceof RangeError ? error.message : 'from and to must be real calendar dates.');
         throw error;
       }
       // The equal-length window that ends the day before this one starts.

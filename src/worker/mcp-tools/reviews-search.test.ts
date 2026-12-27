@@ -37,6 +37,6 @@ describe('MCP-30 search_opengreptile_comments covers every stored review', () =>
     const result = await search({ query: 'token leaks' });
     expect(result.truncated).toBe(false);
     expect(result.matches).toHaveLength(1);
-    expect(result.matches[0]).toMatchObject({ jobId: 'gone-job:1', owner: 'acme', repo: 'app', number: 7 });
+    expect(result.matches[0]).toMatchObject({ jobId: 'gone-job', owner: 'acme', repo: 'app', number: 7 });
   });
 });
