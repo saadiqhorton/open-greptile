@@ -1043,6 +1043,7 @@ export async function autoApproveReview(
   review: AutoApprovalInput['review'] | undefined,
   policy: AutoApprovalInput['policy'],
   reviewFilter: AutoApprovalInput['reviewFilter'],
+  options: { failedRun?: boolean } = {},
 ) {
   try {
     const { octokit } = await connection(job);
@@ -1058,7 +1059,7 @@ export async function autoApproveReview(
     const decision = review
       ? decideAutoApproval({ policy, review, reviewedHead: job.head, pull, reviewFilter })
       : decideAutoApproval({ policy: undefined, review: noReview, reviewedHead: job.head, pull, reviewFilter });
-    await applyAutoApproval(client, job, decision);
+    await applyAutoApproval(client, job, decision, options);
   } catch (error) {
     console.warn(`Auto-approval for ${job.owner}/${job.repo}#${job.number} failed; the review is unaffected: ${redact(errorDetail(error))}`);
   }

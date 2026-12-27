@@ -21,6 +21,7 @@ describe('outbound network documentation', () => {
     expect(doc).toContain('`https://api.openai.com/v1`');
     expect(doc).toContain('`https://api.anthropic.com/v1`');
     expect(doc).toContain('`http://127.0.0.1:11434`');
+    expect(doc).toContain('`https://opencode.ai/inference`');
     expect(doc).toContain('Container registry');
   });
 });

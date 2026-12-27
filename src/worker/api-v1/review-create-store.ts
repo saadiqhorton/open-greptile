@@ -34,6 +34,7 @@ export type CreatedReviewRecord = {
   headSha: string | null;
   /** The confidence score 0-5 a completed review reports; null until then. */
   confidence: number | null;
+  verdict?: string;
   findings: InlineFinding[];
   outsideDiff: Finding[];
   createdAt: string;

@@ -219,6 +219,7 @@ async function settleApproval(
   policy: AutoApprovalInput['policy'],
   snapshot: { repositoryPath: string; policyRef?: string },
   signal: AbortSignal,
+  options: { failedRun?: boolean } = {},
 ) {
   let reviewFilter: AutoApprovalInput['reviewFilter'] = () => undefined;
   let decided = review;
@@ -232,7 +233,7 @@ async function settleApproval(
     }
   }
   try {
-    await autoApproveReview(job, decided, policy, reviewFilter);
+    await autoApproveReview(job, decided, policy, reviewFilter, options);
   } catch (error) {
     console.warn(`Approval for ${label} could not be settled; the review is unaffected: ${redact(errorDetail(error))}`);
   }
@@ -543,10 +544,11 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
     const detail = redact(disposition.detail ?? '');
     const reason = `failed at ${progress.stage}: ${disposition.code}${detail && detail !== disposition.code ? ` — ${detail}` : ''}`;
     saveFailureReason(job.id, reason);
-    if (instructions && disposition.retry) saveReviewInstructions({ ...job, instructions });
+    // Kept only while the coordinator will try again; a later rerun by a person starts clean.
+    if (instructions && disposition.retry && (job.attempts ?? 0) < maxReviewAttempts) saveReviewInstructions({ ...job, instructions });
     // The new head has no passing review, so an approval of an earlier one must not stand (APPR-8).
     if (disposition.code !== 'stale_revision' && progress.automatic && !job.commentId) {
-      await settleApproval(job, label, undefined, undefined, { repositoryPath: '' }, controller.signal);
+      await settleApproval(job, label, undefined, undefined, { repositoryPath: '' }, controller.signal, { failedRun: true });
     }
     console.error(
       `Review of ${label} ${reason}. ` +

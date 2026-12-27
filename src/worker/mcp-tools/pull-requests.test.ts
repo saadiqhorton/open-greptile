@@ -69,7 +69,7 @@ describe('list_pull_requests and list_merge_requests', () => {
   });
 
   it('rejects a remoteUrl that is not a GitHub repository URL', async () => {
-    expect(await call('list_pull_requests', { remoteUrl: 'gitlab.com/acme/api' })).toEqual({ error: 'remoteUrl must look like github.com/owner/repo' });
+    await expect(call('list_pull_requests', { remoteUrl: 'gitlab.com/acme/api' })).rejects.toMatchObject({ code: 'bad_request' });
   });
 
   it('caps the page size at 100 and defaults it to 20', async () => {

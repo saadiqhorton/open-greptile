@@ -312,6 +312,8 @@ export async function applyAutoApproval(
   client: AutoApproveClient,
   job: Pick<Job, 'owner' | 'repo' | 'number' | 'head'>,
   decision: AutoApprovalDecision,
+  /** A run that failed has no verdict on its own commit, so an approval of that commit, or a newer one, stands. */
+  options: { failedRun?: boolean } = {},
 ): Promise<AutoApprovalOutcome> {
   const botLogin = process.env.GITHUB_BOT_LOGIN?.toLowerCase();
   if (!botLogin) return { approved: false, reason: 'no_bot_identity', dismissed: 0 };
@@ -327,7 +329,9 @@ export async function applyAutoApproval(
   const headMoved = !effective.approve && effective.reason === 'head_moved';
   const stale = botApprovals.filter((review) => effective.approve
     ? review.commit_id !== job.head
-    : !headMoved || review.commit_id !== fresh.headSha);
+    : options.failedRun
+      ? review.commit_id !== job.head && review.commit_id !== fresh.headSha
+      : !headMoved || review.commit_id !== fresh.headSha);
   for (const review of stale) {
     await client.dismissReview({ ...params, review_id: review.id, message: 'Superseded by a newer review.' });
   }

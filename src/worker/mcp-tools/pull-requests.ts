@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { Job, PullRequestState } from '../types.ts';
-import type { McpDeps, McpTool } from './types.ts';
+import { McpToolError, type McpDeps, type McpTool } from './types.ts';
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 100;
@@ -28,7 +28,8 @@ interface PullRequestRow {
 /** One row per pull request: the newest job that reviewed it. */
 function latestPerPullRequest(jobs: Job[]): PullRequestRow[] {
   const newest = new Map<string, Job>();
-  for (const job of jobs) {
+  // A reply to a comment is a job too, but it reviewed nothing.
+  for (const job of jobs.filter((entry) => entry.commentId === undefined)) {
     const key = `${job.owner}/${job.repo}#${job.number}`.toLowerCase();
     const current = newest.get(key);
     if (!current || job.createdAt > current.createdAt) newest.set(key, job);
@@ -71,7 +72,7 @@ function listPullRequests(deps: McpDeps, name: string): McpTool {
       const remoteUrl = args.remoteUrl as string | undefined;
       const remoteMatch = remoteUrl === undefined ? undefined : GITHUB_REMOTE_URL.exec(remoteUrl.trim());
       if (remoteUrl !== undefined && !remoteMatch) {
-        return { error: 'remoteUrl must look like github.com/owner/repo' };
+        throw new McpToolError('bad_request', 'remoteUrl must look like github.com/owner/repo.');
       }
       const wantedRemoteUrl = remoteMatch ? `github.com/${remoteMatch[1]}/${remoteMatch[2]}`.toLowerCase() : undefined;
       const defaultBranch = args.defaultBranch as string | undefined;

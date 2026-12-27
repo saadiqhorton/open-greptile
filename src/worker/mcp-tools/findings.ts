@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { distinctRepositories, repositoryIdFor } from '../api-v1/routes.ts';
-import { findCreatedReview, findCreatedReviewFindings, listCreatedReviews } from '../api-v1/review-create.ts';
+import { findCreatedReview, findCreatedReviewFindings, findCreatedReviewVerdict, listCreatedReviews } from '../api-v1/review-create.ts';
 import { loadReview } from '../store.ts';
 import { repoKey, type Job } from '../types.ts';
 import { McpToolError, type McpDeps, type McpTool } from './types.ts';
@@ -116,7 +116,16 @@ function getCodeReview(deps: McpDeps): McpTool {
       if (!job) {
         const created = findCreatedReview(args.id as string);
         if (!created) throw new McpToolError('not_found', 'No review has this id.');
-        return created.status === 'COMPLETED' ? { ...created, ...findCreatedReviewFindings(created.id) } : null;
+        if (created.status !== 'COMPLETED') return null;
+        // The same fields a job's review returns, whichever way the review was started.
+        return {
+          ...created,
+          status: 'completed',
+          verdict: findCreatedReviewVerdict(created.id),
+          confidence: created.confidenceScore,
+          summary: created.result?.body,
+          ...findCreatedReviewFindings(created.id),
+        };
       }
       if (job.status !== 'completed') return null;
       const review = loadReview(runKey(job));

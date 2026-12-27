@@ -394,7 +394,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     return respond(res, 200, { providers: demo ? providers.map((item) => ({ ...item, available: item.id !== 'codex-agent' && item.id !== 'claude-code' })) : providers, repositories: [...repos.values()], organizationReview: organizationReviewSettings() });
   }
   if (method === 'PATCH' && path === '/api/settings') {
-    const { owner, repo, provider, mode, review } = await parseBody(req, settingsSchema);
+    // Custom context alone may carry several entries of 102,400 bytes each.
+    const { owner, repo, provider, mode, review } = await parseBody(req, settingsSchema, 1_000_000);
     // `*` and `*` names the organization defaults, which carry review settings only.
     if (owner === '*' && repo === '*') {
       if (review === undefined || mode !== undefined || provider !== undefined) throw new WorkerError('invalid_request');
@@ -599,8 +600,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
       clearFailureReason(id);
       // A redelivered event can leave a trigger for a head that queued nothing; a person's rerun must not consume it.
       const job = (await history()).find((item) => item.id === id);
-      if (job) takeReviewTrigger(job);
-      await request('rerun', { id });
+      // A rejected rerun must leave a still-queued job's trigger in place.
+      if (await request<boolean>('rerun', { id }) !== false && job) takeReviewTrigger(job);
     }
     return respond(res, 200, { ok: true });
   }
@@ -953,7 +954,7 @@ async function refuse(req: IncomingMessage, res: ServerResponse, url: URL) {
 async function handle(req: IncomingMessage, res: ServerResponse) {
   if (new URL(req.url ?? '/', 'http://worker').pathname === '/github/webhook') return await webhook(req, res);
   // Public: clients ask which web address this deployment serves before they know which host to use (DEPL-19).
-  if (new URL(req.url ?? '/', 'http://worker').pathname === DEPLOYMENT_DISCOVERY_PATH) return respond(res, 200, deploymentDiscovery(process.env));
+  if (new URL(req.url ?? '/', 'http://worker').pathname === DEPLOYMENT_DISCOVERY_PATH) return respond(res, 200, deploymentDiscovery(process.env, req.socket.localPort));
   const host = req.headers.host?.toLowerCase();
   if (!host || !dashboardHosts.has(host)) return respond(res, 403, { error: 'invalid_host' });
   const protocol = process.env.DASHBOARD_HTTPS_PROXY === 'true' ? 'https:' : 'http:';

@@ -219,7 +219,7 @@ function startReview(record: CreatedReviewRecord, controller: AbortController, d
         signal,
       });
       if (signal.aborted) return;
-      settle({ status: 'COMPLETED', summary: result.summary, confidence: result.confidence, findings: result.findings, outsideDiff: result.outsideDiff });
+      settle({ status: 'COMPLETED', verdict: result.verdict, summary: result.summary, confidence: result.confidence, findings: result.findings, outsideDiff: result.outsideDiff });
     } catch (error) {
       if (signal.aborted) return;
       console.error(`Review ${record.id} failed:`, error);
@@ -263,6 +263,10 @@ export function findCreatedReview(id: string) {
 }
 
 /** The findings a created review stored, or undefined when no created review has this id. */
+export function findCreatedReviewVerdict(id: string) {
+  return findCreatedReviewRecord(id)?.verdict;
+}
+
 export function findCreatedReviewFindings(id: string) {
   const record = findCreatedReviewRecord(id);
   return record ? { findings: record.findings, outsideDiff: record.outsideDiff } : undefined;

@@ -1,4 +1,5 @@
 import { parseArgs } from 'node:util';
+import { createInterface } from 'node:readline/promises';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { dataDir, getProvider, defaultProvider } from './config.ts';
@@ -27,6 +28,15 @@ const context: CliContext = {
   fetch,
   isTTY: process.stdout.isTTY === true,
   readStdin: async () => {
+    // At a terminal there is no end of file to wait for: ask, and take one line.
+    if (process.stdin.isTTY) {
+      const lines = createInterface({ input: process.stdin, output: process.stderr });
+      try {
+        return await lines.question('Paste the API key and press Enter: ');
+      } finally {
+        lines.close();
+      }
+    }
     let text = '';
     process.stdin.setEncoding('utf8');
     for await (const chunk of process.stdin) text += chunk;
