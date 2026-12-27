@@ -192,4 +192,12 @@ describe('comment tools', () => {
     expect(result.codeReviews.map((entry) => entry.id)).toEqual(['job-9', 'job-7']);
     expect(result.reviewAnalysis).toEqual({ total: 6, addressed: 2, unaddressed: 4, withSuggestions: 1 });
   });
+
+  it('OUT-1 lists only the newest run of a rerun review, so comment ids stay unique', async () => {
+    vi.setSystemTime(T2 + DAY);
+    saveReview('job-9:2', review([finding('src/d.ts', 3, 'Second run finding')], []), { repo: 'acme/app', number: 7 });
+    const { comments } = await list();
+    expect(comments.filter((comment) => comment.reviewId === 'job-9').map((comment) => comment.title)).toEqual(['Second run finding']);
+    expect(new Set(comments.map((comment) => comment.id)).size).toBe(comments.length);
+  });
 });

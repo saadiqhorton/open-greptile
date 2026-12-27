@@ -21,6 +21,9 @@ const pullShape = {
   prNumber: z.number().int().min(1),
 };
 
+/** The run number at the end of a stored review key. */
+const generationOf = (key: string) => Number(/:(\d+)$/.exec(key)?.[1] ?? 0);
+
 interface PullArgs {
   name: string;
   remote: 'github';
@@ -78,8 +81,15 @@ async function resolvePull(deps: CommentDeps, args: PullArgs): Promise<ResolvedP
     .sort((a, b) => b.createdAt - a.createdAt)[0];
   // A job records the base branch it targeted; a different one means this is not the pull request the client named.
   if (job?.baseBranch !== undefined && job.baseBranch !== args.defaultBranch) throw new McpToolError('not_found', pullNotFound);
-  const reviews = storedReviewIds().filter((entry) => entry.pull !== undefined
-    && entry.pull.repo.toLowerCase() === key && entry.pull.number === args.prNumber);
+  // A rerun stores a new generation of the same review, which replaces the earlier one.
+  const newest = new Map<string, StoredReviewId>();
+  for (const entry of storedReviewIds()) {
+    if (entry.pull === undefined || entry.pull.repo.toLowerCase() !== key || entry.pull.number !== args.prNumber) continue;
+    const reviewId = entry.id.replace(/:\d+$/, '');
+    const current = newest.get(reviewId);
+    if (!current || generationOf(entry.id) > generationOf(current.id)) newest.set(reviewId, entry);
+  }
+  const reviews = [...newest.values()];
   if (!job && reviews.length === 0) throw new McpToolError('not_found', pullNotFound);
   return { owner, repo, number: args.prNumber, job, reviews };
 }
