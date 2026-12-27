@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   timings: vi.fn(),
   review: vi.fn(),
   preflight: vi.fn(),
+  saveTrigger: vi.fn(),
   filterReason: vi.fn(),
   clearReason: vi.fn(),
   failureReason: vi.fn(),
@@ -65,6 +66,7 @@ vi.mock('./store.ts', () => ({
   getKnowledge: () => 'Private repo rule',
   reviewFeedback: () => [],
   takeReviewInstructions: () => undefined,
+  saveReviewTrigger: mocks.saveTrigger,
   listFeedbackVotes: () => [],
   settingsFor: mocks.settings,
   reviewDefaults: mocks.reviewDefaults,
@@ -240,3 +242,12 @@ describe('draft override through processJob (TRIG-4)', () => {
     expect(mocks.preflight).toHaveBeenCalledWith(expect.objectContaining({ draft }));
   });
 });
+
+describe('a retried review keeps the event that asked for it (TRIG-4)', () => {
+  it('TRIG-4 saves the draft trigger again when the failure will be retried', async () => {
+    mocks.preflight.mockRejectedValue(new Error('provider_unavailable'));
+    await processWith({}, 'draft');
+    expect(mocks.saveTrigger).toHaveBeenCalledWith(expect.objectContaining({ number: job.number, trigger: 'draft' }));
+  });
+});
+

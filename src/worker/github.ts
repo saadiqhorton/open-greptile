@@ -672,6 +672,7 @@ export async function previousDiscussion(job: Job, client: PriorDiscussionClient
       if (!header || !comment.url.startsWith('https://github.com/')) continue;
       const count = (content: string) => comment.reactionGroups.find((group) => group.content === content)?.users.totalCount ?? 0;
       const entry = { url: comment.url, path: comment.path, title: header.title, up: count('THUMBS_UP'), down: count('THUMBS_DOWN') };
+      const line = comment.originalLine ?? undefined;
       // Worker-only diagnostic (never sent to Convex): the thumbs counts a run read,
       // with the same redaction as the other diagnostics. Comments with no thumbs are silent.
       if (entry.up > 0 || entry.down > 0) {
@@ -690,6 +691,7 @@ export async function previousDiscussion(job: Job, client: PriorDiscussionClient
         url: comment.url,
         path: comment.path,
         title: header.title,
+        ...(line === undefined ? {} : { line }),
         ...(header.severity ? { severity: header.severity } : {}),
         ...(header.category ? { category: header.category } : {}),
         resolved: thread.isResolved,

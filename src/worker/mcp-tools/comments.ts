@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { Finding } from '../../review/types.ts';
 import type { CommitFiles } from '../github.ts';
+import { matchingState } from '../finding-match.ts';
 import { listFindingStates, loadReview, storedReviewIds, type StoredReviewId } from '../store.ts';
 import { repoKey, type FindingState, type Job } from '../types.ts';
 import { McpToolError, type McpDeps, type McpTool } from './types.ts';
@@ -78,9 +79,11 @@ async function resolvePull(deps: CommentDeps, args: PullArgs): Promise<ResolvedP
     if (!match) throw new McpToolError('bad_request', 'remoteUrl must look like github.com/owner/repo.');
     if (repoKey(match[1] ?? '', match[2] ?? '') !== key) throw new McpToolError('not_found', pullNotFound);
   }
-  const job = (await deps.jobs())
+  const jobs = (await deps.jobs())
     .filter((entry) => entry.commentId === undefined && repoKey(entry.owner, entry.repo) === key && entry.number === args.prNumber)
-    .sort((a, b) => b.createdAt - a.createdAt)[0];
+    .sort((a, b) => b.createdAt - a.createdAt);
+  // The job of the current head when there is one: a force push back to an older commit reuses that commit's job.
+  const job = jobs.find((entry) => entry.head === entry.pullHead) ?? jobs[0];
   // A job records the base branch it targeted; a different one means this is not the pull request the client named.
   if (job?.baseBranch !== undefined && job.baseBranch !== args.defaultBranch) throw new McpToolError('not_found', pullNotFound);
   const reviews = storedReviewIds().filter((entry) => entry.pull !== undefined
@@ -102,10 +105,7 @@ async function pullComments(deps: CommentDeps, pull: ResolvedPull): Promise<Pull
   const states = listFindingStates(repoKey(pull.owner, pull.repo));
   // The same matching the dashboard uses: a row belongs to this pull request by its discussion URL or its pending key.
   const own = new RegExp(`/pull/${pull.number}(?:[/?#]|$)|^pending:[^#]*#${pull.number}:`, 'i');
-  const stateFor = (path: string, title: string) => {
-    const key = `${path}:${title}`.toLowerCase();
-    return states.find((row) => own.test(row.url) && `${row.path}:${row.title}`.toLowerCase() === key);
-  };
+  const threads = states.filter((row) => own.test(row.url));
   const ordered = [...pull.reviews].sort((a, b) => (a.savedAt ?? 0) - (b.savedAt ?? 0) || a.id.localeCompare(b.id));
   const rows: Row[] = [];
   // A rerun posts nothing again and does not repeat open findings, so every run is read and repeats are dropped.
@@ -125,7 +125,7 @@ async function pullComments(deps: CommentDeps, pull: ResolvedPull): Promise<Pull
         const identity = `${reviewId}:${kind}:${finding.path}:${finding.line}:${finding.title}`.toLowerCase();
         if (seen.has(identity)) return;
         thisRun.push(identity);
-        const state = stateFor(finding.path, finding.title)?.state ?? null;
+        const state = matchingState(threads, finding)?.state ?? null;
         const suggestion = typeof finding.suggestion === 'string' && finding.suggestion.trim() !== '' ? finding.suggestion : null;
         rows.push({
           comment: {
@@ -261,13 +261,13 @@ function getMergeRequest(deps: CommentDeps): McpTool {
         title: job?.title ?? null,
         authorLogin: job?.author ?? null,
         state: job?.pullState ?? null,
-        headSha: job?.head ?? null,
+        headSha: job?.pullHead ?? job?.head ?? null,
         comments,
         codeReviews,
         reviewAnalysis: analysisOf(comments),
         reviewCompleteness: `${addressedComments.length}/${comments.length} OpenGreptile comments addressed`,
         // Unknown when no stored review recorded its head or no job is known, so nothing is reported as new.
-        hasNewCommitsSinceReview: job !== undefined && revision !== undefined && revision !== job.head,
+        hasNewCommitsSinceReview: job !== undefined && revision !== undefined && revision !== (job.pullHead ?? job.head),
         addressedComments,
         unaddressedComments,
       };

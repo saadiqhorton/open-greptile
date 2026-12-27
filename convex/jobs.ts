@@ -23,6 +23,8 @@ async function jobView(ctx: QueryCtx | MutationCtx, job: Job, leased = false) {
     id: _id, owner, repo, number, head, installationId, status, createdAt, updatedAt,
     attempts, generation, repositoryId, sourceAt: job.sourceAt, pullState: pull?.state ?? "open",
     ...(pull?.mergedAt === undefined ? {} : { mergedAt: pull.mergedAt }),
+    // A force push can return to an already reviewed commit, so the newest job is not always the current head.
+    ...(pull === null ? {} : { pullHead: pull.head }),
     ...(draft === true ? { draft: true } : {}),
     ...(findingCount === undefined ? {} : { findingCount }),
     ...(severityCounts === undefined ? {} : { severityCounts: normalizeSeverityCounts(severityCounts) }),
@@ -330,8 +332,9 @@ export const history = internalQuery({
 });
 
 export const rerun = internalMutation({
-  args: { id: v.string() },
-  handler: async (ctx, { id }) => {
+  // `draft` records that the pull request is a draft now, so the worker does not treat it as a stale revision.
+  args: { id: v.string(), draft: v.optional(v.boolean()) },
+  handler: async (ctx, { id, draft }) => {
     const job = await getJob(ctx, id);
     if (!job || !["completed", "failed", "filtered"].includes(job.status)) return false;
     const pull = await pullState(ctx, job.repositoryId, job.number);
@@ -340,6 +343,7 @@ export const rerun = internalMutation({
 
     const now = Date.now();
     await ctx.db.patch("reviewJobs", job._id, {
+      ...(draft === undefined ? {} : { draft }),
       status: "queued",
       updatedAt: now,
       availableAt: now,

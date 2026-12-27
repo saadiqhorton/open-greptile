@@ -103,6 +103,29 @@ describe('comment tools', () => {
     expect(comments.some((comment) => comment.title === 'Other PR')).toBe(false);
   });
 
+  it('keeps the state of each of two same-titled threads by line', async () => {
+    saveReview('job-30:1', review([finding('src/t.ts', 3, 'Same title'), finding('src/t.ts', 30, 'Same title')], []), { repo: 'acme/threads', number: 1 });
+    const thread = { path: 'src/t.ts', title: 'Same title', lineChanged: false };
+    saveFindingStates('acme/threads', [
+      { ...thread, url: 'https://github.com/acme/threads/pull/1#discussion_r1', line: 3, resolved: true, state: 'addressed' },
+      { ...thread, url: 'https://github.com/acme/threads/pull/1#discussion_r2', line: 30, resolved: false, state: 'open' },
+    ]);
+    const { comments } = await list({ name: 'acme/threads', prNumber: 1 });
+    expect(comments.map((comment) => [comment.lineStart, comment.state])).toEqual([[3, 'addressed'], [30, 'open']]);
+  });
+
+  it('OUT-45 compares the reviewed head with the current head after a force push back', async () => {
+    const returned = 'd'.repeat(40);
+    const rows = [
+      job('job-31', 2, { repo: 'pushed', head: returned, pullHead: returned, createdAt: T1 }),
+      job('job-32', 2, { repo: 'pushed', head: 'e'.repeat(40), pullHead: returned, createdAt: T2 }),
+    ];
+    saveReview('job-31:1', { findings: [], outsideDiff: [], commit: { sha: returned, url: '', message: '' } } as unknown as StoredReview, { repo: 'acme/pushed', number: 2 });
+    const found = commentTools({ ...deps, jobs: async () => rows }).find((entry) => entry.name === 'get_merge_request')!;
+    const result = await found.handler({ ...pr7, name: 'acme/pushed', prNumber: 2 }) as { headSha: string; hasNewCommitsSinceReview: boolean };
+    expect(result).toMatchObject({ headSha: returned, hasNewCommitsSinceReview: false });
+  });
+
   it('MCP-57 filters openGreptileGenerated false to an empty list', async () => {
     expect((await list({ openGreptileGenerated: false })).comments).toEqual([]);
   });

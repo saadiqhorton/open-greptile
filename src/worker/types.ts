@@ -26,6 +26,8 @@ export interface Job {
   pullState?: PullRequestState;
   /** When the pull request merged (ms since epoch), from Convex. Absent for pull requests that have not merged. */
   mergedAt?: number;
+  /** The pull request's current head commit, which a force push can return to an older job. */
+  pullHead?: string;
   createdAt: number;
   updatedAt?: number;
   attempts?: number;
@@ -92,6 +94,8 @@ export interface PriorFinding {
   url: string;
   path: string;
   title: string;
+  /** The line the thread was opened on; rows stored before it was kept have none. */
+  line?: number;
   severity?: string;
   category?: string;
   /** GitHub thread `isResolved`. */

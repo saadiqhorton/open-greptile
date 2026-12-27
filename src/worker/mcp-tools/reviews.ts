@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { matchingState } from '../finding-match.ts';
 import { listFindingStates, loadReview, storedReviewIds, type StoredReviewId } from '../store.ts';
 import { repoKey, type FindingState, type FindingStateRow, type Job } from '../types.ts';
 import type { McpDeps, McpTool } from './types.ts';
@@ -150,14 +151,13 @@ function searchOpengreptileComments(deps: McpDeps): McpTool {
       if (listed.length >= coordinatorListSize) targets.push(...stored.filter((entry) => !jobsByKey.has(entry.id)));
       // Finding states are read per repository, as the pull request comment tools do.
       const statesByRepo = new Map<string, FindingStateRow[]>();
-      const stateOf = (where: Pick<CommentMatch, 'owner' | 'repo' | 'number'>, path: string, title: string): FindingState | null => {
+      const stateOf = (where: Pick<CommentMatch, 'owner' | 'repo' | 'number'>, finding: { path: string; title: string; line: number }): FindingState | null => {
         if (where.owner === null || where.repo === null || where.number === null) return null;
         const key = repoKey(where.owner, where.repo);
         const rows = statesByRepo.get(key) ?? listFindingStates(key);
         statesByRepo.set(key, rows);
         const own = new RegExp(`/pull/${where.number}(?:[/?#]|$)|^pending:[^#]*#${where.number}:`, 'i');
-        const wanted = `${path}:${title}`.toLowerCase();
-        return rows.find((row) => own.test(row.url) && `${row.path}:${row.title}`.toLowerCase() === wanted)?.state ?? null;
+        return matchingState(rows.filter((row) => own.test(row.url)), finding)?.state ?? null;
       };
       const candidates: Candidate[] = [];
       for (const target of targets) {
@@ -177,7 +177,7 @@ function searchOpengreptileComments(deps: McpDeps): McpTool {
             if (filePath !== undefined && finding.path !== filePath) continue;
             const suggested = typeof finding.suggestion === 'string' && finding.suggestion.trim() !== '';
             if (hasSuggestion !== undefined && suggested !== hasSuggestion) continue;
-            const addressed = stateOf(where, finding.path, finding.title) === 'addressed';
+            const addressed = stateOf(where, finding) === 'addressed';
             candidates.push({
               suggested,
               addressed,

@@ -285,7 +285,10 @@ async function reviewOnMention(
     if (processed) {
       // A rerun starts from a clean diagnostic slate, as the dashboard's rerun route does.
       clearFailureReason(processed.id);
-      keepInstructions(await request('rerun', { id: processed.id }));
+      keepInstructions(await request('rerun', {
+        id: processed.id,
+        ...(command.reviewDraft && current.draft === true && processed.draft !== true ? { draft: true } : {}),
+      }));
       return;
     }
     const sourceAt = typeof current.updatedAt === 'string' ? Date.parse(current.updatedAt) : NaN;

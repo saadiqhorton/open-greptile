@@ -707,6 +707,15 @@ describe('FIX-13 later commits and finding state', () => {
     expect(mocks.answerThread).not.toHaveBeenCalled();
   });
 
+  it('FIX-13 keeps an addressed finding addressed when the commits cannot be read', async () => {
+    flaggedByStoredReview();
+    mocks.listFindingStates.mockReturnValue([{ ...prior, resolved: false, lineChanged: false, state: 'addressed', observedAt: 1 }]);
+    mocks.commitFiles.mockRejectedValue(new Error('GitHub is unavailable'));
+    await processJob(job);
+
+    expect(addressedRows()).toEqual([expect.objectContaining({ url: prior.url, state: 'addressed' })]);
+  });
+
   it('FIX-13 keeps an open finding open when no later commit touched its file', async () => {
     flaggedByStoredReview();
     mocks.commitFiles.mockResolvedValue([{ sha: 'c2', committedAt: 2_000, files: ['src/other.ts'] }]);

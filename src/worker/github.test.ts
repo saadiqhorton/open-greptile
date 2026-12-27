@@ -643,6 +643,7 @@ describe("prior finding state from GitHub review threads (T01)", () => {
       severity: "P1",
       resolved: true,
       lineChanged: false,
+      line: expect.any(Number),
     }]);
     expect(discussion.unresolved).toEqual([]);
     expect(discussion.feedback).toEqual([{

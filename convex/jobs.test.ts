@@ -453,6 +453,16 @@ describe("GitHub delivery and worker leases", () => {
     expect((await worker("published", { id, generation: 1, reviewId: 98 })).status).toBe(409);
   });
 
+  test("TRIG-4 a rerun records that the pull request is a draft now and history carries its current head", async () => {
+    const { deliver, worker } = setup();
+    await deliver();
+    const first = await (await worker("claim")).json();
+    await worker("finish", { id: first.id, lease: first.lease, status: "completed", findingCount: 0 });
+    expect((await worker("rerun", { id: first.id, draft: true })).status).toBe(200);
+    const [job] = await (await worker("history")).json();
+    expect(job).toMatchObject({ draft: true, pullHead: job.head, status: "queued" });
+  });
+
   test("a rerun that does not run Flowcheck clears the previous Flowcheck fields", async () => {
     const { deliver, worker, t } = setup();
     await deliver();

@@ -75,7 +75,8 @@ describe('TRIG-4 draft review requested by comment', () => {
     }]);
     await deliverComment(issueComment(botMention('review this draft')));
     expect(enqueue).toHaveBeenCalledOnce();
-    expect(enqueue).toHaveBeenCalledWith('rerun', { id: 'job-draft-3' });
+    // The job does not record a draft, so the rerun says the pull request is one now.
+    expect(enqueue).toHaveBeenCalledWith('rerun', { id: 'job-draft-3', draft: true });
   });
 
   it('TRIG-4 a bare mention on a draft does not carry the draft override', async () => {

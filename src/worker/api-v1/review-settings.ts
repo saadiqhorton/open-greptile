@@ -87,6 +87,11 @@ export function applyReviewSettingsPatch(target: ReviewSettingsTarget, patch: Js
   if (target.kind === 'REPOSITORY' && patch.enabled === true && current.effective.enabled === false) {
     throw new ApiProblem(400, 'bad_request', 'Repository disabled', 'This repository is disabled; its reviews cannot be turned on through the API. Enable it in the dashboard.');
   }
+  // `triggerOnDrafts` is stored as `reviewDrafts`, the one name every reader shows (TRIG-26).
+  if (patch.triggerOnDrafts !== undefined) {
+    const { triggerOnDrafts, ...rest } = patch;
+    patch = { reviewDrafts: triggerOnDrafts, ...rest };
+  }
   const merged = mergePatch(current.own, patch);
   const parsed = reviewSettingsSchema.safeParse(merged);
   if (!parsed.success) {

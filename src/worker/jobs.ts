@@ -9,7 +9,7 @@ import {
   getKnowledge, clearFailureReason, clearFilterReason, deleteFindingStatesByPrefix, getWorkerSetting, isPreferenceKeyManual,
   listFindingStates, listFeedbackVotes, listPreferences, purgeReviewsBefore, reviewFeedback, saveBadge, saveFailureReason, saveFilterReason,
   saveFindingStates, saveOverview, savePreferences, priorReviewCount, saveReview, settingsFor, reviewDefaults, loadReview, storedReviewIds,
-  takeReviewTrigger,
+  saveReviewTrigger, takeReviewTrigger,
   saveReviewInstructions, takeReviewInstructions,
 } from './store.ts';
 import { errorDetail, redact } from './redact.ts';
@@ -254,12 +254,13 @@ async function settleApproval(
  * file. Only the worker's finding state changes; the thread stays unresolved on GitHub. Runs on every review, so the
  * mark holds for as long as the commit does. Each finding's flagging time is the earliest stored review that carried it.
  */
-async function addressByLaterCommits(job: Job, repository: string, priorFindings: PriorFinding[], approval: Map<string, number>) {
+/** The URLs of the open earlier findings whose file a later commit touched. */
+async function addressedByLaterCommits(job: Job, repository: string, priorFindings: PriorFinding[], approval: Map<string, number>) {
   const open = priorFindings.filter((finding) => {
     const state = findingState(finding, approval.get(finding.url) ?? 0);
     return state === 'open' || state === 'outdated';
   });
-  if (open.length === 0) return;
+  if (open.length === 0) return new Set<string>();
   const flaggedAt = new Map<string, number>();
   for (const entry of storedReviewIds()) {
     if (entry.savedAt === undefined || entry.pull?.repo !== repository || entry.pull.number !== job.number) continue;
@@ -274,12 +275,11 @@ async function addressByLaterCommits(job: Job, repository: string, priorFindings
     const at = flaggedAt.get(findingKey(finding));
     return at === undefined ? [] : [{ finding, at }];
   });
-  if (flagged.length === 0) return;
+  if (flagged.length === 0) return new Set<string>();
   const commits = await pullRequestCommitFiles(job, Math.min(...flagged.map(({ at }) => at)));
   const touched = flagged.filter(({ finding, at }) =>
     commits.some((commit) => commit.committedAt > at && commit.files.includes(finding.path)));
-  if (touched.length === 0) return;
-  saveFindingStates(repository, touched.map(({ finding }) => ({ ...finding, state: 'addressed' as const })));
+  return new Set(touched.map(({ finding }) => finding.url));
 }
 
 export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
@@ -396,16 +396,19 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
       // its discussion URL. Now that the real URL is known, that placeholder row is
       // replaced rather than left beside it as a second entry for one finding.
       deleteFindingStatesByPrefix(repository, `pending:${repository}#${job.number}:`);
+      // FIX-13: a commit pushed after the flagging review may have changed the finding's file; the thread stays unresolved.
+      // A failed commit read keeps what an earlier run established, so an addressed finding does not reopen.
+      const later = await addressedByLaterCommits(job, repository, priorFindings, approval).catch((error) => {
+        console.warn(`Commits since the earlier reviews of ${label} could not be read; their findings keep their state: ${redact(errorDetail(error))}`);
+        return new Set(listFindingStates(repository).filter((row) => row.state === 'addressed').map((row) => row.url));
+      });
       // Persist how each earlier finding stands before the model looks at the diff,
       // so a state this run cannot re-derive (a dismissed thread) survives.
-      saveFindingStates(repository, priorFindings.map((finding) => ({
-        ...finding,
-        state: findingState(finding, approval.get(finding.url) ?? 0),
-      })));
-      // FIX-13: a commit pushed after the flagging review may have changed the finding's file; the thread stays unresolved.
-      await addressByLaterCommits(job, repository, priorFindings, approval).catch((error) => {
-        console.warn(`Commits since the earlier reviews of ${label} could not be read; their findings keep their state: ${redact(errorDetail(error))}`);
-      });
+      saveFindingStates(repository, priorFindings.map((finding) => {
+        const state = findingState(finding, approval.get(finding.url) ?? 0);
+        const addressed = (state === 'open' || state === 'outdated') && later.has(finding.url);
+        return { ...finding, state: addressed ? 'addressed' as const : state };
+      }));
     }
     const indexPath = keywordIndexPath(job.owner, job.repo);
     beginStage('index');
@@ -504,7 +507,8 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
     // keyed by the pull request and the finding's own heading (`pending:`) and
     // recorded `open`; the next read of the threads supplies the real URLs.
     saveFindingStates(repository, result.findings.map((entry) => ({
-      url: `pending:${repository}#${job.number}:${findingKey(entry)}`,
+      url: `pending:${repository}#${job.number}:${findingKey(entry)}:${entry.line}`,
+      line: entry.line,
       path: entry.path,
       title: entry.title,
       severity: entry.severity,
@@ -598,6 +602,10 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
     saveFailureReason(job.id, reason);
     // Kept only while the coordinator will try again; a later rerun by a person starts clean.
     if (instructions && disposition.retry && (job.attempts ?? 0) < maxReviewAttempts) saveReviewInstructions({ ...job, instructions });
+    // Claiming consumed the event that asked for this review; the retry is the same request.
+    if (trigger !== 'manual' && trigger !== 'rebase' && disposition.retry && (job.attempts ?? 0) < maxReviewAttempts) {
+      saveReviewTrigger({ owner: job.owner, repo: job.repo, number: job.number, head: job.head, trigger });
+    }
     // The new head has no passing review, so an approval of an earlier one must not stand (APPR-8).
     if (disposition.code !== 'stale_revision' && progress.automatic && !job.commentId) {
       await settleApproval(job, label, undefined, undefined, { repositoryPath: '' }, controller.signal, { failedRun: true });

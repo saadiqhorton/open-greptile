@@ -78,6 +78,14 @@ function db() {
       if (!preferenceColumns().includes('manual')) throw error;
     }
   }
+  const stateColumns = () => opened.prepare('PRAGMA table_info(finding_states)').all().map((row) => String(row.name));
+  if (!stateColumns().includes('line')) {
+    try {
+      opened.exec('ALTER TABLE finding_states ADD COLUMN line INTEGER');
+    } catch (error) {
+      if (!stateColumns().includes('line')) throw error;
+    }
+  }
   // Reviews written before review_times existed cannot prove their age. Stamp
   // them at first open, which grants each one a full retention window and lets
   // the next sweep reach it; INSERT OR IGNORE keeps this to a no-op after that.
@@ -313,23 +321,24 @@ export function saveFindingStates(repo: string, rows: Array<Omit<FindingStateRow
   const name = repoName(repo);
   // A row keeps the time its state was first seen: rewriting it on every run would stop old signals ageing out.
   const upsert = db().prepare(`INSERT INTO finding_states
-    (repo, url, path, title, severity, category, resolved, line_changed, state, observed_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    (repo, url, path, title, severity, category, resolved, line_changed, state, observed_at, line)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(repo, url) DO UPDATE SET path = excluded.path, title = excluded.title, severity = excluded.severity,
       category = excluded.category, resolved = excluded.resolved, line_changed = excluded.line_changed, state = excluded.state,
+      line = excluded.line,
       observed_at = CASE WHEN finding_states.state = excluded.state THEN finding_states.observed_at ELSE excluded.observed_at END`);
   const now = Date.now();
   for (const row of rows) {
     upsert.run(
       name, row.url, row.path, row.title, row.severity ?? null, row.category ?? null,
-      row.resolved ? 1 : 0, row.lineChanged ? 1 : 0, row.state, now,
+      row.resolved ? 1 : 0, row.lineChanged ? 1 : 0, row.state, now, row.line ?? null,
     );
   }
 }
 
 /** The stored finding states for a repo, newest observation first. */
 export function listFindingStates(repo: string): FindingStateRow[] {
-  const rows = db().prepare(`SELECT url, path, title, severity, category, resolved, line_changed, state, observed_at
+  const rows = db().prepare(`SELECT url, path, title, severity, category, resolved, line_changed, state, observed_at, line
     FROM finding_states WHERE repo = ? ORDER BY observed_at DESC, url`).all(repoName(repo));
   return rows.map((row) => ({
     url: String(row.url),
@@ -337,6 +346,7 @@ export function listFindingStates(repo: string): FindingStateRow[] {
     title: String(row.title),
     ...(row.severity === null ? {} : { severity: String(row.severity) }),
     ...(row.category === null ? {} : { category: String(row.category) }),
+    ...(row.line === null ? {} : { line: Number(row.line) }),
     resolved: Number(row.resolved) === 1,
     lineChanged: Number(row.line_changed) === 1,
     state: String(row.state) as FindingState,
