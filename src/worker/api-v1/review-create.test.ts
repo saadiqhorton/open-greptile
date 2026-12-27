@@ -238,12 +238,12 @@ describe('POST /v1/code-reviews instructions and post', () => {
 });
 
 describe('POST /v1/code-reviews tier', () => {
-  it('accepts BASE and AUTO and refuses PLUS, APEX and unknown tiers', async () => {
+  it('accepts BASE, PLUS, APEX and AUTO and refuses unknown tiers', async () => {
     const deps = fakeDeps();
     expect(parses(deps, { ...validBody, tier: 'BASE' })).toBe(true);
     expect(parses(deps, { ...validBody, tier: 'AUTO' })).toBe(true);
-    expect(parses(deps, { ...validBody, tier: 'PLUS' })).toBe(false);
-    expect(parses(deps, { ...validBody, tier: 'APEX' })).toBe(false);
+    expect(parses(deps, { ...validBody, tier: 'PLUS' })).toBe(true);
+    expect(parses(deps, { ...validBody, tier: 'APEX' })).toBe(true);
     expect(parses(deps, { ...validBody, tier: 'ULTRA' })).toBe(false);
     const result = await create(deps, { ...validBody, tier: 'AUTO' });
     expect(findCreatedReview(result.body.id)?.tier).toBe('BASE');

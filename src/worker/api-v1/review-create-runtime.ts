@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { dataDir, defaultProvider, getProvider } from '../config.ts';
 import { runReview } from '../../review/index.ts';
+import { resolveRunTier } from '../../review/run-tier.ts';
 import type { ReviewResult } from '../../review/types.ts';
 import { getKnowledge, reviewDefaults, settingsFor } from '../store.ts';
 import { ApiProblem } from './problem.ts';
@@ -100,13 +101,27 @@ export async function runCommitReview(input: ReviewRunInput): Promise<ReviewResu
   if (notes) knowledge.push({ title: 'Maintainer notes', content: notes });
   if (input.instructions) knowledge.push({ title: 'Review instructions', content: input.instructions });
   const storedRules = listStoredRules();
+  const settingsDefaults = reviewDefaults(input.owner, input.repo);
+  // A named tier replaces the repository's configured tier; omitting it uses that tier (API-62). A manual run always resolves to a tier.
+  const decision = await resolveRunTier({
+    repositoryPath: input.repositoryPath,
+    base: input.base,
+    head: input.head,
+    policyRef: input.base,
+    settingsDefaults,
+    request: input.requestedTier,
+    dryRun: false,
+    manual: true,
+    signal: input.signal,
+  });
   return runReview({
     repositoryPath: input.repositoryPath,
     base: input.base,
     head: input.head,
     provider,
     signal: input.signal,
-    settingsDefaults: reviewDefaults(input.owner, input.repo),
+    ...(decision.tier ? { tier: decision.tier } : {}),
+    settingsDefaults,
     customRules: (path) => activeRulesFor(input.owner, input.repo, path, storedRules),
     knowledge,
   });

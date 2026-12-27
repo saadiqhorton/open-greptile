@@ -171,3 +171,32 @@ describe('review-create runtime demo mode', () => {
     expect(modelRequests).toHaveLength(0);
   });
 });
+
+describe('review-create runtime tier', () => {
+  /** Commits a config setting the effort on a base, then a change on top of it. */
+  function configuredCommits(effort: string) {
+    mkdirSync(join(remote, '.opengreptile'), { recursive: true });
+    writeFileSync(join(remote, '.opengreptile', 'config.json'), JSON.stringify({ effort }));
+    git(remote, 'add', '-A');
+    git(remote, 'commit', '--quiet', '-m', 'config');
+    const configured = git(remote, 'rev-parse', 'HEAD');
+    writeFileSync(join(remote, 'app.ts'), 'export const size = 3;\n');
+    git(remote, 'add', '-A');
+    git(remote, 'commit', '--quiet', '-m', 'change');
+    return { base: configured, head: git(remote, 'rev-parse', 'HEAD') };
+  }
+
+  it('TIER-1 an omitted tier uses the configured effort', async () => {
+    const commits = configuredCommits('APEX');
+    const checked = await checkoutCommits({ owner, repo, repositoryId: '4242', baseCommitKey: commits.base, headCommitKey: commits.head, signal: new AbortController().signal }, fetchFromRemote);
+    const result = await runCommitReview({ owner, repo, ...checked, instructions: null, signal: new AbortController().signal });
+    expect(result.tier).toBe('APEX');
+  });
+
+  it('TIER-5 a requested tier replaces the configured effort', async () => {
+    const commits = configuredCommits('APEX');
+    const checked = await checkoutCommits({ owner, repo, repositoryId: '4242', baseCommitKey: commits.base, headCommitKey: commits.head, signal: new AbortController().signal }, fetchFromRemote);
+    const result = await runCommitReview({ owner, repo, ...checked, requestedTier: { tier: 'BASE', source: 'api' }, instructions: null, signal: new AbortController().signal });
+    expect(result.tier).toBe('BASE');
+  });
+});

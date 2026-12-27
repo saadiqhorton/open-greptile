@@ -86,6 +86,8 @@ vi.mock('./store.ts', () => ({
   getKnowledge: () => undefined,
   reviewFeedback: () => [],
   takeReviewInstructions: () => undefined,
+  takeReviewTier: () => undefined,
+  saveReviewTier: () => undefined,
   listFeedbackVotes: () => [],
   settingsFor: mocks.settings,
   reviewDefaults: mocks.reviewDefaults,

@@ -12,6 +12,8 @@ import { severityRank, severityWeight } from "./severity.ts";
 import { defaultSummarySettings } from "./summary.ts";
 import type { Finding, InlineFinding, ReviewerProgress, ReviewOptions, ReviewResult } from "./types.ts";
 import { riskLevels } from "../worker/auto-approve.ts";
+import { profileFor } from "./tiers.ts";
+import { verifyFindings } from "./tier-verify.ts";
 
 export { answerReviewQuestion } from "./providers.ts";
 export { ReviewEngineError } from "./types.ts";
@@ -22,13 +24,6 @@ export type { ReviewDiff, ReviewDiffFile } from "./diff.ts";
 export type { SemanticSearch } from "./context.ts";
 
 const MAX_CONTEXT_CHARS = 12000;
-/**
- * Changed-line characters per model call when the caller sets no batchChars. A
- * reasoning model's thinking grows faster than its input: measured on DeepSeek V4.1
- * Flash at low effort, 8,000 characters took 17 s, 24,000 took 66 s and 48,000 took
- * 197 s. Small batches run in parallel finish sooner than a few large ones.
- */
-const DEFAULT_REVIEW_BATCH_CHARS = 8_000;
 const MAX_LIVE_ACTIVE_DIFF_BYTES = 12 * 1024;
 // A single source line larger than one request cannot be safely split because
 // model citations must match the complete original line exactly.
@@ -101,10 +96,12 @@ export async function runReview(options: ReviewOptions & { include?: readonly st
   await policy.load(repository, rulesTree, options.settingsDefaults);
   const knowledgeOverview = trackedOverview(head, [...headTree.keys()]
     .filter((path) => reviewablePath(path) && policy.allowed(path)));
-  if (options.durable && options.provider.kind === "openai-compatible") {
+  const tier = options.tier ?? "BASE";
+  const profile = profileFor(tier, options.provider, options);
+  if (profile.durable && options.durable) {
     const { investigateChanges } = await import("./durable-review.ts");
     const result = await investigateChanges({
-      run: options.durable, options, repository, base, head, policyRef, policy, changes, baseTree, headTree, rulesTree,
+      run: options.durable, options: { ...options, provider: profile.provider }, repository, base, head, policyRef, policy, changes, baseTree, headTree, rulesTree,
     });
     const verified = verifyResult(
       result.inspectedPatches, result.snippets, result.response, policy, 0, 0, options.extras === true, result.summarySettings, reviewablePath,
@@ -122,6 +119,7 @@ export async function runReview(options: ReviewOptions & { include?: readonly st
       coverage: result.coverage,
       knowledgeOverview,
       diff: buildReviewDiff(result.patches, result.skipped),
+      tier,
     };
   }
   const patches: Patch[] = [];
@@ -146,7 +144,7 @@ export async function runReview(options: ReviewOptions & { include?: readonly st
     patches.push(patch);
   }
 
-  const batchChars = options.batchChars ?? DEFAULT_REVIEW_BATCH_CHARS;
+  const batchChars = profile.batchChars;
   const { batches, oversizedLines } = reviewBatches(patches, batchChars);
   const skippedLines = oversizedLines.length;
   skipped += new Set(oversizedLines.map(({ path }) => path)).size;
@@ -162,6 +160,7 @@ export async function runReview(options: ReviewOptions & { include?: readonly st
       knowledgeOverview,
       summarySettings: policy.summary(changes.flatMap(({ path, basePath }) => [path, basePath])),
       diff: buildReviewDiff([], skipped),
+      tier,
     };
   }
 
@@ -286,6 +285,7 @@ export async function runReview(options: ReviewOptions & { include?: readonly st
   };
   reportBatchProgress();
   reportReviewerProgress();
+  let verifierDropped = 0;
   const responses = await runBounded(batches, options.batchConcurrency ?? 2, options.signal, async (batch, index, signal) => {
     batchProgress.active++;
     const batchPatches = patchesForBatch(patches, batch);
@@ -294,7 +294,7 @@ export async function runReview(options: ReviewOptions & { include?: readonly st
     reportReviewerProgress();
     let succeeded = false;
     try {
-      const response = await modelReview(options.provider, JSON.stringify({
+      let response = await modelReview(profile.provider, JSON.stringify({
       changedLines: batch,
       patches: batchPatches.filter(({ text }) => text.length <= batchChars)
         .map(({ file, text }) => ({ path: file.path, diff: text })),
@@ -312,6 +312,12 @@ export async function runReview(options: ReviewOptions & { include?: readonly st
         // Always stream: a streamed call that goes silent is caught as stalled and resent
         // within 90 s, where a buffered one can only time out after the whole budget.
       } : { onModelText: () => {} });
+      if (profile.verify && response.findings.length) {
+        const verified = await verifyFindings(profile.provider, response.findings,
+          (path) => batchPatches.find(({ file }) => file.path === path)?.text ?? "", signal);
+        verifierDropped += verified.dropped;
+        response = { ...response, findings: verified.findings };
+      }
       succeeded = true;
       for (const finding of response.findings) {
         const title = finding.title.trim().slice(0, 180);
@@ -340,11 +346,13 @@ export async function runReview(options: ReviewOptions & { include?: readonly st
       reportReviewerProgress();
     }
   });
+  if (verifierDropped) console.warn(`Finding verification dropped ${verifierDropped} unsupported findings.`);
   const result = mergeResponses(responses);
   options.record?.("model", performance.now() - modelStarted);
 
   return {
     ...verifyResult(patches, snippets, result, policy, skipped, skippedLines, options.extras === true, summarySettings, reviewablePath),
+    tier,
     // Every touched directory has a say, including through ignored files and old rename paths (APPR-15).
     autoApprove: policy.autoApprove(changes.flatMap(({ path, basePath }) => [path, basePath])),
     knowledgeOverview,

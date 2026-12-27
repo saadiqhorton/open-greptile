@@ -10,7 +10,7 @@ import {
   listFindingStates, listFeedbackVotes, listPreferences, purgeReviewsBefore, reviewFeedback, saveBadge, saveFailureReason, saveFilterReason,
   saveFindingStates, saveOverview, savePreferences, priorReviewCount, saveReview, settingsFor, reviewDefaults, loadReview, storedReviewIds,
   savePullDetails, saveReviewTrigger, takeReviewTrigger,
-  saveReviewInstructions, takeReviewInstructions,
+  saveReviewInstructions, takeReviewInstructions, saveReviewTier, takeReviewTier,
 } from './store.ts';
 import { errorDetail, redact } from './redact.ts';
 import { activeRulesFor } from './api-v1/rules.ts';
@@ -23,10 +23,12 @@ import { gateApprovalOnFlowcheck, type AutoApprovalInput } from './auto-approve.
 import { resolveRunSettings } from '../flowcheck/run-settings.ts';
 import { keywordIndexPath, semanticRetriever, snapshotKey, updateSemanticIndex } from './semantic.ts';
 import { ReviewEngineError, reviewPreflight, runReview } from '../review/index.ts';
+import { resolveRunTier } from '../review/run-tier.ts';
 import { Repository } from '../review/git.ts';
 import { InvalidSettingsError, ReviewPolicy } from '../review/policy.ts';
 import { severityCounts as countSeverities } from '../review/severity.ts';
 import { repoKey, type FindingState, type Job, type LearnedPreference, type PriorFinding, type ReviewProgress, type ReviewStageName, type StoredReview } from './types.ts';
+import type { ReviewTier, TierDecision, TierRequest } from '../review/tier-contract.ts';
 import { derivePreferences, isRederivedKey, learnedSuppression, withoutSuppressed, type DerivedPreference } from '../review/preferences.ts';
 import { retentionDays } from '../review/durable-retention.ts';
 import { appendLiveModelText, clearLiveModel, recordLiveModelActivity, setLiveModelStage, startLiveModel, updateLiveModelBatchProgress, updateLiveModelReviewerProgress } from './live-model.ts';
@@ -48,6 +50,38 @@ async function reviewedCommit(repositoryPath: string, job: Job, signal: AbortSig
     .catch(() => '');
   return { sha: job.head, url, message };
 }
+/** The tier this run uses, or the reason it must not run. An automatic run that resolves to no tier is skipped (TIER-4). */
+async function runTier(
+  job: Job,
+  snapshot: { repositoryPath: string; base: string; policyRef?: string },
+  facts: { labels: string[]; baseBranch?: string } | undefined,
+  trigger: ReviewTrigger,
+  requested: TierRequest | undefined,
+  signal: AbortSignal,
+): Promise<{ tier: ReviewTier } | { skipped: string }> {
+  let decision: TierDecision;
+  try {
+    decision = await resolveRunTier({
+      repositoryPath: snapshot.repositoryPath,
+      base: snapshot.base,
+      head: job.head,
+      policyRef: snapshot.policyRef ?? job.head,
+      settingsDefaults: reviewDefaults(job.owner, job.repo),
+      facts: { labels: facts?.labels ?? [], targetBranch: facts?.baseBranch ?? job.baseBranch ?? '' },
+      request: requested,
+      dryRun: false,
+      manual: trigger === 'manual' || trigger === 'draft',
+      signal,
+    });
+  } catch (error) {
+    console.warn(`Review settings for ${job.owner}/${job.repo}#${job.number} could not be read; the review runs at base depth: ${redact(errorDetail(error))}`);
+    return { tier: 'BASE' };
+  }
+  if (decision.tier) return { tier: decision.tier };
+  if (trigger !== 'manual' && trigger !== 'draft') return { skipped: 'automatic reviews are off for this pull request' };
+  return { skipped: 'no review tier applies to this pull request' };
+}
+
 /** The coordinator's attempt ceiling (`maxAttempts` in convex/jobs.ts): a retry from the last attempt is recorded as failed. */
 const maxReviewAttempts = 5;
 
@@ -317,6 +351,7 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
   });
   // Read once from the store, and put back if the coordinator will retry this run.
   let instructions: string | undefined;
+  let requestedTier: TierRequest | undefined;
   try {
     const settings = settingsFor(job.owner, job.repo);
     const providerName = settings.provider ?? defaultProvider;
@@ -391,6 +426,16 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
     }
     // A rerun that no longer matches its filters must not keep the old reason.
     clearFilterReason(job.id);
+    // The tier a comment, CLI or API request asked for is read once, by the run of this head (TIER-23).
+    requestedTier = trigger === 'manual' || trigger === 'draft' ? takeReviewTier(job) : undefined;
+    const tiered = await runTier(job, snapshot, facts, trigger, requestedTier, controller.signal);
+    if ('skipped' in tiered) {
+      if (publicationMode === 'automatic') await settleApproval(job, label, undefined, undefined, snapshot, controller.signal);
+      saveFilterReason(job.id, tiered.skipped);
+      clearFailureReason(job.id);
+      await request('finish', { ...lease, status: 'filtered', draft: job.draft === true });
+      return;
+    }
     // The eyes reaction marks a review that really runs: a filtered pull request gets no reaction.
     if (progress.automatic && !job.commentId) await reactToPull(job, 'eyes');
     // Retention runs beside the review and must never fail it: a store problem only logs.
@@ -461,6 +506,7 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
     const storedRules = listStoredRules();
     const result = await runReview({
       ...snapshot, provider, signal: controller.signal,
+      tier: tiered.tier,
       settingsDefaults: reviewDefaults(job.owner, job.repo),
       customRules: (path) => activeRulesFor(job.owner, job.repo, path, storedRules),
       ...(durablePreview ? {
@@ -506,6 +552,7 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
     const reviewed = durablePreview ? undefined : { repo: repoKey(job.owner, job.repo), number: job.number };
     const finalReview: StoredReview = {
       ...result, ...(durablePreview ? { durablePreview: true } : {}),
+      tier: tiered.tier,
       unresolved: previousDiscussion.unresolved.map(({ path, title, url }) => ({ path, title, url })), checks,
       ...(reviewed ? { reviews: priorReviewCount(key, reviewed) + 1 } : {}),
       commit: await reviewedCommit(snapshot.repositoryPath, job, controller.signal),
@@ -614,6 +661,7 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
     saveFailureReason(job.id, reason);
     // Kept only while the coordinator will try again; a later rerun by a person starts clean.
     if (instructions && disposition.retry && (job.attempts ?? 0) < maxReviewAttempts) saveReviewInstructions({ ...job, instructions });
+    if (requestedTier && disposition.retry && (job.attempts ?? 0) < maxReviewAttempts) saveReviewTier({ ...job, tier: requestedTier.tier });
     // Claiming consumed the event that asked for this review; the retry is the same request.
     if (trigger !== 'manual' && trigger !== 'rebase' && disposition.retry && (job.attempts ?? 0) < maxReviewAttempts) {
       saveReviewTrigger({ owner: job.owner, repo: job.repo, number: job.number, head: job.head, trigger });

@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { dataDir } from './config.ts';
 import { migrateReviewSeverities } from '../review/severity.ts';
+import type { ReviewTier, TierRequest } from '../review/tier-contract.ts';
 import { repoKey, type FindingState, type FindingStateRow, type Job, type LearnedPreference, type RepoSettings, type StoredReview } from './types.ts';
 import type { ReviewSettings } from '../review/policy.ts';
 import type { BadgeFacts } from './badge.ts';
@@ -67,6 +68,7 @@ function db() {
   CREATE TABLE IF NOT EXISTS review_triggers (head_key TEXT PRIMARY KEY, trigger TEXT NOT NULL);
   -- What a person asked the bot to review on a head (@bot review this RFC), until that head's review claims it.
   CREATE TABLE IF NOT EXISTS review_instructions (head_key TEXT PRIMARY KEY, instructions TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS review_tiers (head_key TEXT PRIMARY KEY, tier TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS worker_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `);
   // A preferences table created before the `manual` flag lacks the column, and
@@ -151,6 +153,19 @@ export function saveReviewInstructions(pull: PullHead & { instructions: string }
 export function takeReviewInstructions(pull: PullHead): string | undefined {
   const row = db().prepare('DELETE FROM review_instructions WHERE head_key = ? RETURNING instructions').get(headKey(pull));
   return typeof row?.instructions === 'string' ? row.instructions : undefined;
+}
+
+/** Worker-local only, like the instructions: a later mention of the same head replaces it, and no tier clears it. */
+export function saveReviewTier(pull: PullHead & { tier?: ReviewTier | 'AUTO' }): void {
+  if (!pull.tier) db().prepare('DELETE FROM review_tiers WHERE head_key = ?').run(headKey(pull));
+  else db().prepare('INSERT OR REPLACE INTO review_tiers (head_key, tier) VALUES (?, ?)').run(headKey(pull), pull.tier);
+}
+
+/** Read once, by the review of that head; the request is a comment, so it can only raise the configured tier. */
+export function takeReviewTier(pull: PullHead): TierRequest | undefined {
+  const row = db().prepare('DELETE FROM review_tiers WHERE head_key = ? RETURNING tier').get(headKey(pull));
+  const tier = row?.tier;
+  return tier === 'BASE' || tier === 'PLUS' || tier === 'APEX' || tier === 'AUTO' ? { tier, source: 'comment' } : undefined;
 }
 
 /** Stored reviews of a pull request other than `id`; the caller adds the review it is about to save. */

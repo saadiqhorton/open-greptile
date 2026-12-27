@@ -9,7 +9,7 @@ const { enqueue, listJobs, clearFailureReason, currentPullLifecycle, loadReview,
 const { settingsFor, storedReviewIds } = vi.hoisted(() => ({ settingsFor: vi.fn(), storedReviewIds: vi.fn() }));
 vi.mock('./remote.ts', () => ({ request: enqueue, listJobs }));
 vi.mock('./jobs.ts', () => ({ cancelActiveReviewForPull: vi.fn(), runKey: (job: { id: string; generation: number }) => `${job.id}:${job.generation}` }));
-vi.mock('./store.ts', () => ({ clearFailureReason, loadReview, settingsFor, storedReviewIds }));
+vi.mock('./store.ts', () => ({ saveReviewTier: vi.fn(), clearFailureReason, loadReview, settingsFor, storedReviewIds }));
 vi.mock('./chat.ts', () => ({ answerForReview }));
 vi.mock('./flowcheck-hook.ts', () => ({ startFlowcheckForPull: vi.fn() }));
 vi.mock('./flowcheck-service.ts', () => ({

@@ -60,7 +60,7 @@ function steps(page: Page, journey = failed) {
   return viewer(page).getByRole("list", { name: `Steps of ${journey.title}`, exact: true });
 }
 function checkButton(page: Page, text: string, journey = failed) {
-  return steps(page, journey).getByRole("button", { name: new RegExp(`^${text}`) });
+  return steps(page, journey).getByRole("button", { name: new RegExp(text) });
 }
 function params(page: Page) {
   return Object.fromEntries(new URL(page.url()).searchParams);
@@ -72,7 +72,7 @@ async function readFlowcheckPanel(page: Page, selection = "") {
   await page.route("**/api/flowcheck/candidates?*", (route) => route.fulfill({ json: { candidates: [] } }));
   await page.route(`**/api/flowcheck/runs/${run.id}/artifacts/*`, (route) => route.fulfill({ status: 204 }));
   await page.goto(`/?review=demo-0&tab=flowcheck${selection}`);
-  await expect(page.getByRole("tab", { name: "Flowcheck", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: /^Flowcheck/ })).toHaveAttribute("aria-selected", "true");
   await expect(viewer(page).getByLabel(`Recording of ${failed.title}`, { exact: true })).toHaveAttribute("src", `/api/flowcheck/runs/${run.id}/artifacts/${failed.video}`);
 }
 
@@ -99,13 +99,14 @@ test.describe("Flowcheck archived viewer interactions", () => {
   test("distinguishes passed, P1/P2 failure, blocked reason and unattempted checks and restores a selected check", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 1000 });
     await readFlowcheckPanel(page);
-    await expect(viewer(page).getByRole("list", { name: "Flows", exact: true }).getByRole("button")).toHaveText([
-      "Archived checkoutFailed", "Archived returnsIncomplete", "Archived profilePassed",
+    // Each flow is an accordion header; the open flow's steps and checks sit inside it, so count only the headers.
+    await expect(viewer(page).getByRole("list", { name: "Flows", exact: true }).locator("button.flow-viewer-flow")).toHaveText([
+      /^Archived checkout.*Failed$/, /^Archived returns.*Incomplete$/, /^Archived profile.*Passed$/,
     ]);
     const cases = [
       ["Order heading is visible", "passed", "Passed"],
-      ["Payment is captured once", "failed", "P1Failed"],
-      ["Receipt includes the tax breakdown", "failed", "P2Failed"],
+      ["Payment is captured once", "failed", /P1.*Failed/],
+      ["Receipt includes the tax breakdown", "failed", /P2.*Failed/],
       ["Preview account can sign in", "blocked", "Blocked: Preview sign-in is unavailable; restore the preview account before retrying."],
       ["Confirmation email arrives", "not_attempted", "Not attempted"],
     ] as const;
@@ -114,7 +115,7 @@ test.describe("Flowcheck archived viewer interactions", () => {
       const button = checkButton(page, text);
       await expect(button).toHaveAttribute("data-status", status);
       await expect(button).toContainText(label);
-      colors.set(status, await button.locator(".flow-viewer-outcome").evaluate((element) => getComputedStyle(element).color));
+      colors.set(status, await button.locator(".flow-viewer-outcome, .sev").first().evaluate((element) => getComputedStyle(element).color));
     }
     // Outcome words/status and rendered visual treatment must distinguish all four outcomes.
     expect(new Set(colors.values()).size).toBe(4);
@@ -174,28 +175,27 @@ test.describe("Flowcheck archived viewer interactions", () => {
     await selected.click();
     const initialURL = page.url();
     const recording = viewer(page).getByLabel(`Recording of ${failed.title}`, { exact: true });
-    const normal = viewer(page).getByRole("button", { name: "Normal", exact: true });
-    const wide = viewer(page).getByRole("button", { name: "Wide", exact: true });
+    const widen = viewer(page).getByRole("button", { name: "Widen recording", exact: true });
     const original = await box(recording);
     const originalSteps = await box(steps(page));
     expect(originalSteps.x + originalSteps.width).toBeLessThanOrEqual(original.x);
     expect(originalSteps.y).toBeLessThan(original.y + original.height);
     await selected.press("ArrowRight");
-    await expect(wide).toHaveAttribute("aria-pressed", "true");
+    await expect(widen).toHaveAttribute("aria-pressed", "true");
     await expect(selected).toBeFocused();
     const expanded = await box(recording);
     expect(expanded.width).toBeGreaterThan(original.width * 1.4);
     expect(expanded.y + expanded.height).toBeLessThanOrEqual((await box(steps(page))).y);
     expect(page.url()).toBe(initialURL);
     await selected.press("ArrowLeft");
-    await expect(normal).toHaveAttribute("aria-pressed", "true");
+    await expect(widen).toHaveAttribute("aria-pressed", "false");
     await expect(selected).toBeFocused();
     expect((await box(recording)).width).toBeCloseTo(original.width, 0);
-    await wide.click();
-    await expect(wide).toHaveAttribute("aria-pressed", "true");
+    await widen.click();
+    await expect(widen).toHaveAttribute("aria-pressed", "true");
     expect((await box(recording)).width).toBeGreaterThan(original.width * 1.4);
-    await normal.click();
-    await expect(normal).toHaveAttribute("aria-pressed", "true");
+    await widen.click();
+    await expect(widen).toHaveAttribute("aria-pressed", "false");
     expect((await box(recording)).width).toBeCloseTo(original.width, 0);
     await expect(selected).toHaveAttribute("aria-current", "true");
     expect(page.url()).toBe(initialURL);
@@ -207,22 +207,26 @@ test.describe("Flowcheck archived viewer interactions", () => {
     const selected = checkButton(page, "Payment is captured once");
     await selected.focus();
     const initialURL = page.url();
-    const normal = viewer(page).getByRole("button", { name: "Normal", exact: true });
+    const widen = viewer(page).getByRole("button", { name: "Widen recording", exact: true });
     const recording = viewer(page).getByLabel(`Recording of ${failed.title}`, { exact: true });
     const originalWidth = (await box(recording)).width;
     for (const modifier of ["Shift", "Control", "Meta", "Alt"]) {
       for (const key of ["ArrowDown", "ArrowRight"]) await pressWithoutCancellation(selected, `${modifier}+${key}`);
       await expect(selected).toBeFocused();
       await expect(selected).toHaveAttribute("aria-current", "true");
-      await expect(normal).toHaveAttribute("aria-pressed", "true");
+      await expect(widen).toHaveAttribute("aria-pressed", "false");
       expect(page.url()).toBe(initialURL);
     }
-    await expect(recording).toHaveAttribute("controls", "");
+    const timeline = viewer(page).getByRole("slider", { name: "Recording position", exact: true });
+    await expect(timeline).toBeVisible();
     await expect(recording).not.toHaveAttribute("autoplay", "");
-    await recording.focus();
-    for (const key of ["ArrowDown", "ArrowRight", "ArrowUp", "ArrowLeft"]) await pressWithoutCancellation(recording, key);
-    await expect(recording).toBeFocused();
-    await expect(normal).toHaveAttribute("aria-pressed", "true");
+    await timeline.focus();
+    // The timeline is a slider: Up and Down are left alone, while Left and Right seek the recording and are handled
+    // (default prevented). Neither pair may move the selected check or the address.
+    for (const key of ["ArrowDown", "ArrowUp"]) await pressWithoutCancellation(timeline, key);
+    for (const key of ["ArrowRight", "ArrowLeft"]) await timeline.press(key);
+    await expect(timeline).toBeFocused();
+    await expect(widen).toHaveAttribute("aria-pressed", "false");
     await expect(selected).toHaveAttribute("aria-current", "true");
     expect(page.url()).toBe(initialURL);
     expect((await box(recording)).width).toBeCloseTo(originalWidth, 0);
@@ -235,7 +239,7 @@ test.describe("Flowcheck archived viewer interactions", () => {
     expect(await search.evaluate((element) => (element as HTMLInputElement).selectionStart)).toBe(6);
     await pressWithoutCancellation(search, "ArrowDown");
     await expect(selected).toHaveAttribute("aria-current", "true");
-    await expect(normal).toHaveAttribute("aria-pressed", "true");
+    await expect(widen).toHaveAttribute("aria-pressed", "false");
     expect(page.url()).toBe(initialURL);
   });
 

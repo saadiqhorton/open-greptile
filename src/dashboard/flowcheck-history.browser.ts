@@ -110,7 +110,7 @@ test.describe("Flowcheck history inspection", () => {
     await expect(runButton(page, 250)).toHaveAttribute("aria-current", "true");
     await expect(page.getByRole("list", { name: "Archived flow runs" }).getByRole("button")).toHaveCount(51);
     await expect(selected.locator("video")).toHaveAttribute("src", `/api/flowcheck/runs/${runs[1]!.runId}/artifacts/${runs[1]!.result.video}`);
-    await expect(selected.locator("video")).toHaveAttribute("controls", "");
+    await expect(selected.getByRole("slider", { name: "Recording position", exact: true })).toBeVisible();
     await expect(selected.locator("video")).not.toHaveAttribute("autoplay", "");
     await runButton(page, 202).click();
     await expect(runButton(page, 202)).toHaveAttribute("aria-current", "true");

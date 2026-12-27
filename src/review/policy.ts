@@ -8,6 +8,8 @@ import type { BlobEntry, Repository } from "./git.ts";
 import { defaultSummarySettings, summarySectionIds, type SummarySectionId, type SummarySettings, type SummaryTarget } from "./summary.ts";
 import { normalizeSeverity, severityRank, type Severity } from "./severity.ts";
 import { autoApprovePolicySchema, mergeAutoApprovePolicies, strictestAutoApprovePolicy, type ResolvedAutoApprovePolicy } from "../worker/auto-approve.ts";
+import { maxTierRules, type AutoMaxTier, type TierRule, type TierSetting } from "./tier-contract.ts";
+const tierSettingKeys = ["effort", "autoMaxTier", "tierRules"];
 
 const pathScopes = z.array(z.string().max(300)).max(64);
 const prPatterns = z.array(z.string().max(300)).max(64);
@@ -69,6 +71,17 @@ export const reviewSettingsSchema = z.object({
   /** OpenGreptile only: false reviews lockfiles, snapshots and generated files too. */
   defaultIgnores: z.boolean().optional(),
   strictness: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
+  /** Tier settings (CFG-21): the effort per directory, the largest tier AUTO may pick, and rules that raise it. */
+  effort: z.enum(["BASE", "PLUS", "APEX", "AUTO", "NONE"]).optional(),
+  autoMaxTier: z.enum(["PLUS", "APEX"]).optional(),
+  tierRules: z.array(z.object({
+    conditions: z.array(z.discriminatedUnion("type", [
+      z.object({ type: z.literal("label"), includes: pathScopes }),
+      z.object({ type: z.literal("targetBranch"), includes: pathScopes }),
+      z.object({ type: z.literal("filesChanged"), moreThan: z.number().int().min(0) }),
+    ])).min(1),
+    tier: z.enum(["BASE", "PLUS", "APEX", "AUTO"]),
+  })).max(maxTierRules).optional(),
   instructions: instructionsSchema.optional(),
   disabledRules: z.array(z.string()).max(64).optional(),
   rules: z.array(z.object({
@@ -207,6 +220,8 @@ async function readJSON<T>(repository: Repository, entry: BlobEntry, schema: z.Z
   if (parsed.error.issues.some((issue) => issue.path.includes("strictness"))) {
     throw new InvalidSettingsError("Review settings are invalid: strictness must be 1, 2 or 3.");
   }
+  const tierKey = tierSettingKeys.find((key) => parsed.error.issues.some((issue) => issue.path.includes(key)));
+  if (tierKey) throw new InvalidSettingsError(`Review settings are invalid: ${tierKey} has an invalid value.`);
   return undefined;
 }
 
@@ -470,6 +485,37 @@ export class ReviewPolicy {
       if (settings[key] !== undefined) return settings[key];
     }
     return undefined;
+  }
+
+  /** The effort the nearest repository config sets for a directory ("" is the root). Dashboard defaults are read by dashboardEffort. */
+  effortForDirectory(directory: string): TierSetting | undefined {
+    const chain = ["."];
+    let scope = "";
+    for (const part of directory.split("/").filter(Boolean)) {
+      scope = scope ? `${scope}/${part}` : part;
+      chain.push(scope);
+    }
+    for (const name of chain.reverse()) {
+      const effort = this.configs.get(name)?.settings.effort;
+      if (effort !== undefined) return effort;
+    }
+    return undefined;
+  }
+
+  /** The effort set by the nearest dashboard default, repository defaults beating organization defaults. */
+  dashboardEffort(): TierSetting | undefined {
+    for (const { settings } of [...this.defaultLayers].reverse()) {
+      if (settings.effort !== undefined) return settings.effort;
+    }
+    return undefined;
+  }
+
+  autoMaxTier(): AutoMaxTier | undefined {
+    return this.rootSetting("autoMaxTier");
+  }
+
+  tierRules(): TierRule[] {
+    return this.rootSetting("tierRules") ?? [];
   }
 
   /**

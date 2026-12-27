@@ -5,6 +5,9 @@ import type { SummarySectionId } from "../../review/summary";
 import { errorMessage, update } from "../api";
 import { CustomContextEditor, RulesEditor, customContextTextLimit, ruleLimit, ruleTextLimit } from "./RulesEditor";
 import type { CustomContextDraft, RuleDraft } from "./RulesEditor";
+import type { AutoMaxTier, TierSetting } from "../../review/tier-contract";
+import { TierRulesEditor, tierRuleDrafts, tierRulesFromDrafts } from "./TierRulesEditor";
+import type { TierRuleDraft } from "./TierRulesEditor";
 
 // The dashboard edits the same keys a repository file sets. A control left on its inherit option is omitted from the saved object.
 // Keys the form does not show are kept from the saved settings and written back unchanged.
@@ -68,6 +71,9 @@ const commentHeaderLimit = 10_000;
 /** Settings the form owns. A save replaces these and keeps every other key from the saved settings. */
 const formSettingKeys = [
   "strictness",
+  "effort",
+  "autoMaxTier",
+  "tierRules",
   "commentTypes",
   "instructions",
   "reviewDrafts",
@@ -118,6 +124,12 @@ type SummaryTargetSetting = NonNullable<NonNullable<ReviewSettings["summary"]>["
 /** Form state. Empty strings and `undefined` mean "inherit", so an unset control is never saved. */
 export interface ReviewSettingsDraft {
   strictness: "" | "1" | "2" | "3";
+  /** Review tier; empty inherits. `NONE` stops automatic reviews and manual or comment requests still run. */
+  effort: "" | TierSetting;
+  /** The deepest tier Auto may pick; only shown and saved when the tier is Auto or inherited. */
+  autoMaxTier: "" | AutoMaxTier;
+  /** Ordered tier rules; an empty list inherits. */
+  tierRules: TierRuleDraft[];
   /** `undefined` inherits the comment types; otherwise the listed kinds are allowed (at least one). */
   commentTypes: CommentType[] | undefined;
   instructions: string;
@@ -251,6 +263,9 @@ export function draftFromSettings(settings?: ReviewSettings): ReviewSettingsDraf
   const summary = settings?.summary;
   return {
     strictness: settings?.strictness ? String(settings.strictness) as "1" | "2" | "3" : "",
+    effort: settings?.effort ?? "",
+    autoMaxTier: settings?.autoMaxTier ?? "",
+    tierRules: tierRuleDrafts(settings?.tierRules),
     commentTypes: settings?.commentTypes ? [...settings.commentTypes] : undefined,
     instructions: [settings?.instructions ?? ""].flat().join("\n\n"),
     reviewDrafts: settings?.reviewDrafts === undefined ? "" : settings.reviewDrafts ? "review" : "skip",
@@ -302,6 +317,8 @@ export function settingsFromDraft(draft: ReviewSettingsDraft): { settings?: Revi
   if (draft.ignorePatterns.length > ignorePatternsLimit) return { error: `Ignore patterns can be at most ${ignorePatternsLimit} characters.` };
   if (draft.commentTypes !== undefined && draft.commentTypes.length === 0) return { error: "Choose at least one comment type, or use the inherited value." };
   if (draft.rules.length > ruleLimit) return { error: `A review can have at most ${ruleLimit} rules.` };
+  const tierRules = tierRulesFromDrafts(draft.tierRules);
+  if (tierRules.error) return { error: tierRules.error };
   if (draft.commentHeader.length > commentHeaderLimit) return { error: `The comment header can be at most ${commentHeaderLimit.toLocaleString("en-US")} characters.` };
   const ids = new Set<string>();
   for (const [index, rule] of draft.rules.entries()) {
@@ -328,6 +345,9 @@ export function settingsFromDraft(draft: ReviewSettingsDraft): { settings?: Revi
 
   const settings = omit<ReviewSettings>(draft.preserved, formSettingKeys) as ReviewSettings;
   if (draft.strictness) settings.strictness = Number(draft.strictness) as 1 | 2 | 3;
+  if (draft.effort) settings.effort = draft.effort;
+  if (draft.autoMaxTier && (draft.effort === "" || draft.effort === "AUTO")) settings.autoMaxTier = draft.autoMaxTier;
+  if (tierRules.rules) settings.tierRules = tierRules.rules;
   if (draft.commentTypes) settings.commentTypes = [...draft.commentTypes];
   if (draft.instructions.trim()) settings.instructions = draft.instructions;
   if (draft.reviewDrafts) settings.reviewDrafts = draft.reviewDrafts === "review";
@@ -430,6 +450,26 @@ export function ReviewSettingsFields({ idPrefix, draft, onChange, inheritLabel, 
             <option value="3">{strictnessLabels["3"]}</option>
           </select>
         </label>
+        <label>Review tier
+          <select aria-describedby={id("tier-hint")} value={draft.effort} onChange={(event) => set({ effort: event.target.value as ReviewSettingsDraft["effort"] })}>
+            <option value="">{inheritLabel}</option>
+            <option value="BASE">Base</option>
+            <option value="PLUS">Plus</option>
+            <option value="APEX">Apex</option>
+            <option value="AUTO">Auto</option>
+            <option value="NONE">None</option>
+          </select>
+        </label>
+        <p className="flowcheck-settings-hint publication-hint" id={id("tier-hint")}>None: no automatic reviews; manual and comment requests still run.</p>
+        {(draft.effort === "" || draft.effort === "AUTO") && (
+          <label>Auto may use up to
+            <select value={draft.autoMaxTier} onChange={(event) => set({ autoMaxTier: event.target.value as ReviewSettingsDraft["autoMaxTier"] })}>
+              <option value="">{inheritLabel}</option>
+              <option value="PLUS">Plus (Auto picks Base or Plus)</option>
+              <option value="APEX">Apex (no cap)</option>
+            </select>
+          </label>
+        )}
         <label>Review draft pull requests
           <select value={draft.reviewDrafts} onChange={(event) => set({ reviewDrafts: event.target.value as ReviewSettingsDraft["reviewDrafts"] })}>
             <option value="">{inheritLabel}</option>
@@ -494,6 +534,13 @@ export function ReviewSettingsFields({ idPrefix, draft, onChange, inheritLabel, 
         </label>
         <p className="flowcheck-settings-hint publication-hint" id={id("instructions-hint")}>{byteLength(draft.instructions).toLocaleString("en-US")}/{instructionsLimit.toLocaleString("en-US")} bytes. An empty field uses the {inherit}.</p>
       </fieldset>
+
+      <TierRulesEditor
+        idPrefix={id("tier-rules")}
+        rules={draft.tierRules}
+        disabled={disabled}
+        onChange={(tierRules) => set({ tierRules })}
+      />
 
       <fieldset className="flowcheck-settings" disabled={disabled}>
         <legend>Review output</legend>

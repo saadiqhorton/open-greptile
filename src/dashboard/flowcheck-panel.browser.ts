@@ -45,7 +45,7 @@ async function readFlowcheckPanel(page: Page, selection = "") {
   await page.route(`**/api/flowcheck/runs/${earlier.id}`, (route) => route.fulfill({ json: detailOf(earlier) }));
   await page.route("**/api/flowcheck/candidates?*", (route) => route.fulfill({ json: { candidates: [] } }));
   await page.goto(`/?review=demo-0&tab=flowcheck${selection}`);
-  await expect(page.getByRole("tab", { name: "Flowcheck", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: /^Flowcheck/ })).toHaveAttribute("aria-selected", "true");
   await expect(testedFlows(page)).toBeVisible();
 }
 

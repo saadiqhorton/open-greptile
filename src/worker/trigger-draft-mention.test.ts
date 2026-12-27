@@ -8,7 +8,7 @@ const { enqueue, listJobs, clearFailureReason, startFlowcheck, currentPullLifecy
 }));
 vi.mock('./remote.ts', () => ({ request: enqueue, listJobs }));
 vi.mock('./jobs.ts', () => ({ cancelActiveReviewForPull: cancelActiveReview }));
-vi.mock('./store.ts', () => ({ clearFailureReason, takeReviewTrigger: takeTrigger }));
+vi.mock('./store.ts', () => ({ saveReviewTier: vi.fn(), clearFailureReason, takeReviewTrigger: takeTrigger }));
 vi.mock('./flowcheck-hook.ts', () => ({ startFlowcheckForPull: startFlowcheck }));
 vi.mock('./flowcheck-service.ts', () => ({
   getFlowcheckService: () => ({ recordPullEvent: vi.fn(), eventFor: vi.fn() }),

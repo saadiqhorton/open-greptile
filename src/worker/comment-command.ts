@@ -1,3 +1,4 @@
+import type { ReviewTier } from '../review/tier-contract.ts';
 const loginPattern = /^[A-Za-z0-9-]{1,39}$/;
 const githubName = /^[A-Za-z0-9_.-]{1,100}$/;
 const trustedAssociations: Record<string, true> = { OWNER: true, MEMBER: true, COLLABORATOR: true };
@@ -10,7 +11,7 @@ export class CommentCommandError extends Error {
   }
 }
 
-export type ParsedCommand = { command: 'flowcheck' | 'review' | 'question'; instructions?: string; reviewDraft?: true };
+export type ParsedCommand = { command: 'flowcheck' | 'review' | 'question'; instructions?: string; reviewDraft?: true; requestedTier?: ReviewTier | 'AUTO' };
 
 export type IssueCommentCommand = ParsedCommand & {
   installationId: number;
@@ -65,18 +66,24 @@ export function parseCommand(body: string, botLogin: string): ParsedCommand | nu
 
   const rest = body.slice(match.index + match[0].length);
   const keyword = /^[ \t]*(flowcheck|review)(?=\s|$)/i.exec(rest);
+  const isReview = keyword?.[1].toLowerCase() === 'review';
   // `review this draft` asks for one review of a draft pull request, regardless of the draft opt-in (TRIG-4).
-  const draftPhrase = keyword?.[1].toLowerCase() === 'review'
-    ? /^[ \t]+this[ \t]+draft(?=[\s.!,?]|$)[.!,?]*/i.exec(rest.slice(keyword[0].length))
+  const draftPhrase = isReview ? /^[ \t]+this[ \t]+draft(?=[\s.!,?]|$)[.!,?]*/i.exec(rest.slice(keyword[0].length)) : null;
+  // `review this at apex` (or base, plus, auto) asks for that tier on this head (TIER-23); other words stay instructions.
+  const tierPhrase = isReview && !draftPhrase
+    ? /^[ \t]+this[ \t]+at[ \t]+(base|plus|apex|auto)(?=[\s.!,?]|$)[.!,?]*/i.exec(rest.slice(keyword[0].length))
     : null;
-  const text = rest.slice((keyword?.[0].length ?? 0) + (draftPhrase?.[0].length ?? 0)).trim();
+  const phrase = draftPhrase ?? tierPhrase;
+  const text = rest.slice((keyword?.[0].length ?? 0) + (phrase?.[0].length ?? 0)).trim();
   const instructions = Array.from(text).slice(0, maxInstructionChars).join('');
   if (!keyword && text.endsWith('?')) return { command: 'question', instructions };
   const command = keyword?.[1].toLowerCase() === 'flowcheck' ? 'flowcheck' : 'review';
+  const requestedTier = tierPhrase ? tierPhrase[1].toUpperCase() as ReviewTier | 'AUTO' : undefined;
   return {
     command,
     ...(instructions ? { instructions } : {}),
     ...(draftPhrase ? { reviewDraft: true as const } : {}),
+    ...(requestedTier ? { requestedTier } : {}),
   };
 }
 
@@ -125,5 +132,6 @@ export function projectIssueComment(
     command: command.command,
     ...(command.instructions ? { instructions: command.instructions } : {}),
     ...(command.reviewDraft ? { reviewDraft: true as const } : {}),
+    ...(command.requestedTier ? { requestedTier: command.requestedTier } : {}),
   };
 }

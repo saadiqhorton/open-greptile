@@ -18,11 +18,13 @@ import { versionCommand } from './cli/version.ts';
 import { installInterruptHandler } from './cli/interrupt.ts';
 import { changedPathsBetween, heldBackSensitivePaths } from './cli/review-sensitive.ts';
 import { restReviewOf } from './cli/rest-review.ts';
+import { resolveRunTier } from '../review/run-tier.ts';
+import { parseTierFlag } from './cli/tier.ts';
 
 // Exit codes: 0 = review completed, 1 = review failed or incomplete, 2 = usage error.
 const EXIT_INCOMPLETE = 1;
 const EXIT_USAGE = 2;
-const reviewUsage = 'Usage: npm run review -- --base <ref> [-b, --target-branch <ref>] [--head <branch>] [--repo .] [--include <paths...>] [--instructions <text>] [--json | --agent | --text] [--color | --no-color] [--context 0-60] [--layout comments|diff] [--width 40-240] [--extras] [--durable-preview [--durable-generation 1]]\nCommands:\n  review get <ID> [--json | --agent | --text] [--layout comments|diff] [--context 0-60] [--width 40-240] [--color | --no-color]\n  review list [--status S] [--repository-id ID] [--cursor C] [--json]\n  review status [--commit SHA] [--repo PATH] [--json]\n  findings list --review-id ID [--cursor C] [--json]\n  rules [list|get|create|update|delete] [--json] [-n|--dry-run]\n  settings list|get|set|unset|path [--json] | settings repositories list|get\n  login [--api-key] | logout | whoami | --version';
+const reviewUsage = 'Usage: npm run review -- --base <ref> [-b, --target-branch <ref>] [--head <branch>] [--repo .] [--include <paths...>] [--instructions <text>] [--json | --agent | --text] [--color | --no-color] [--context 0-60] [--layout comments|diff] [--width 40-240] [--extras] [--tier base|plus|apex|auto] [--durable-preview [--durable-generation 1]]\nCommands:\n  review get <ID> [--json | --agent | --text] [--layout comments|diff] [--context 0-60] [--width 40-240] [--color | --no-color]\n  review list [--status S] [--repository-id ID] [--cursor C] [--json]\n  review status [--commit SHA] [--repo PATH] [--json]\n  findings list --review-id ID [--cursor C] [--json]\n  rules [list|get|create|update|delete] [--json] [-n|--dry-run]\n  settings list|get|set|unset|path [--json] | settings repositories list|get\n  login [--api-key] | logout | whoami | --version';
 
 const context: CliContext = {
   env: process.env,
@@ -102,6 +104,7 @@ async function review(argv: string[]): Promise<void> {
       options: {
         base: { type: 'string' }, head: { type: 'string' },
         'target-branch': { type: 'string', short: 'b' }, instructions: { type: 'string' },
+        tier: { type: 'string' },
         repo: { type: 'string', default: '.' }, extras: { type: 'boolean' }, 'durable-preview': { type: 'boolean' },
         'durable-generation': { type: 'string', default: '1' }, help: { type: 'boolean' },
       },
@@ -109,6 +112,13 @@ async function review(argv: string[]): Promise<void> {
   } catch (error) {
     // An unknown flag or a flag without its value is a usage error, not a crash.
     console.error(`${error instanceof Error ? error.message : String(error)}\n${reviewUsage}`);
+    process.exitCode = EXIT_USAGE;
+    return;
+  }
+  // CLI-140 and TIER-24: an unknown tier is a usage error that lists the accepted values; no review starts.
+  const tierChoice = values.tier === undefined ? undefined : parseTierFlag(values.tier);
+  if (tierChoice !== undefined && 'error' in tierChoice) {
+    console.error(`${tierChoice.error}\n${reviewUsage}`);
     process.exitCode = EXIT_USAGE;
     return;
   }
@@ -158,6 +168,16 @@ async function review(argv: string[]): Promise<void> {
       if (durablePreview && (!Number.isSafeInteger(generation) || generation < 1)) {
         throw new Error('Invalid durable generation');
       }
+      const settingsDefaults = instructions !== undefined ? [{ instructions }] : undefined;
+      // A local run never posts, so Auto runs at BASE; a configured tier or tier rule still applies (TIER-23).
+      const requested = tierChoice?.tier;
+      const decision = await resolveRunTier({
+        repositoryPath: values.repo, base: mergeBase, head: headSha, policyRef: mergeBase,
+        ...(settingsDefaults ? { settingsDefaults } : {}),
+        facts: { labels: [], targetBranch: base },
+        request: requested === undefined ? undefined : { tier: requested, source: 'cli' },
+        dryRun: true, manual: true,
+      });
       // The same batching the worker uses, so a local run takes as long as a real review.
       const result = await runReview({
         base: mergeBase, head: headSha, repositoryPath: values.repo, provider,
@@ -169,7 +189,8 @@ async function review(argv: string[]): Promise<void> {
           },
         } : {}),
         extras: values.extras, include,
-        ...(instructions !== undefined ? { settingsDefaults: [{ instructions }] } : {}),
+        ...(settingsDefaults ? { settingsDefaults } : {}),
+        ...(decision.tier ? { tier: decision.tier } : {}),
         batchConcurrency: parseReviewBatchWorkers(process.env.REVIEW_BATCH_WORKERS),
         batchChars: parseReviewBatchChars(process.env.REVIEW_BATCH_CHARS),
       });

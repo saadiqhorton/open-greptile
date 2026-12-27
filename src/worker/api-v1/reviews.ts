@@ -94,6 +94,8 @@ function listItem(job: Job) {
     head: job.head,
     createdAt: job.createdAt,
     skipReason: job.status === 'cancelled' ? 'CANCELLED' : null,
+    // API-62: a review shows BASE while PENDING, then the tier it ran at; no stored tier reads as BASE.
+    tier: status === 'PENDING' ? 'BASE' : review?.tier ?? 'BASE',
     confidenceScore: resultOf(status, review)?.confidenceScore ?? null,
   };
 }
@@ -110,6 +112,7 @@ function detailOf(job: Job) {
     head: job.head,
     createdAt: job.createdAt,
     skipReason: job.status === 'cancelled' ? 'CANCELLED' : null,
+    tier: status === 'PENDING' ? 'BASE' : review?.tier ?? 'BASE',
     result: resultOf(status, review),
     findings: findingsOf(job.id, review),
   };

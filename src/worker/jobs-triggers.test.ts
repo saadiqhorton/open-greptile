@@ -66,6 +66,8 @@ vi.mock('./store.ts', () => ({
   getKnowledge: () => 'Private repo rule',
   reviewFeedback: () => [],
   takeReviewInstructions: () => undefined,
+  takeReviewTier: () => undefined,
+  saveReviewTier: () => undefined,
   saveReviewTrigger: mocks.saveTrigger,
   listFeedbackVotes: () => [],
   settingsFor: mocks.settings,

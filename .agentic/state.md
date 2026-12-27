@@ -89,6 +89,8 @@ After implementation, run `/review-code` with a fresh agent. It should write cha
 
 ### Parity handoff (2026-12-27)
 
+**Superseded: read [handoff.md](handoff.md)** (stopped by the owner later on 2026-12-27, with uncommitted work). The text below describes the run at its 40-wave cap.
+
 The run reached its 40-wave cap. `node scripts/check-parity-matrix.mjs` reports 343 pass, 528 todo, 46 excluded. No row is marked blocked. The goal is not complete.
 
 Remaining rows, grouped by what each group needs before work can start:

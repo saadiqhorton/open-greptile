@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync
 import { join } from 'node:path';
 import { dataDir } from '../config.ts';
 import type { Finding, InlineFinding } from '../../review/types.ts';
+import type { ReviewTier } from '../../review/tier-contract.ts';
 
 /**
  * Reviews created through POST /v1/code-reviews, kept in DATA_DIR/created-code-reviews.json.
@@ -37,6 +38,8 @@ export type CreatedReviewRecord = {
   verdict?: string;
   findings: InlineFinding[];
   outsideDiff: Finding[];
+  /** The tier a completed review ran at; absent until then, when the view shows BASE. */
+  tier?: ReviewTier;
   createdAt: string;
   updatedAt: string;
 };

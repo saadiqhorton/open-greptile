@@ -1,4 +1,5 @@
 import type { ReviewSettings } from '../review/policy.ts';
+import type { ReviewTier } from '../review/tier-contract.ts';
 
 export type Mode = 'preview' | 'automatic';
 export type ProviderName = 'ollama' | 'openai' | 'anthropic' | 'openai-compatible' | 'opencode' | 'codex-agent' | 'claude-code';
@@ -145,4 +146,6 @@ export type StoredReview = import('../review/index.ts').ReviewResult & {
   reviews?: number;
   /** The reviewed head commit: its link and full message, from the worker's clone. */
   commit?: { sha: string; url: string; message: string };
+  /** The tier this review ran at: BASE, PLUS or APEX (TIER-8). */
+  tier?: ReviewTier;
 };

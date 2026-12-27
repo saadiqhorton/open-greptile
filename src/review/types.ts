@@ -1,3 +1,4 @@
+import type { ReviewTier } from "./tier-contract.ts";
 import type { ReviewDiff } from "./diff.ts";
 import type { Severity } from "./severity.ts";
 import type { SummarySettings } from "./summary.ts";
@@ -59,6 +60,7 @@ export interface ReviewResult {
   coverage?: ReviewCoverage[];
   summary: string;
   verdict: "clean" | "findings" | "incomplete";
+  tier?: ReviewTier;
   confidence: number;
   findings: InlineFinding[];
   outsideDiff: Finding[];
@@ -163,6 +165,8 @@ export interface ReviewOptions {
    * parallel beat fewer large ones.
    */
   batchChars?: number;
+  /** Review tier for this run; undefined runs as BASE. Settings from the tier resolver are passed here. */
+  tier?: ReviewTier;
   /** Optional semantic search, fused with keyword search for review context. */
   semantic?: import("./context.ts").SemanticSearch;
   /** Receives raw incremental model text only when this review has one model batch. */

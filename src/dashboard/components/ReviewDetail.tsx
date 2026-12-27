@@ -309,7 +309,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
       <div className="review-tabs" role="tablist" aria-label="Pull request review views">
         {tabs.map(([tab, label]) => (
           <button key={tab} id={`${tab}-tab-${job.id}`} type="button" role="tab" tabIndex={visibleTab === tab ? 0 : -1} aria-selected={visibleTab === tab} aria-controls={`${tab}-panel-${job.id}`} onKeyDown={navigateTabs} onClick={() => setActiveTab(tab)}>
-            {label}{tab === "review" && <> <span>{allFindings.length}</span></>}{tab === "diff" && diff && <> <span>{diff.files.length}</span></>}
+            {label}{tab === "review" && <> <span>{allFindings.length}</span></>}{tab === "diff" && diff && <> <span>{diff.files.length}</span></>}{tab === "flowcheck" && job.flowcheckFlowCount !== undefined && <> <span>{job.flowcheckFlowCount}</span></>}
           </button>
         ))}
       </div>

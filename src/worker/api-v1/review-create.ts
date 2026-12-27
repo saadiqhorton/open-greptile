@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { ReviewResult } from '../../review/types.ts';
+import type { TierRequest } from '../../review/tier-contract.ts';
 import { ApiProblem } from './problem.ts';
 import type { ApiRoute } from './router.ts';
 import { repositoryIdFor, type V1Repository } from './routes.ts';
@@ -44,6 +45,8 @@ export type ReviewRunInput = {
   base: string;
   head: string;
   instructions: string | null;
+  /** The tier the request named; undefined leaves the engine's default. */
+  requestedTier?: TierRequest;
   signal: AbortSignal;
 };
 
@@ -82,9 +85,6 @@ const sharedFields = {
 function refuseUnsupportedOptions(body: { post?: boolean; tier?: string }, ctx: z.RefinementCtx) {
   if (body.post === true) {
     ctx.addIssue({ code: 'custom', path: ['post'], message: 'post: true is not supported; reviews created here are never posted to the merge request' });
-  }
-  if (body.tier === 'PLUS' || body.tier === 'APEX') {
-    ctx.addIssue({ code: 'custom', path: ['tier'], message: `tier ${body.tier} is not supported; reviews run at BASE depth` });
   }
 }
 
@@ -183,7 +183,7 @@ function supersedeSameCommit(record: CreatedReviewRecord, headSha: string, now: 
   cancelReviews(same.slice(0, -1), now);
 }
 
-function startReview(record: CreatedReviewRecord, controller: AbortController, deps: ReviewCreateDeps, clock: () => number, diff: string | null) {
+function startReview(record: CreatedReviewRecord, controller: AbortController, deps: ReviewCreateDeps, clock: () => number, diff: string | null, requestedTier: TierRequest | undefined) {
   const { signal } = controller;
   // A finished review (including one cancelled by a newer request) is never overwritten.
   const settle = (patch: Partial<CreatedReviewRecord>) => {
@@ -216,10 +216,11 @@ function startReview(record: CreatedReviewRecord, controller: AbortController, d
         base: commits.base,
         head: diffHead,
         instructions: record.instructions,
+        requestedTier,
         signal,
       });
       if (signal.aborted) return;
-      settle({ status: 'COMPLETED', verdict: result.verdict, summary: result.summary, confidence: result.confidence, findings: result.findings, outsideDiff: result.outsideDiff });
+      settle({ status: 'COMPLETED', verdict: result.verdict, summary: result.summary, confidence: result.confidence, findings: result.findings, outsideDiff: result.outsideDiff, tier: result.tier ?? 'BASE' });
     } catch (error) {
       if (signal.aborted) return;
       console.error(`Review ${record.id} failed:`, error);
@@ -230,7 +231,7 @@ function startReview(record: CreatedReviewRecord, controller: AbortController, d
   })();
 }
 
-/** The public view of a created review. Only BASE depth runs, so tier is always BASE. */
+/** The public view of a created review. A review shows BASE until it completes, then the tier it ran at. */
 export function viewCreatedReview(record: CreatedReviewRecord) {
   return {
     id: record.id,
@@ -246,7 +247,7 @@ export function viewCreatedReview(record: CreatedReviewRecord) {
     sourceBranch: record.sourceBranch,
     targetBranch: record.targetBranch,
     instructions: record.instructions,
-    tier: 'BASE' as const,
+    tier: record.tier ?? 'BASE',
     post: false as const,
     skipReason: record.skipReason,
     confidenceScore: record.confidence,
@@ -381,7 +382,8 @@ export function reviewCreateRoutes(deps: ReviewCreateDeps): ApiRoute[] {
         insertCreatedReview(record);
         const controller = new AbortController();
         running.set(record.id, controller);
-        startReview(record, controller, deps, clock, input.changeType === 'DIFF' ? input.diff : null);
+        const requested: TierRequest | undefined = input.tier === undefined ? undefined : { tier: input.tier, source: 'api' };
+        startReview(record, controller, deps, clock, input.changeType === 'DIFF' ? input.diff : null, requested);
         return {
           status: 201,
           body: viewCreatedReview(record),

@@ -5,7 +5,7 @@ import { projectIssueComment, type IssueCommentCommand } from './comment-command
 import { startFlowcheckForPull } from './flowcheck-hook.ts';
 import { getFlowcheckService } from './flowcheck-service.ts';
 import { listJobs, request } from './remote.ts';
-import { takeReviewTrigger, clearFailureReason, loadReview, settingsFor, storedReviewIds } from './store.ts';
+import { takeReviewTrigger, clearFailureReason, loadReview, saveReviewTier, settingsFor, storedReviewIds } from './store.ts';
 import { mode } from './config.ts';
 import type { Job } from './types.ts';
 import { answerForReview } from './chat.ts';
@@ -270,6 +270,12 @@ async function reviewOnMention(
     if (pendingDraft) takeReviewTrigger(pendingDraft);
     pendingDraft = undefined;
   };
+  // The tier a mention asked for, saved for this head before the request so the claiming worker finds it (TIER-23).
+  let pendingTier: { owner: string; repo: string; number: number; head: string } | undefined;
+  const withdrawTier = () => {
+    if (pendingTier) saveReviewTier({ ...pendingTier });
+    pendingTier = undefined;
+  };
   try {
     const current = await currentPullLifecycle(command.installationId, command.owner, command.repo, command.number);
     if (current.state !== 'open') return;
@@ -277,7 +283,10 @@ async function reviewOnMention(
     // It is kept only once the coordinator accepts the request, so a rejected one cannot leak into a later rerun.
     // A bare mention passes an empty string, which clears instructions an earlier mention left unread.
     const keepInstructions = (accepted: unknown) => {
-      if (accepted === false) return withdrawDraft();
+      if (accepted === false) {
+        withdrawTier();
+        return withdrawDraft();
+      }
       onReviewInstructions?.({
         owner: command.owner, repo: command.repo, number: command.number,
         head: current.headSha, instructions: command.instructions ?? '',
@@ -290,6 +299,12 @@ async function reviewOnMention(
       pendingDraft = { owner: command.owner, repo: command.repo, number: command.number, head: current.headSha };
       onReviewEvent?.({ ...pendingDraft, trigger: 'draft' });
     };
+    // A tier asked for in this mention is saved before the request, so the claiming worker finds it; a bare
+    // mention clears one an earlier mention left unread (TIER-23).
+    const keepTier = () => {
+      pendingTier = { owner: command.owner, repo: command.repo, number: command.number, head: current.headSha };
+      saveReviewTier({ ...pendingTier, tier: command.requestedTier });
+    };
     // The coordinator keeps one job per head, so enqueueing a processed head does nothing: rerun it instead.
     const processed = (await listJobs()).find((job) => job.repositoryId === command.repositoryId &&
       job.number === command.number && job.head === current.headSha && job.commentId === undefined &&
@@ -298,6 +313,7 @@ async function reviewOnMention(
       // A rerun starts from a clean diagnostic slate, as the dashboard's rerun route does.
       clearFailureReason(processed.id);
       allowDraft();
+      keepTier();
       keepInstructions(await request('rerun', {
         id: processed.id,
         ...(command.reviewDraft && current.draft === true && processed.draft !== true ? { draft: true } : {}),
@@ -307,6 +323,7 @@ async function reviewOnMention(
     const sourceAt = typeof current.updatedAt === 'string' ? Date.parse(current.updatedAt) : NaN;
     if (!Number.isFinite(sourceAt)) return;
     allowDraft();
+    keepTier();
     keepInstructions(await request('enqueue', {
       installationId: command.installationId, repositoryId: command.repositoryId, owner: command.owner,
       repo: command.repo, number: command.number, head: current.headSha, sourceAt,
@@ -314,6 +331,7 @@ async function reviewOnMention(
       ...(current.draft === true ? { draft: true as const } : {}),
     }));
   } catch (error) {
+    withdrawTier();
     withdrawDraft();
     console.warn(
       `The review of ${command.owner}/${command.repo}#${command.number} could not be requested from a mention ` +

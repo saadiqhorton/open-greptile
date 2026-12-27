@@ -411,3 +411,98 @@ describe('startApp', () => {
     expect(started).toEqual({ ok: false, blocker: { kind: 'setup', message: 'The sandbox stopped responding.' } });
   });
 });
+
+describe('runJourney check outcomes and timestamps (FLOW-43, FLOW-46)', () => {
+  const THREE_STEPS: JourneyStep[] = [
+    ...STEPS,
+    { action: 'Download it', checks: ['A file is saved'] },
+  ];
+
+  it('FLOW-43 records passed, failed with severity, and blocked with reason and observed text', async () => {
+    const { ask } = fakeAsk({
+      action: [done, done, done, done],
+      check: [
+        passed('Plan: Pro'),
+        failed('Invoice #1', 'P2'),
+        { ...verdict, status: 'blocked', reason: 'Download needs a login', quote: null },
+      ],
+    });
+    const { result } = await run(ask, fakeDriver().driver, { journey: journey(THREE_STEPS) });
+
+    expect(statuses(result)).toEqual([['passed'], ['failed'], ['blocked']]);
+    expect(result.status).toBe('failed');
+    const [passedCheck, failedCheck, blockedCheck] = result.steps.map((step) => step.checks[0]);
+    expect(passedCheck).toMatchObject({ observed: 'What the page shows.' });
+    expect(passedCheck.severity).toBeUndefined();
+    expect(failedCheck).toMatchObject({ severity: 'P2', observed: 'What the page shows.' });
+    expect(blockedCheck).toMatchObject({ reason: 'Download needs a login', observed: 'What the page shows.' });
+    expect(blockedCheck.severity).toBeUndefined();
+  });
+
+  it('FLOW-43 leaves unreached checks not attempted with no severity, reason, observed text or time', async () => {
+    const { ask } = fakeAsk({
+      action: [done, done, cannot('There is no invoices link')],
+      check: [failed('Plan: Pro')],
+    });
+    const { result } = await run(ask, fakeDriver().driver, { journey: journey(THREE_STEPS) });
+
+    expect(result.steps.slice(1).flatMap((step) => step.checks)).toEqual([
+      { text: 'An invoice is listed', status: 'not_attempted' },
+      { text: 'A file is saved', status: 'not_attempted' },
+    ]);
+  });
+
+  it('FLOW-43 blocks a check whose page cannot be read when it is judged, with the driver time', async () => {
+    let snapshots = 0;
+    const { ask } = fakeAsk({ action: [done, done, done], check: [passed('Invoice #1')] });
+    const { driver } = fakeDriver((command) => {
+      if (command.op !== 'snapshot') return undefined;
+      snapshots += 1;
+      return snapshots === 3 ? { error: 'page gone' } : undefined;
+    });
+    const { result } = await run(ask, driver);
+
+    expect(statuses(result)).toEqual([['blocked'], ['passed']]);
+    const blocked = result.steps[0].checks[0];
+    expect(blocked).toEqual({ text: 'The plan shows Pro', status: 'blocked', reason: 'The page could not be read.', atMs: expect.any(Number) });
+    expect(blocked.atMs).toBe(result.steps[0].startMs);
+  });
+
+  it('FLOW-46 times each step and check from the snapshot the judgement read, and names the recording', async () => {
+    const shots: number[] = [];
+    let clock = 0;
+    const driver: FlowDriver = {
+      async send(command): Promise<DriverReply> {
+        clock += 100;
+        if (command.op === 'snapshot') {
+          shots.push(clock);
+          return { id: 1, ok: true, snapshot: { url: APP, title: 'Billing', text: PAGE, atMs: clock } };
+        }
+        if (command.op === 'close') return { id: 1, ok: true, artifact: 'j1-journey.webm' };
+        return { id: 1, ok: true, atMs: clock };
+      },
+      async stop() {},
+    };
+    const { ask } = fakeAsk({
+      action: [done, done, done],
+      check: [passed('Plan: Pro'), passed('Invoice #1')],
+    });
+    const { result } = await run(ask, driver);
+
+    // Snapshots in order: starting point, step 1 start, step 1 judgement, step 2 start, step 2 judgement.
+    const [, step1Start, step1Judged, step2Start, step2Judged] = shots;
+    expect(result.steps.map((step) => step.startMs)).toEqual([step1Start, step2Start]);
+    expect(result.steps.map((step) => step.checks[0].atMs)).toEqual([step1Judged, step2Judged]);
+    expect(result.video).toBe('j1-journey.webm');
+    expect(result.durationMs).toBeGreaterThanOrEqual(0);
+  });
+
+  it('FLOW-46 leaves the recording name unset when the driver cannot close the recording', async () => {
+    const { ask } = fakeAsk({ action: [done, done, done], check: [passed('Plan: Pro'), passed('Invoice #1')] });
+    const { result } = await run(ask, fakeDriver((command) => (command.op === 'close' ? { error: 'closed early' } : undefined)).driver);
+
+
+    expect(result.status).toBe('passed');
+    expect(result.video).toBeUndefined();
+  });
+});

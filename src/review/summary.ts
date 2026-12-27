@@ -58,6 +58,8 @@ export function defaultSummarySettings(): SummarySettings {
 export interface SummaryReview {
   summary: string;
   verdict: ReviewResult["verdict"];
+  /** The tier the review ran at; BASE is the default and shows no label. */
+  tier?: ReviewResult["tier"];
   confidence: number;
   findings: InlineFinding[];
   outsideDiff: Finding[];
@@ -345,6 +347,8 @@ export function renderSummary(
   if (options.marker) lines.push(options.marker);
   const badge = settings.badge ? badgeMarkdown(options.badgeUrl, review) : undefined;
   if (badge) lines.push(badge);
+  const tierLabel = review.tier === "PLUS" ? "Plus" : review.tier === "APEX" ? "Apex" : undefined;
+  if (tierLabel) lines.push(`Review tier: ${tierLabel}`);
 
   if (settings.sections.text.enabled) {
     lines.push(sectionBlock("text", "<h3>OpenGreptile Summary</h3>", githubText(review.summary), settings.sections.text));

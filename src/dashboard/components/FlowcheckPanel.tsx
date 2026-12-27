@@ -351,6 +351,9 @@ export function FlowcheckPanel({ owner, repo, number, head, flowSelection, onFlo
   const flows = detailFor?.run.results?.flows ?? [];
   const artifacts = detailFor?.artifacts ?? [];
   const runId = detailFor?.run.id ?? "";
+  const newestNote = viewed && latest && viewed.id !== latest.id
+    ? `Showing the newest run that tested this flow, from ${dateFormat.format(viewed.startedAt)}.`
+    : undefined;
 
   const grouped = new Map<string, Artifact[]>();
   const other: Artifact[] = [];
@@ -419,9 +422,7 @@ export function FlowcheckPanel({ owner, repo, number, head, flowSelection, onFlo
               </ul>
             </section>
           )}
-          {viewed && latest && viewed.id !== latest.id && (
-            <p className="flowcheck-summary">Showing the newest run that tested this flow, from {dateFormat.format(viewed.startedAt)}.</p>
-          )}
+          {!shown.report && newestNote && <p className="flowcheck-summary">{newestNote}</p>}
           {!detailFor && !detailError && <p className="flowcheck-loading" role="status">Loading Flowcheck runs…</p>}
           {detailError && <p className="flowcheck-error" role="alert">Run details could not be loaded. {detailError}</p>}
           {shown.report && (
@@ -430,6 +431,7 @@ export function FlowcheckPanel({ owner, repo, number, head, flowSelection, onFlo
               artifacts={artifacts}
               selection={selected}
               onSelect={(selection) => onFlowSelectionChange?.(selection)}
+              note={newestNote}
             />
           )}
           {!shown.report && flows.length > 0 && (

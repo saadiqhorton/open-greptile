@@ -7,7 +7,7 @@ import type { ReviewResult } from '../../review/index.ts';
 export function restReviewOf(result: ReviewResult) {
   return {
     status: 'COMPLETED',
-    tier: 'BASE',
+    tier: result.tier ?? 'BASE',
     result: {
       body: result.summary,
       confidenceScore: result.confidence,

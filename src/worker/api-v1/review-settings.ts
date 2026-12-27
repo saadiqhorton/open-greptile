@@ -74,12 +74,32 @@ export function readReviewSettings(target: ReviewSettingsTarget): { own: Json; e
   return { own, effective: mergePatch(organization, own) };
 }
 
+/** The tier values `defaultTier` accepts; NONE means no automatic review (TIER-10). */
+const defaultTierValues: readonly string[] = ['BASE', 'PLUS', 'APEX', 'AUTO', 'NONE'];
+
+/**
+ * The API names the tier setting `defaultTier`, which is stored as `effort`. A raw `effort` key is refused, so the
+ * API has one name for the setting. Null clears it, as every other setting does.
+ */
+function storedSettingNames(patch: Json): Json {
+  if ('effort' in patch) {
+    throw new ApiProblem(400, 'unknown_field', 'Unknown field', 'Not review settings: effort. Use defaultTier.');
+  }
+  if (!('defaultTier' in patch)) return patch;
+  const { defaultTier, ...rest } = patch;
+  if (defaultTier !== null && !(typeof defaultTier === 'string' && defaultTierValues.includes(defaultTier))) {
+    throw new ApiProblem(400, 'bad_request', 'Invalid review settings', 'defaultTier: must be BASE, PLUS, APEX, AUTO, NONE or null.');
+  }
+  return { ...rest, effort: defaultTier };
+}
+
 /**
  * Applies an RFC 7396 merge patch to the target's own settings. The merged result must satisfy
  * reviewSettingsSchema and the patch may not name any key the schema does not define. `enabled` can be
  * set but never cleared, and a disabled repository cannot be turned back on through the API (TRIG-30).
  */
 export function applyReviewSettingsPatch(target: ReviewSettingsTarget, patch: Json): ReviewSettings {
+  patch = storedSettingNames(patch);
   if (patch.enabled === null) {
     throw new ApiProblem(400, 'bad_request', 'Invalid review settings', 'enabled: must be true or false; it cannot be cleared.');
   }
@@ -99,6 +119,11 @@ export function applyReviewSettingsPatch(target: ReviewSettingsTarget, patch: Js
     const detail = parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ');
     throw new ApiProblem(400, 'bad_request', 'Invalid review settings', detail);
   }
+  // The Auto cap only means something while Auto picks the tier, so a patch that sets it under a fixed tier is refused (TIER-13).
+  const tierAfter = parsed.data.effort ?? current.effective.effort;
+  if (typeof patch.autoMaxTier === 'string' && tierAfter !== undefined && tierAfter !== 'AUTO') {
+    throw new ApiProblem(400, 'bad_request', 'Invalid review settings', `autoMaxTier: needs defaultTier AUTO; defaultTier is ${tierAfter}.`);
+  }
   const dropped = droppedKeys(patch, parsed.data);
   if (dropped.length > 0) {
     throw new ApiProblem(400, 'unknown_field', 'Unknown field', `Not review settings: ${dropped.join(', ')}.`);
@@ -116,15 +141,21 @@ function writeReviewSettings(target: ReviewSettingsTarget, value: ReviewSettings
   saveSettings({ ...settingsFor(target.owner, target.repo), review: empty ? undefined : value });
 }
 
+/** `effort` is stored and shown as `defaultTier`, the one name the API, CLI and MCP share (TIER-10). */
+function withApiNames(settings: Json): Json {
+  const { effort, ...rest } = settings;
+  return effort === undefined ? rest : { ...rest, defaultTier: effort };
+}
+
 export function reviewSettingsView(target: ReviewSettingsTarget, effective: Json) {
-  if (target.kind === 'ORGANIZATION') return { level: 'ORGANIZATION', settings: effective };
+  if (target.kind === 'ORGANIZATION') return { level: 'ORGANIZATION', settings: withApiNames(effective) };
   return {
     level: 'REPOSITORY',
     repositoryId: target.repositoryId,
     fullName: `${target.owner}/${target.repo}`,
     reviewDrafts: effective.reviewDrafts === true,
     // Unset means every automatic event starts a review, so the repository read says so (API-46).
-    settings: { autoReview: ['open', 'push', 'rebase'], ...effective },
+    settings: { autoReview: ['open', 'push', 'rebase'], ...withApiNames(effective) },
   };
 }
 
