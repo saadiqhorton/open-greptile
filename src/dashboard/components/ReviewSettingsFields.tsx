@@ -41,6 +41,30 @@ const listSettingLabels: Record<ListSettingKey, string> = {
   includeKeywords: "Include keywords",
 };
 
+const greptileSectionKeys = ["summarySection", "findingsSection", "issuesTableSection", "confidenceScoreSection", "sequenceDiagramSection"] as const;
+type GreptileSectionKey = (typeof greptileSectionKeys)[number];
+const greptileSectionLabels: Record<GreptileSectionKey, string> = {
+  summarySection: "Summary block",
+  findingsSection: "Findings block",
+  issuesTableSection: "Issues table block",
+  confidenceScoreSection: "Confidence block",
+  sequenceDiagramSection: "Diagram block",
+};
+const greptileFields = ["included", "collapsible", "defaultOpen"] as const;
+type GreptileField = (typeof greptileFields)[number];
+const greptileFieldLabels: Record<GreptileField, string> = { included: "included", collapsible: "collapsible", defaultOpen: "open by default" };
+/** Yes, No, or inherit. */
+type Tri = "" | "yes" | "no";
+type GreptileSectionDraft = Record<GreptileField, Tri>;
+type GreptileSectionSetting = NonNullable<ReviewSettings["summarySection"]>;
+type AutoReviewLevel = "" | "never" | "open" | "push" | "rebase";
+const autoReviewByLevel: Record<Exclude<AutoReviewLevel, "">, NonNullable<ReviewSettings["autoReview"]>> = {
+  never: [],
+  open: ["open"],
+  push: ["open", "push"],
+  rebase: ["open", "push", "rebase"],
+};
+const commentHeaderLimit = 10_000;
 /** Settings the form owns. A save replaces these and keeps every other key from the saved settings. */
 const formSettingKeys = [
   "strictness",
@@ -55,6 +79,13 @@ const formSettingKeys = [
   "statusCheck",
   "statusCommentsEnabled",
   ...listSettingKeys,
+  ...greptileSectionKeys,
+  "enabled",
+  "autoReview",
+  "hideFooter",
+  "updateSummaryOnly",
+  "requiredConfidenceScore",
+  "commentHeader",
 ];
 const formFilterKeys = ["labels", "authors", "baseBranches"];
 const formSummaryKeys = [...summarySectionIds, "badge", "target"];
@@ -80,6 +111,14 @@ export interface ReviewSettingsDraft {
   statusCommentsEnabled: "" | "on" | "off";
   rules: RuleDraft[];
   disabledRules: string;
+  enabled: "" | "on" | "off";
+  autoReview: AutoReviewLevel;
+  hideFooter: "" | "on" | "off";
+  updateSummaryOnly: "" | "on" | "off";
+  requiredConfidenceScore: "" | "0" | "1" | "2" | "3" | "4" | "5";
+  commentHeader: string;
+  /** Greptile section keys. Each field is inherited, or set to yes or no. */
+  greptile: Record<GreptileSectionKey, GreptileSectionDraft>;
   /** Top-level list settings, one entry per line. */
   lists: Record<ListSettingKey, string>;
   /** The saved settings as loaded. Keys the form does not show are written back from here. */
@@ -118,6 +157,23 @@ function sectionDraft(value: NonNullable<NonNullable<ReviewSettings["summary"]>[
   };
 }
 
+function triState(value: boolean | null | undefined): Tri {
+  if (value === undefined || value === null) return "";
+  return value ? "yes" : "no";
+}
+
+function greptileDraft(value: GreptileSectionSetting | undefined): GreptileSectionDraft {
+  return { included: triState(value?.included), collapsible: triState(value?.collapsible), defaultOpen: triState(value?.defaultOpen) };
+}
+
+function autoReviewLevel(events: readonly string[] | undefined): AutoReviewLevel {
+  if (events === undefined) return "";
+  if (events.includes("rebase")) return "rebase";
+  if (events.includes("push")) return "push";
+  if (events.includes("open")) return "open";
+  return "never";
+}
+
 /** The form state for saved settings; `undefined` gives an all-inherit draft. */
 export function draftFromSettings(settings?: ReviewSettings): ReviewSettingsDraft {
   const summary = settings?.summary;
@@ -149,6 +205,13 @@ export function draftFromSettings(settings?: ReviewSettings): ReviewSettingsDraf
     })),
     disabledRules: toLines(settings?.disabledRules),
     lists: Object.fromEntries(listSettingKeys.map((key) => [key, toLines(settings?.[key])])) as Record<ListSettingKey, string>,
+    enabled: onOffState(settings?.enabled),
+    autoReview: autoReviewLevel(settings?.autoReview),
+    hideFooter: onOffState(settings?.hideFooter),
+    updateSummaryOnly: onOffState(settings?.updateSummaryOnly),
+    requiredConfidenceScore: settings?.requiredConfidenceScore === undefined ? "" : String(settings.requiredConfidenceScore) as ReviewSettingsDraft["requiredConfidenceScore"],
+    commentHeader: settings?.commentHeader ?? "",
+    greptile: Object.fromEntries(greptileSectionKeys.map((key) => [key, greptileDraft(settings?.[key])])) as Record<GreptileSectionKey, GreptileSectionDraft>,
     preserved: settings ?? {},
   };
 }
@@ -159,6 +222,7 @@ export function settingsFromDraft(draft: ReviewSettingsDraft): { settings?: Revi
   if (draft.ignorePatterns.length > ignorePatternsLimit) return { error: `Ignore patterns can be at most ${ignorePatternsLimit} characters.` };
   if (draft.commentTypes !== undefined && draft.commentTypes.length === 0) return { error: "Choose at least one comment type, or use the inherited value." };
   if (draft.rules.length > ruleLimit) return { error: `A review can have at most ${ruleLimit} rules.` };
+  if (draft.commentHeader.length > commentHeaderLimit) return { error: `The comment header can be at most ${commentHeaderLimit.toLocaleString("en-US")} characters.` };
   const ids = new Set<string>();
   for (const [index, rule] of draft.rules.entries()) {
     if (!rule.text.trim()) return { error: `Rule ${index + 1} needs text. Add the text or remove the rule.` };
@@ -218,6 +282,21 @@ export function settingsFromDraft(draft: ReviewSettingsDraft): { settings?: Revi
     if (list.length) settings[key] = list;
   }
 
+  if (draft.enabled) settings.enabled = draft.enabled === "on";
+  if (draft.autoReview) settings.autoReview = [...autoReviewByLevel[draft.autoReview]];
+  if (draft.hideFooter) settings.hideFooter = draft.hideFooter === "on";
+  if (draft.updateSummaryOnly) settings.updateSummaryOnly = draft.updateSummaryOnly === "on";
+  if (draft.requiredConfidenceScore) settings.requiredConfidenceScore = Number(draft.requiredConfidenceScore);
+  if (draft.commentHeader.trim()) settings.commentHeader = draft.commentHeader;
+  for (const key of greptileSectionKeys) {
+    const value: GreptileSectionSetting = {};
+    for (const field of greptileFields) {
+      const state = draft.greptile[key][field];
+      if (state) value[field] = state === "yes";
+    }
+    if (Object.keys(value).length) settings[key] = value;
+  }
+
   return { settings: Object.keys(settings).length ? settings : undefined };
 }
 
@@ -262,6 +341,22 @@ export function ReviewSettingsFields({ idPrefix, draft, onChange, inheritLabel, 
             <option value="off">Disabled</option>
           </select>
         </label>
+        <label>Reviews enabled
+          <select value={draft.enabled} onChange={(event) => set({ enabled: event.target.value as ReviewSettingsDraft["enabled"] })}>
+            <option value="">{inheritLabel}</option>
+            <option value="on">Enabled</option>
+            <option value="off">Disabled</option>
+          </select>
+        </label>
+        <label>Automatic review events
+          <select value={draft.autoReview} onChange={(event) => set({ autoReview: event.target.value as ReviewSettingsDraft["autoReview"] })}>
+            <option value="">{inheritLabel}</option>
+            <option value="never">Never</option>
+            <option value="open">On PR opened</option>
+            <option value="push">On new pushes</option>
+            <option value="rebase">On all events</option>
+          </select>
+        </label>
         <label className="flowcheck-toggle">
           <input type="checkbox" checked={inheritingComments} onChange={(event) => set({ commentTypes: event.target.checked ? undefined : [...commentTypeIds] })} />
           Use {inherit} for comment types
@@ -281,6 +376,39 @@ export function ReviewSettingsFields({ idPrefix, draft, onChange, inheritLabel, 
           <textarea rows={4} maxLength={instructionsLimit} aria-describedby={id("instructions-hint")} value={draft.instructions} onChange={(event) => set({ instructions: event.target.value })} />
         </label>
         <p className="flowcheck-settings-hint publication-hint" id={id("instructions-hint")}>{byteLength(draft.instructions).toLocaleString("en-US")}/{instructionsLimit.toLocaleString("en-US")} bytes. An empty field uses the {inherit}.</p>
+      </fieldset>
+
+      <fieldset className="flowcheck-settings" disabled={disabled}>
+        <legend>Review output</legend>
+        <label>Hide footer
+          <select value={draft.hideFooter} onChange={(event) => set({ hideFooter: event.target.value as ReviewSettingsDraft["hideFooter"] })}>
+            <option value="">{inheritLabel}</option>
+            <option value="on">Hidden</option>
+            <option value="off">Shown</option>
+          </select>
+        </label>
+        <label>Update summary only
+          <select value={draft.updateSummaryOnly} onChange={(event) => set({ updateSummaryOnly: event.target.value as ReviewSettingsDraft["updateSummaryOnly"] })}>
+            <option value="">{inheritLabel}</option>
+            <option value="on">Enabled</option>
+            <option value="off">Disabled</option>
+          </select>
+        </label>
+        <label>Required confidence score
+          <select value={draft.requiredConfidenceScore} onChange={(event) => set({ requiredConfidenceScore: event.target.value as ReviewSettingsDraft["requiredConfidenceScore"] })}>
+            <option value="">{inheritLabel}</option>
+            <option value="0">0 · none required</option>
+            <option value="1">1</option>
+            <option value="2">2</option>
+            <option value="3">3</option>
+            <option value="4">4</option>
+            <option value="5">5</option>
+          </select>
+        </label>
+        <label className="review-settings-wide">Comment header
+          <textarea rows={3} maxLength={commentHeaderLimit} aria-describedby={id("header-hint")} value={draft.commentHeader} onChange={(event) => set({ commentHeader: event.target.value })} />
+        </label>
+        <p className="flowcheck-settings-hint publication-hint" id={id("header-hint")}>{draft.commentHeader.length.toLocaleString("en-US")}/{commentHeaderLimit.toLocaleString("en-US")} characters. An empty field uses the {inherit}.</p>
       </fieldset>
 
       <fieldset className="flowcheck-settings" disabled={disabled}>
@@ -346,6 +474,23 @@ export function ReviewSettingsFields({ idPrefix, draft, onChange, inheritLabel, 
             <option value="both">Both</option>
           </select>
         </label>
+      </fieldset>
+
+      <fieldset className="flowcheck-settings" disabled={disabled}>
+        <legend>Summary blocks</legend>
+        {greptileSectionKeys.map((key) => (
+          <div className="summary-section-controls" key={key}>
+            {greptileFields.map((field) => (
+              <label key={field}>{greptileSectionLabels[key]} {greptileFieldLabels[field]}
+                <select value={draft.greptile[key][field]} onChange={(event) => set({ greptile: { ...draft.greptile, [key]: { ...draft.greptile[key], [field]: event.target.value as Tri } } })}>
+                  <option value="">{inheritLabel}</option>
+                  <option value="yes">Yes</option>
+                  <option value="no">No</option>
+                </select>
+              </label>
+            ))}
+          </div>
+        ))}
       </fieldset>
 
       <RulesEditor

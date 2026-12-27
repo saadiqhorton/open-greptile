@@ -350,6 +350,15 @@ export async function defaultBranchHead(owner: string, repo: string, signal?: Ab
   }
 }
 
+/** Makes commits available in the worker's bare clone, for a review requested by commit keys. */
+export async function fetchCommitsIntoClone(owner: string, repo: string, shas: string[], signal?: AbortSignal): Promise<string> {
+  if (!github.success) throw new WorkerError('github_installation_mismatch', false, 'the GitHub App settings are incomplete; run `npm run doctor`');
+  const { token } = await installationClient(github.data.installationId);
+  const repoPath = await bareRepository(owner, repo, signal);
+  await fetchObjects(repoPath, owner, repo, token, shas, signal);
+  return repoPath;
+}
+
 export async function fetchRepository(job: Job, signal?: AbortSignal) {
   const { octokit, token } = await connection(job);
   const pull = await currentPull(job, octokit);
@@ -543,6 +552,7 @@ export async function currentPullLifecycle(installationId: number, owner: string
     state: pull.state,
     headSha: pull.head.sha,
     updatedAt: pull.updated_at ?? null,
+    draft: pull.draft,
     mergedAt: pull.merged_at ?? null,
   };
 }
@@ -684,7 +694,8 @@ function pullFacts(pull: PullData) {
     author: pull.user?.login?.slice(0, 100),
     baseBranch: pull.base.ref?.slice(0, 200),
     title: pull.title?.slice(0, 300),
-    description: (pull.body ?? '').slice(0, 4_000),
+    // GitHub's own body limit: keyword filters must see the whole description.
+    description: (pull.body ?? '').slice(0, 65_536),
     ...(typeof pull.draft === 'boolean' ? { draft: pull.draft } : {}),
   };
 }

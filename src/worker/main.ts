@@ -6,7 +6,7 @@ import { coordinator, dataDir, defaultProvider, github, mode as defaultMode, pro
 import { createSetup } from './setup-api.ts';
 import { demoJobs, demoPolicy, demoReview, demoTimings } from './demo.ts';
 import { badgeFacts, BadgeCache, renderBadge, reviewJobFor } from './badge.ts';
-import { defaultBranchHead, forgetInstalledRepositories, installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, WorkerError } from './github.ts';
+import { defaultBranchHead, fetchCommitsIntoClone, forgetInstalledRepositories, installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, WorkerError } from './github.ts';
 import { repositoryPolicy as policyForRepository } from './policy-source.ts';
 import { cancelActiveReviewForPull, reviewProgress, runKey, runWorker } from './jobs.ts';
 import { liveModelSnapshotForJob } from './live-model.ts';
@@ -17,12 +17,15 @@ import {
   clearFailureReason, deletePreference, deleteRepositoryData, getKnowledge, getOverview, getWorkerSetting, listFindingStates,
   listPreferences, loadBadge, loadFailureReason, loadFilterReason, isDurablePreview, loadReview, savePreferences, saveSettings,
   setKnowledge, setWorkerSetting, settingsFor, organizationReviewSettings, reviewDefaults, saveOrganizationReviewSettings,
+  saveReviewTrigger,
 } from './store.ts';
 import { reviewFiles } from './review-files.ts';
 import { projectClosedStatus, projectOpenStatus, receiveWebhook } from './webhook.ts';
 import { parseBody, rawBody, respond, sendEvidenceFile } from './http-util.ts';
 import { configuredEmbedder, keywordIndexPath, semanticIndexPath } from './semantic.ts';
 import { reviewRoutes } from './api-v1/reviews.ts';
+import { failInterruptedCreatedReviews, reviewCreateRoutes } from './api-v1/review-create.ts';
+import { checkoutCommits, refusedReviewCreateRoutes, runCommitReview } from './api-v1/review-create-runtime.ts';
 import { reviewSettingsRoutes } from './api-v1/review-settings.ts';
 import { settingsTools } from './mcp-tools/settings.ts';
 import { analyticsReport } from './analytics.ts';
@@ -102,7 +105,7 @@ const memoryDeleteSchema = repoSchema.extend({ key: memoryKey });
 // anything and `retentionDays` decides; that keeps a junk value from becoming a 500.
 const retentionSchema = z.object({ days: z.union([z.number(), z.string()]) });
 const chatSchema = z.object({
-  question: z.string().trim().min(1).max(1500),
+  question: z.string().trim().min(1).max(8_000),
   findingIndex: z.number().int().min(0).max(11).optional(),
   history: z.array(z.strictObject({ role: z.enum(['user', 'assistant']), content: z.string().max(1200) })).max(8).optional(),
 });
@@ -166,9 +169,21 @@ async function dashboardRepos() {
 /** `/v1` and `/mcp` read the same repository list the dashboard shows. */
 const apiRepositories = async () => (await dashboardRepos() as V1Repository[]).map(({ owner, repo, repositoryId }) => ({ owner, repo, repositoryId }));
 
+// Interrupted creations from before this start can never finish, so they are marked failed first.
+failInterruptedCreatedReviews();
+// Demo mode refuses review creation before any record is written; the created-review reads still answer.
+const reviewCreate = demo
+  ? refusedReviewCreateRoutes()
+  : reviewCreateRoutes({
+      repositories: apiRepositories,
+      checkout: (input) => checkoutCommits(input, (request) => fetchCommitsIntoClone(request.owner, request.repo, request.shas, request.signal)),
+      review: runCommitReview,
+    });
+
 const v1Routes = [
   ...apiV1Routes({ repositories: apiRepositories }),
   ...ruleRoutes(),
+  ...reviewCreate,
   ...reviewRoutes({ jobs: history }),
   ...reviewSettingsRoutes({ repositories: apiRepositories }),
 ];
@@ -624,6 +639,7 @@ async function webhook(req: IncomingMessage, res: ServerResponse) {
     signature: req.headers['x-hub-signature-256'] as string ?? '',
     secret,
     allowedInstallationId: github.data.installationId,
+    onReviewEvent: saveReviewTrigger,
   });
   if ('accessChanged' in outcome) forgetInstalledRepositories();
   if (outcome.status === 204) {

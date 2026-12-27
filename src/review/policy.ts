@@ -83,6 +83,11 @@ export const reviewSettingsSchema = z.object({
   includeKeywords: keywordList.optional(),
   // Draft pull requests are ignored unless this is true (P2-04).
   reviewDrafts: z.boolean().optional(),
+  // Whether automatic reviews run at all (SET-3, TRIG-30). Comments and dashboard reruns still run.
+  enabled: z.boolean().optional(),
+  // Which automatic triggers may start a review (TRIG-1): open, push (new commits), rebase (history
+  // rewrite). Each implies the ones before it; [] never reviews automatically. Unset allows all three.
+  autoReview: z.array(z.enum(["open", "push", "rebase"])).max(3).optional(),
   // Which finding kinds may be posted, and how many nitpicks (P2-05). Unset keeps
   // every type and every nitpick, which is the behaviour before this ticket.
   commentTypes: z.array(z.enum(commentTypes)).min(1).max(3).optional(),
@@ -371,6 +376,24 @@ export class ReviewPolicy {
   /** Draft pull requests are reviewed only when the root config opts in (P2-04). */
   reviewDrafts(): boolean {
     return this.rootSetting("reviewDrafts") === true;
+  }
+
+  /** Whether automatic reviews run for this repository; unset keeps them on (SET-3, TRIG-30). */
+  enabled(): boolean {
+    return this.rootSetting("enabled") !== false;
+  }
+
+  /**
+   * Whether an automatic trigger may start a review (TRIG-1). Unset allows every
+   * trigger; otherwise the widest configured trigger sets the level and each
+   * trigger below it is allowed too.
+   */
+  autoReviewAllows(trigger: "open" | "push" | "rebase"): boolean {
+    const configured = this.rootSetting("autoReview");
+    if (configured === undefined) return true;
+    const rank = { open: 1, push: 2, rebase: 3 } as const;
+    const level = Math.max(0, ...configured.map((event) => rank[event]));
+    return rank[trigger] <= level;
   }
 
   /** Whether the review check run is published; unset keeps it on (OUT-22). */

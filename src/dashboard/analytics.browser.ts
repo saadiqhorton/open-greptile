@@ -7,7 +7,7 @@ import type { AnalyticsReport, AnalyticsQuery } from "../worker/analytics-types.
 const fixture: AnalyticsReport = {
   from: "2026-12-01",
   to: "2026-12-27",
-  summary: { pullRequests: 3, reviews: 4, findings: 3, repositories: 2, addressed: 1, addressedRate: 50 },
+  summary: { pullRequests: 3, reviews: 4, findings: 3, repositories: 2, addressed: 1, addressedRate: 0.5 },
   days: [
     { date: "2026-12-26", reviews: 2, findings: { P0: 1, P1: 1, P2: 0 } },
     { date: "2026-12-27", reviews: 2, findings: { P0: 0, P1: 0, P2: 1 } },
@@ -25,6 +25,18 @@ const fixture: AnalyticsReport = {
     { repository: "octo/app", number: 12, path: "src/cache.ts", line: 8, severity: "P1", title: "Race in cache refresh", author: "ada", createdAt: "2026-12-26T11:00:00Z" },
     { repository: "octo/api", number: 7, path: "src/routes.ts", line: 3, severity: "P2", title: "Unused import", author: "lin", createdAt: "2026-12-27T09:00:00Z" },
   ],
+  addressedDays: [
+    { date: "2026-12-26", tracked: 2, addressed: 1 },
+    { date: "2026-12-27", tracked: 0, addressed: 0 },
+  ],
+  addressedRepositories: [
+    { repository: "octo/app", tracked: 2, addressed: 1, rate: 0.5 },
+  ],
+  bugs: [
+    { repository: "octo/app", number: 12, pullRequest: "https://github.com/octo/app/pull/12", pullRequestTitle: "", path: "src/auth.ts", line: 40, severity: "P0", security: false, status: "open", title: "Token leaks into logs", author: "ada", createdAt: "2026-12-26T10:00:00Z" },
+    { repository: "octo/app", number: 12, pullRequest: "https://github.com/octo/app/pull/12", pullRequestTitle: "", path: "src/cache.ts", line: 8, severity: "P1", security: false, status: "open", title: "Race in cache refresh", author: "ada", createdAt: "2026-12-26T11:00:00Z" },
+    { repository: "octo/api", number: 7, pullRequest: "https://github.com/octo/api/pull/7", pullRequestTitle: "", path: "src/routes.ts", line: 3, severity: "P2", security: false, status: "open", title: "Unused import", author: "lin", createdAt: "2026-12-27T09:00:00Z" },
+  ],
   options: { repositories: ["octo/api", "octo/app"], authors: ["ada", "lin"] },
 };
 
@@ -34,7 +46,8 @@ function answer(query: AnalyticsQuery): AnalyticsReport {
     (!query.repository || finding.repository === query.repository)
     && (!query.author || finding.author === query.author)
     && (!query.severity || finding.severity === query.severity));
-  return { ...fixture, from: query.from ?? "", to: query.to ?? "", findings, summary: { ...fixture.summary, findings: findings.length } };
+  const bugs = fixture.bugs.filter((bug) => findings.some((finding) => finding.title === bug.title));
+  return { ...fixture, from: query.from ?? "", to: query.to ?? "", findings, bugs, summary: { ...fixture.summary, findings: findings.length } };
 }
 
 function queryOf(route: Route): AnalyticsQuery {
@@ -65,6 +78,14 @@ async function routeAnalytics(page: Page) {
   return { requests, state };
 }
 
+/** Opens a multi-select and ticks or clears one choice, then closes it again. */
+async function choose(page: Page, label: string, name: string, checked: boolean) {
+  const select = page.locator("details.analytics-multi", { has: page.locator(".analytics-multi-label", { hasText: label }) });
+  await select.locator("summary").click();
+  await select.getByRole("checkbox", { name, exact: true }).setChecked(checked);
+  await select.locator("summary").click();
+}
+
 function metric(page: Page, name: string) {
   return page.locator(".analytics-metric", { hasText: name }).locator("dd");
 }
@@ -83,17 +104,17 @@ test("the Analytics page opens from the sidebar and drives every filter through 
   await expect(metric(page, "Addressed rate")).toHaveText("50%");
 
   // Repository filter.
-  await page.getByRole("combobox", { name: /^Repository/ }).selectOption("octo/app");
+  await choose(page, "Repository", "octo/app", true);
   await expect(metric(page, "Findings")).toHaveText("2");
   expect(requests.at(-1)?.repository).toBe("octo/app");
 
   // Author filter combines with the repository.
-  await page.getByRole("combobox", { name: /^Author/ }).selectOption("lin");
+  await choose(page, "Author", "lin", true);
   await expect(metric(page, "Findings")).toHaveText("0");
   await expect(page.getByText("No findings in this period.")).toBeVisible();
   expect(requests.at(-1)).toMatchObject({ repository: "octo/app", author: "lin" });
-  await page.getByRole("combobox", { name: /^Author/ }).selectOption("");
-  await page.getByRole("combobox", { name: /^Repository/ }).selectOption("");
+  await choose(page, "Author", "lin", false);
+  await choose(page, "Repository", "octo/app", false);
 
   // Severity filter.
   await page.getByRole("combobox", { name: /^Severity/ }).selectOption("P0");

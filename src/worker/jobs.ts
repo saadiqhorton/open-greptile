@@ -9,6 +9,7 @@ import {
   getKnowledge, clearFailureReason, clearFilterReason, deleteFindingStatesByPrefix, getWorkerSetting, isPreferenceKeyManual,
   listFindingStates, listPreferences, purgeReviewsBefore, reviewFeedback, saveBadge, saveFailureReason, saveFilterReason,
   saveFindingStates, saveOverview, savePreferences, priorReviewCount, saveReview, settingsFor, reviewDefaults,
+  takeReviewTrigger,
 } from './store.ts';
 import { errorDetail, redact } from './redact.ts';
 import { activeRulesFor } from './api-v1/rules.ts';
@@ -21,6 +22,8 @@ import { gateApprovalOnFlowcheck } from './auto-approve.ts';
 import { resolveRunSettings } from '../flowcheck/run-settings.ts';
 import { keywordIndexPath, semanticRetriever, snapshotKey, updateSemanticIndex } from './semantic.ts';
 import { ReviewEngineError, reviewPreflight, runReview } from '../review/index.ts';
+import { Repository } from '../review/git.ts';
+import { ReviewPolicy } from '../review/policy.ts';
 import { severityCounts as countSeverities } from '../review/severity.ts';
 import { repoKey, type FindingState, type Job, type LearnedPreference, type PriorFinding, type ReviewProgress, type ReviewStageName, type StoredReview } from './types.ts';
 import { derivePreferences, isRederivedKey, learnedSuppression, withoutSuppressed, type DerivedPreference } from '../review/preferences.ts';
@@ -157,7 +160,24 @@ export function reviewProgress(job: Job) {
   return job.status === 'running' && active && active.attempt === job.attempts ? active.progress : undefined;
 }
 
-export async function processJob(job: Job) {
+/** What started a review. Automatic triggers obey `enabled` and `autoReview`; `manual` (a comment or a dashboard rerun) always runs. */
+export type ReviewTrigger = 'open' | 'push' | 'rebase' | 'manual';
+
+/**
+ * The reason an automatic trigger may not start a review, or undefined when it may.
+ * Reads the repository's own policy so `enabled` and `autoReview` follow the same
+ * layers as every other setting (SET-3, TRIG-1, TRIG-30).
+ */
+async function automaticSkip(job: Job, snapshot: { repositoryPath: string; policyRef?: string }, trigger: Exclude<ReviewTrigger, 'manual'>, signal: AbortSignal) {
+  const repository = new Repository(snapshot.repositoryPath, signal);
+  const policy = new ReviewPolicy();
+  await policy.load(repository, await repository.tree(snapshot.policyRef ?? job.head), reviewDefaults(job.owner, job.repo));
+  if (!policy.enabled()) return 'automatic reviews are disabled';
+  if (!policy.autoReviewAllows(trigger)) return `automatic review on ${trigger} is disabled`;
+  return undefined;
+}
+
+export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
   const controller = new AbortController();
   const lease = { id: job.id, lease: job.lease };
   const label = `${job.owner}/${job.repo}#${job.number}`;
@@ -219,6 +239,17 @@ export async function processJob(job: Job) {
     const draft = facts?.draft === true || (facts?.draft === undefined && job.draft === true);
     // The check run toggle comes from the base-branch policy, resolved with the snapshot (OUT-22, OUT-35, OUT-47).
     const statusCheck = snapshot.statusCheck !== false;
+    // A pushed or newly opened pull request obeys the repository's `enabled` and `autoReview` settings (SET-3, TRIG-1, TRIG-30).
+    // A comment or a dashboard rerun is an explicit request and always runs.
+    if (trigger !== 'manual') {
+      const automatic = await automaticSkip(job, snapshot, trigger, controller.signal);
+      if (automatic) {
+        saveFilterReason(job.id, automatic);
+        clearFailureReason(job.id);
+        await request('finish', { ...lease, status: 'filtered', draft: job.draft === true });
+        return;
+      }
+    }
     const skipped = await reviewPreflight({
       repositoryPath: snapshot.repositoryPath,
       head: job.head,
@@ -481,7 +512,8 @@ export function runWorker(signal: AbortSignal) {
       try {
         const job = await request<Job | null>('claim');
         if (job) {
-          await processJob(job);
+          // A comment-driven job is always a person asking; only event-driven ones obey the automatic trigger settings.
+          await processJob(job, job.commentId === undefined ? takeReviewTrigger(job) ?? 'manual' : 'manual');
           continue;
         }
       } catch (error) {

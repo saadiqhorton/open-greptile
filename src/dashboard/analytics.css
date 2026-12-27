@@ -69,3 +69,46 @@
   .analytics-table td::before { content: attr(data-label); flex: none; color: var(--text-3); font-size: 12px; text-align: left; }
   .analytics-table td > * { min-width: 0; }
 }
+
+/* Multi-select filters: a disclosure whose panel lists one checkbox per name. */
+.analytics-multi { position: relative; }
+.analytics-multi summary { display: flex; flex-direction: column; gap: 6px; cursor: pointer; list-style: none; }
+.analytics-multi summary::-webkit-details-marker { display: none; }
+/* The chosen value sits in a box the size of the neighbouring selects, so it reads as a control. */
+.analytics-multi summary .mono { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 32px; padding: 0 10px; overflow: hidden; border: 1px solid var(--line-strong); border-radius: var(--r); color: var(--text); white-space: nowrap; }
+.analytics-multi summary .mono::after { content: "▾"; color: var(--text-3); }
+.analytics-multi-label { color: var(--text-2); font-size: 12px; }
+.analytics-multi-list {
+  position: absolute;
+  z-index: 5;
+  display: grid;
+  gap: 6px;
+  min-width: 220px;
+  max-height: 280px;
+  overflow: auto;
+  padding: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r);
+  color: var(--text);
+  background: var(--panel);
+}
+.analytics-multi-all { justify-self: start; }
+.analytics-check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.analytics-check input[type="checkbox"] { width: auto; flex: none; margin: 0; }
+.analytics-filters .analytics-check { width: auto; height: 32px; }
+
+.analytics-security {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid currentColor;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.analytics-rate-line { stroke: currentColor; stroke-width: 2; }
+.analytics-trend { stroke: currentColor; stroke-width: 1.5; stroke-dasharray: 6 4; opacity: 0.7; }
+
+.analytics-bars { display: block; width: 100%; height: 6px; margin-top: 4px; }
+.analytics-bars rect { fill: currentColor; opacity: 0.6; }

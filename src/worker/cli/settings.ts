@@ -32,8 +32,8 @@ const settingKeys: SettingKey[] = [
 ];
 
 const specs: Record<SettingKey, SettingSpec> = {
-  apiBaseUrl: { parse: originUrl },
-  webBaseUrl: { parse: originUrl },
+  apiBaseUrl: { parse: deploymentOrigin },
+  webBaseUrl: { parse: deploymentOrigin },
   color: { parse: booleanValue },
   telemetry: { parse: booleanValue },
   'review.context': { parse: integerBetween(0, 60), defaultValue: 15 },
@@ -52,6 +52,18 @@ function originUrl(raw: string): string {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('must use http or https');
   if (url.pathname !== '/' || url.search || url.hash) throw new Error('must be an origin with no path, query or fragment');
   return url.origin;
+}
+
+const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/** An origin sign-in will accept: https, or http only on loopback (the rule normalizeBaseUrl in cli/auth.ts applies). */
+function deploymentOrigin(raw: string): string {
+  const origin = originUrl(raw);
+  const { protocol, hostname } = new URL(origin);
+  if (protocol === 'http:' && !loopbackHosts.has(hostname)) {
+    throw new Error('must be https, or http on localhost, 127.0.0.1 or [::1]');
+  }
+  return origin;
 }
 
 function booleanValue(raw: string): boolean {

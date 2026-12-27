@@ -169,6 +169,8 @@ export async function receiveWebhook(input: {
   signature: string;
   secret: string;
   allowedInstallationId: number;
+  /** Records that a pull request event, not a person, asked for the review of this head. */
+  onReviewEvent?: (event: { owner: string; repo: string; number: number; head: string; trigger: 'open' | 'push' }) => void;
 }) {
   if (input.bytes.length > maxWebhookBytes) return { status: 413 as const };
   if (!signatureValid(input.bytes, input.signature, input.secret)) return { status: 401 as const };
@@ -196,7 +198,7 @@ export async function receiveWebhook(input: {
         commentId: command.commentId,
       });
     }
-    if (command?.command === 'review') await retryFailedReview(command);
+    if (command?.command === 'review') await reviewOnMention(command);
     return { status: 204 as const };
   }
   if (input.event === 'pull_request') {
@@ -232,6 +234,10 @@ export async function receiveWebhook(input: {
         });
       }
       invalidatePullRequestSummary(projection.owner, projection.repo, projection.number);
+      input.onReviewEvent?.({
+        owner: projection.owner, repo: projection.repo, number: projection.number, head: projection.head,
+        trigger: object(raw)?.action === 'synchronize' ? 'push' : 'open',
+      });
     }
     await request('enqueue', projection);
   }
@@ -239,22 +245,35 @@ export async function receiveWebhook(input: {
 }
 
 /**
- * An @-mention of the bot retries the pull request's failed review, but only the one for its current head.
- * The trusted-author check is in projectIssueComment. A retry problem only logs: the webhook still acknowledges.
+ * An @-mention of the bot asks for a review of the pull request's current head. A review already finished, failed or
+ * skipped for that head is rerun; otherwise a fresh review is enqueued. The trusted-author check is in projectIssueComment. A problem only
+ * logs: the webhook still acknowledges.
  */
-async function retryFailedReview(command: IssueCommentCommand) {
+async function reviewOnMention(command: IssueCommentCommand) {
   try {
     const current = await currentPullLifecycle(command.installationId, command.owner, command.repo, command.number);
     if (current.state !== 'open') return;
-    const failed = (await listJobs()).find((job) => job.repositoryId === command.repositoryId &&
-      job.number === command.number && job.head === current.headSha && job.status === 'failed' && job.commentId === undefined);
-    if (!failed) return;
-    // A rerun starts from a clean diagnostic slate, as the dashboard's rerun route does.
-    clearFailureReason(failed.id);
-    await request('rerun', { id: failed.id });
+    // The coordinator keeps one job per head, so enqueueing a processed head does nothing: rerun it instead.
+    const processed = (await listJobs()).find((job) => job.repositoryId === command.repositoryId &&
+      job.number === command.number && job.head === current.headSha && job.commentId === undefined &&
+      (job.status === 'completed' || job.status === 'failed' || job.status === 'filtered'));
+    if (processed) {
+      // A rerun starts from a clean diagnostic slate, as the dashboard's rerun route does.
+      clearFailureReason(processed.id);
+      await request('rerun', { id: processed.id });
+      return;
+    }
+    const sourceAt = typeof current.updatedAt === 'string' ? Date.parse(current.updatedAt) : NaN;
+    if (!Number.isFinite(sourceAt)) return;
+    await request('enqueue', {
+      installationId: command.installationId, repositoryId: command.repositoryId, owner: command.owner,
+      repo: command.repo, number: command.number, head: current.headSha, sourceAt,
+      // Without the flag a mention on a draft is rejected later as a stale revision.
+      ...(current.draft === true ? { draft: true as const } : {}),
+    });
   } catch (error) {
     console.warn(
-      `The review of ${command.owner}/${command.repo}#${command.number} could not be retried from a mention ` +
+      `The review of ${command.owner}/${command.repo}#${command.number} could not be requested from a mention ` +
       `(${redact(errorDetail(error))}).`,
     );
   }

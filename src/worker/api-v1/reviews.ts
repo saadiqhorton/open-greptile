@@ -5,6 +5,7 @@ import type { Job, StoredReview } from '../types.ts';
 import { paginate } from './pagination.ts';
 import { ApiProblem } from './problem.ts';
 import type { ApiRoute } from './router.ts';
+import { createdReviewHeaders, findCreatedReview, listCreatedReviews } from './review-create.ts';
 
 // Same key as `runKey` in jobs.ts. Importing jobs.ts would load GitHub, flowcheck and the review
 // engine, so the format is copied here; keep the two in step.
@@ -110,24 +111,30 @@ export function reviewRoutes(deps: { jobs: () => Promise<Job[]> }): ApiRoute[] {
       query: codeReviewsQuery,
       handler: async ({ query }) => {
         const q = query as CodeReviewsQuery;
-        // Newest first; the id breaks ties so the order is stable across calls.
-        const jobs = [...(await deps.jobs())]
+        // Jobs and created reviews share one newest-first list; the id breaks ties so the order is stable across calls.
+        const entries = [
+          ...(await deps.jobs()).map((job) => ({ id: job.id, createdAt: job.createdAt, status: reviewStatusOf(job), render: () => listItem(job) })),
+          ...listCreatedReviews().map((review) => ({ id: review.id, createdAt: Date.parse(review.createdAt), status: review.status, render: () => review })),
+        ]
           .sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id))
-          .filter((job) => q.status === undefined || reviewStatusOf(job) === q.status);
-        const page = paginate(jobs, {
+          .filter((entry) => q.status === undefined || entry.status === q.status);
+        const page = paginate(entries, {
           pageSize: q.pageSize,
           cursor: q.cursor,
           defaultSize: DEFAULT_PAGE_SIZE,
           max: MAX_PAGE_SIZE,
           scope: `code-reviews?status=${q.status ?? ''}`,
         });
-        return { status: 200, body: { items: page.items.map(listItem), nextCursor: page.nextCursor } };
+        return { status: 200, body: { items: page.items.map((entry) => entry.render()), nextCursor: page.nextCursor } };
       },
     },
     {
       method: 'GET',
       path: '/v1/code-reviews/:id',
       handler: async ({ params }) => {
+        // Created reviews answer with Retry-After while they run, so clients poll at the documented interval.
+        const created = findCreatedReview(params.id);
+        if (created) return { status: 200, body: created, headers: createdReviewHeaders(params.id) };
         const job = (await deps.jobs()).find((entry) => entry.id === params.id);
         if (!job) throw new ApiProblem(404, 'not_found', 'Not found', 'No code review has this id.');
         return { status: 200, body: detailOf(job) };

@@ -117,7 +117,7 @@ input[type="search"]::-webkit-search-cancel-button { appearance: none; width: 14
 .top-bar .crumb-current { min-width: 0; overflow: hidden; color: var(--text); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .top-bar .crumb-current .mono { font-size: 12px; }
 .top-bar .sp { margin-left: auto; display: flex; align-items: center; gap: 12px; }
-.top-bar .mode { color: var(--text-3); font: 400 11px var(--mono); }
+.top-bar .mode { color: var(--text-3); font: 400 11px var(--mono); white-space: nowrap; }
 .top-links { display: none; }
 .icon-button { width: 24px; height: 24px; display: grid; place-items: center; padding: 0; border: 1px solid var(--line-strong); border-radius: var(--r); color: var(--text-2); background: transparent; font-size: 14px; }
 .icon-button:hover { color: var(--text); background: var(--raised); }
@@ -856,6 +856,22 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
 .tour-section + .tour-section { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
 .tour-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 4px; }
 .tour-section-head code { color: var(--text); font-size: 13px; }
+.tour-view { max-width: 1120px; }
+.tour-steps { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; color: var(--text-2); font-size: 12px; }
+.tour-section[aria-current="step"] { border-inline-start: 2px solid var(--accent); padding-inline-start: 10px; }
+.tour-section[data-path] { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px 14px; align-items: start; }
+.tour-section[data-path] .tour-section-head { grid-column: 1 / -1; }
+.tour-step-code { max-height: 340px; overflow: auto; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); font: 400 12px/1.55 var(--mono); }
+.tour-code-row { display: grid; grid-template-columns: 4ch minmax(0, 1fr); gap: 8px; padding: 0 8px; }
+.tour-code-row[data-kind="add"] { background: var(--add-bg); box-shadow: inset 2px 0 var(--add-bar); }
+.tour-code-row[data-kind="delete"] { background: var(--del-bg); box-shadow: inset 2px 0 var(--del-bar); }
+.tour-code-number { color: var(--text-3); text-align: right; }
+.tour-code-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-quotes { display: grid; gap: 6px; margin: 0 0 10px; padding: 0; list-style: none; font-size: 12px; }
+.chat-quotes li { padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--panel); }
+.chat-quotes li > span { display: flex; justify-content: space-between; gap: 10px; }
+.chat-quotes blockquote { max-height: 80px; overflow: auto; margin: 4px 0 0; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 900px) { .tour-section[data-path] { grid-template-columns: minmax(0, 1fr); } }
 .chat-finding-links { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
 .chat-finding-label { color: var(--text-3); font-size: 11px; font-weight: 500; }
 .chat-finding-link { padding: 1px 8px; border: 1px solid var(--line-strong); border-radius: var(--r); color: var(--text-2); background: transparent; font: 400 12px var(--mono); }

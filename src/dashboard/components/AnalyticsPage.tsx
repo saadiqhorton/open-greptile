@@ -1,42 +1,31 @@
 import { useEffect, useId, useState } from "react";
 import { errorMessage, request } from "../api";
+import { analyticsPeriods, analyticsSearch, readAnalyticsFilters } from "../location.ts";
+import type { AnalyticsFilters, AnalyticsPeriod } from "../location.ts";
 import type { AnalyticsReport } from "../../worker/analytics-types.ts";
 import type { Severity } from "../../review/severity.ts";
 import "../analytics.css";
 
-type Period = "week" | "month" | "quarter" | "year" | "all" | "custom";
-
-const periods: Array<{ id: Period; label: string }> = [
-  { id: "week", label: "This week" },
-  { id: "month", label: "This month" },
-  { id: "quarter", label: "This quarter" },
-  { id: "year", label: "This year" },
-  { id: "all", label: "All time" },
-  { id: "custom", label: "Custom" },
-];
+const periodLabels: Record<AnalyticsPeriod, string> = {
+  week: "This week",
+  month: "This month",
+  quarter: "This quarter",
+  year: "This year",
+  all: "All time",
+  custom: "Custom",
+};
 
 const severityChoices: Severity[] = ["P0", "P1", "P2"];
 const severityLabels: Record<Severity, string> = {
-  P0: "P0: must fix before merge",
+  P0: "P0: must fix before merge (security, data loss, severe crash risk)",
   P1: "P1: real defect in changed code",
   P2: "P2: non-blocking quality feedback",
 };
-
-interface Filters {
-  period: Period;
-  from: string;
-  to: string;
-  repository: string;
-  author: string;
-  severity: "" | Severity;
-}
 
 interface Choices {
   repositories: string[];
   authors: string[];
 }
-
-
 
 function dateText(date: Date): string {
   const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -45,7 +34,7 @@ function dateText(date: Date): string {
 }
 
 /** The first day of a named period, counted from the local calendar; weeks start on Monday. */
-function periodStart(period: Exclude<Period, "all" | "custom">, today: Date): Date {
+function periodStart(period: Exclude<AnalyticsPeriod, "all" | "custom">, today: Date): Date {
   const start = new Date(today.getFullYear(), today.getMonth(), today.getDate());
   if (period === "week") start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
   else if (period === "month") start.setDate(1);
@@ -54,7 +43,7 @@ function periodStart(period: Exclude<Period, "all" | "custom">, today: Date): Da
   return start;
 }
 
-function rangeFor(filters: Filters, today: Date): { from?: string; to?: string } {
+function rangeFor(filters: AnalyticsFilters, today: Date): { from?: string; to?: string } {
   if (filters.period === "all") return {};
   if (filters.period === "custom") return {
     ...(filters.from ? { from: filters.from } : {}),
@@ -63,37 +52,53 @@ function rangeFor(filters: Filters, today: Date): { from?: string; to?: string }
   return { from: dateText(periodStart(filters.period, today)), to: dateText(today) };
 }
 
-/** The query string for `GET /api/analytics`; empty filters are omitted so the server applies no filter. */
-function searchFor(filters: Filters, today: Date): string {
+/**
+ * The query string for `GET /api/analytics`. Multi-select lists are joined with commas; GitHub names cannot
+ * contain commas, so the worker can split them safely. Empty filters are omitted so the server applies no filter.
+ */
+function searchFor(filters: AnalyticsFilters, today: Date): string {
   const params = new URLSearchParams();
   const range = rangeFor(filters, today);
   if (range.from) params.set("from", range.from);
   if (range.to) params.set("to", range.to);
-  if (filters.repository) params.set("repository", filters.repository);
-  if (filters.author) params.set("author", filters.author);
+  if (filters.repositories.length) params.set("repository", filters.repositories.join(","));
+  if (filters.authors.length) params.set("author", filters.authors.join(","));
   if (filters.severity) params.set("severity", filters.severity);
+  if (filters.status) params.set("status", filters.status);
+  if (filters.security) params.set("security", "true");
   return params.toString();
 }
 
 /** A custom range whose start is after its end is refused before any request is made. */
-function rangeProblem(filters: Filters): string {
+function rangeProblem(filters: AnalyticsFilters): string {
   if (filters.period === "custom" && filters.from && filters.to && filters.from > filters.to) {
     return "The start date must be on or before the end date.";
   }
   return "";
 }
 
-function csvCell(value: string | number): string {
-  const text = String(value);
+function csvCell(value: string | number | boolean | null): string {
+  const text = value === null ? "" : String(value);
   // A leading formula character would run as a formula in a spreadsheet, so it is neutralised.
   const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
   return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
 function downloadFindings(report: AnalyticsReport) {
-  const rows: Array<Array<string | number>> = [
-    ["Repository", "Pull request", "Path", "Line", "Severity", "Title", "Author", "Created"],
-    ...report.findings.map((finding) => [finding.repository, finding.number, finding.path, finding.line, finding.severity, finding.title, finding.author, finding.createdAt]),
+  const rows: Array<Array<string | number | boolean | null>> = [
+    ["Repository", "Pull request", "Finding", "Severity", "Security", "Status", "File", "Line", "Author", "Date"],
+    ...report.bugs.map((bug) => [
+      bug.repository,
+      bug.pullRequest,
+      bug.title,
+      bug.severity,
+      bug.security,
+      bug.status === "addressed" ? "Addressed" : "Open",
+      bug.path,
+      bug.line,
+      bug.author,
+      bug.createdAt,
+    ]),
   ];
   const body = rows.map((row) => row.map(csvCell).join(",")).join("\r\n") + "\r\n";
   const url = URL.createObjectURL(new Blob([body], { type: "text/csv;charset=utf-8" }));
@@ -104,6 +109,38 @@ function downloadFindings(report: AnalyticsReport) {
   window.setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
+/** A multi-select: a disclosure with one checkbox per name. The summary shows the current selection. */
+function ChoiceFilter({ label, allText, choices, selected, onChange }: {
+  label: string;
+  allText: string;
+  choices: string[];
+  selected: string[];
+  onChange: (next: string[]) => void;
+}) {
+  const names = [...new Set([...choices, ...selected])].sort();
+  const summary = selected.length === 0 ? allText : selected.length === 1 ? selected[0] : `${selected.length} selected`;
+  return (
+    <details className="analytics-field analytics-multi">
+      <summary>
+        <span className="analytics-multi-label">{label}</span>
+        <span className="mono">{summary}</span>
+      </summary>
+      <div className="analytics-multi-list" role="group" aria-label={label}>
+        <button type="button" className="button analytics-multi-all" disabled={selected.length === 0} onClick={() => onChange([])}>{allText}</button>
+        {names.map((name) => (
+          <label key={name} className="analytics-check">
+            <input
+              type="checkbox"
+              checked={selected.includes(name)}
+              onChange={(event) => onChange(event.target.checked ? [...selected, name] : selected.filter((value) => value !== name))}
+            />
+            <span className="mono">{name}</span>
+          </label>
+        ))}
+      </div>
+    </details>
+  );
+}
 
 function FindingsChart({ days }: { days: AnalyticsReport["days"] }) {
   const titleId = useId();
@@ -192,42 +229,111 @@ function FindingsChart({ days }: { days: AnalyticsReport["days"] }) {
   );
 }
 
-function FindingsTable({ findings }: { findings: AnalyticsReport["findings"] }) {
+/** Daily addressed rate as a line, with the period's average as a dashed trend line. Days with nothing tracked are skipped. */
+function AddressedChart({ days, average }: { days: AnalyticsReport["addressedDays"]; average: number | null }) {
+  const titleId = useId();
+  const descId = useId();
+  const width = 720;
+  const height = 220;
+  const top = 12;
+  const bottom = 28;
+  const plot = height - top - bottom;
+  const slot = days.length ? width / days.length : width;
+  const yOf = (rate: number) => top + plot - rate * plot;
+  const points = days.flatMap((day, index) => (day.tracked === 0 ? [] : [`${index * slot + slot / 2},${yOf(day.addressed / day.tracked)}`]));
+  const first = days[0]?.date ?? "";
+  const last = days[days.length - 1]?.date ?? "";
+  const averageText = average === null ? "No data" : `${Math.round(average * 100)}%`;
+
+  return (
+    <div className="analytics-chart-wrap">
+      <svg className="analytics-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-labelledby={titleId} aria-describedby={descId}>
+        <title id={titleId}>Addressed rate over time</title>
+        <desc id={descId}>{`Average addressed rate ${averageText} from ${first} to ${last}. The table below gives the exact counts.`}</desc>
+        <line className="analytics-axis" x1="0" x2={width} y1={height - bottom} y2={height - bottom} />
+        {points.length > 0 && <polyline className="analytics-rate-line" points={points.join(" ")} fill="none" />}
+        {average !== null && (
+          <line className="analytics-trend" x1="0" x2={width} y1={yOf(average)} y2={yOf(average)}>
+            <title>{`Average ${averageText}`}</title>
+          </line>
+        )}
+        {days.length > 0 && <text className="analytics-axis-label" x="0" y={height - 8}>{first}</text>}
+        {days.length > 1 && <text className="analytics-axis-label" x={width} y={height - 8} textAnchor="end">{last}</text>}
+        <text className="analytics-axis-label" x="0" y={top - 2}>100%</text>
+      </svg>
+      <details className="analytics-data">
+        <summary>Chart data as a table</summary>
+        {days.length === 0 ? <p className="subtle">No days in this range.</p> : (
+          <div className="analytics-table-scroll">
+            <table className="analytics-table">
+              <caption className="sr-only">Addressed rate per day</caption>
+              <thead>
+                <tr><th scope="col">Date</th><th scope="col">Tracked</th><th scope="col">Addressed</th><th scope="col">Rate</th></tr>
+              </thead>
+              <tbody>
+                {days.map((day) => (
+                  <tr key={day.date}>
+                    <td data-label="Date">{day.date}</td>
+                    <td data-label="Tracked">{day.tracked}</td>
+                    <td data-label="Addressed">{day.addressed}</td>
+                    <td data-label="Rate">{day.tracked === 0 ? "No data" : `${Math.round((day.addressed / day.tracked) * 100)}%`}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </details>
+    </div>
+  );
+}
+
+function BugsTable({ bugs }: { bugs: AnalyticsReport["bugs"] }) {
   const [search, setSearch] = useState("");
   const needle = search.trim().toLowerCase();
   const shown = needle
-    ? findings.filter((finding) => [finding.repository, `#${finding.number}`, finding.title, finding.path, finding.author, finding.severity]
+    ? bugs.filter((bug) => [bug.repository, `#${bug.number}`, bug.title, bug.pullRequestTitle, bug.path, bug.author, bug.severity]
       .some((value) => value.toLowerCase().includes(needle)))
-    : findings;
+    : bugs;
 
   return (
     <section className="analytics-panel" aria-labelledby="analytics-findings-heading">
       <div className="analytics-panel-head">
         <h2 id="analytics-findings-heading">Findings</h2>
-        <span className="subtle">{shown.length} of {findings.length} shown</span>
+        <span className="subtle">{shown.length} of {bugs.length} shown</span>
       </div>
       <label className="analytics-field analytics-search">
         <span>Search findings</span>
-        <input type="search" value={search} placeholder="Title, repository, file, author or severity" onChange={(event) => setSearch(event.target.value)} />
+        <input type="search" value={search} placeholder="Finding, repository, pull request, file or author" onChange={(event) => setSearch(event.target.value)} />
       </label>
-      {findings.length === 0 ? <p className="subtle">No findings in this period.</p> : shown.length === 0 ? <p className="subtle">No findings match “{search.trim()}”.</p> : (
+      {bugs.length === 0 ? <p className="subtle">No findings in this period.</p> : shown.length === 0 ? <p className="subtle">No findings match “{search.trim()}”.</p> : (
         <div className="analytics-table-scroll">
           <table className="analytics-table analytics-findings">
             <caption className="sr-only">Findings in the selected period</caption>
             <thead>
-              <tr><th scope="col">Finding</th><th scope="col">Severity</th><th scope="col">Pull request</th><th scope="col">Author</th><th scope="col">Date</th></tr>
+              <tr><th scope="col">Finding</th><th scope="col">Severity</th><th scope="col">Pull request</th><th scope="col">Status</th><th scope="col">Date</th></tr>
             </thead>
             <tbody>
-              {shown.map((finding) => (
-                <tr key={`${finding.repository}#${finding.number}:${finding.path}:${finding.line}:${finding.title}`}>
+              {shown.map((bug, index) => (
+                <tr key={`${index}:${bug.repository}#${bug.number}:${bug.path}:${bug.line}`}>
                   <td data-label="Finding">
-                    <span className="analytics-finding-title">{finding.title}</span>
-                    <span className="mono subtle analytics-finding-path">{finding.path}:{finding.line}</span>
+                    <span className="analytics-finding-title">{bug.title}</span>
+                    <span className="mono subtle analytics-finding-path">{bug.path}:{bug.line}</span>
                   </td>
-                  <td data-label="Severity"><span className="sev" data-severity={finding.severity}>{finding.severity}</span></td>
-                  <td data-label="Pull request"><span className="mono">{finding.repository} #{finding.number}</span></td>
-                  <td data-label="Author">{finding.author}</td>
-                  <td data-label="Date"><time dateTime={finding.createdAt}>{finding.createdAt.slice(0, 10)}</time></td>
+                  <td data-label="Severity">
+                    <span className="sev" data-severity={bug.severity}>{bug.severity}</span>
+                    {bug.security && <span className="analytics-security">Security</span>}
+                  </td>
+                  <td data-label="Pull request">
+                    {bug.pullRequest ? (
+                      <a className="mono" href={bug.pullRequest} target="_blank" rel="noreferrer">{bug.repository} #{bug.number}</a>
+                    ) : (
+                      <span className="subtle">No pull request</span>
+                    )}
+                    {bug.pullRequestTitle && <span className="analytics-finding-path subtle">{bug.pullRequestTitle}</span>}
+                  </td>
+                  <td data-label="Status"><span data-status={bug.status}>{bug.status === "addressed" ? "Addressed" : "Open"}</span></td>
+                  <td data-label="Date"><time dateTime={bug.createdAt}>{bug.createdAt.slice(0, 10)}</time></td>
                 </tr>
               ))}
             </tbody>
@@ -239,28 +345,34 @@ function FindingsTable({ findings }: { findings: AnalyticsReport["findings"] }) 
 }
 
 /**
- * Analytics over the reviews the worker has stored. Filters live in component state and are sent as the query string of `GET /api/analytics`.
+ * Analytics over the reviews the worker has stored. Filters live in the URL (`?page=analytics&...`) so a reload or a
+ * shared link restores them, and are sent as the query string of `GET /api/analytics`.
  */
 export function AnalyticsPage() {
   const ids = {
     period: useId(),
     from: useId(),
     to: useId(),
-    repository: useId(),
-    author: useId(),
     severity: useId(),
+    status: useId(),
+    security: useId(),
   };
-  const [filters, setFilters] = useState<Filters>({ period: "month", from: "", to: "", repository: "", author: "", severity: "" });
+  const [filters, setFilters] = useState<AnalyticsFilters>(() => readAnalyticsFilters());
   const [choices, setChoices] = useState<Choices>({ repositories: [], authors: [] });
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ key: string; report?: AnalyticsReport; error?: string }>();
 
-  const update = (patch: Partial<Filters>) => setFilters((current) => ({ ...current, ...patch }));
+  const update = (patch: Partial<AnalyticsFilters>) => setFilters((current) => ({ ...current, ...patch }));
   const query = searchFor(filters, new Date());
   const problem = rangeProblem(filters);
   const current = result?.key === query ? result : undefined;
   const report = current?.report;
   const loading = !problem && !current;
+
+  // The filters are kept in the URL, so a reload or a shared link shows the same report.
+  useEffect(() => {
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${analyticsSearch(filters)}${window.location.hash}`);
+  }, [filters]);
 
   useEffect(() => {
     if (problem) return;
@@ -286,14 +398,15 @@ export function AnalyticsPage() {
   };
 
   const empty = report !== undefined && report.summary.reviews === 0 && report.summary.findings === 0;
+  const reposWithBugs = report ? new Set(report.bugs.map((bug) => bug.repository)).size : 0;
 
   return (
     <section className="analytics-page" aria-label="Analytics">
       <form className="analytics-filters" aria-label="Analytics filters" onSubmit={(event) => event.preventDefault()}>
         <label className="analytics-field" htmlFor={ids.period}>
           <span>Time period</span>
-          <select id={ids.period} value={filters.period} onChange={(event) => update({ period: event.target.value as Period })}>
-            {periods.map((period) => <option key={period.id} value={period.id}>{period.label}</option>)}
+          <select id={ids.period} value={filters.period} onChange={(event) => update({ period: event.target.value as AnalyticsPeriod })}>
+            {analyticsPeriods.map((period) => <option key={period} value={period}>{periodLabels[period]}</option>)}
           </select>
         </label>
         {filters.period === "custom" && (
@@ -308,26 +421,38 @@ export function AnalyticsPage() {
             </label>
           </>
         )}
-        <label className="analytics-field" htmlFor={ids.repository}>
-          <span>Repository</span>
-          <select id={ids.repository} value={filters.repository} onChange={(event) => update({ repository: event.target.value })}>
-            <option value="">All repositories</option>
-            {choices.repositories.map((repository) => <option key={repository} value={repository}>{repository}</option>)}
-          </select>
-        </label>
-        <label className="analytics-field" htmlFor={ids.author}>
-          <span>Author</span>
-          <select id={ids.author} value={filters.author} onChange={(event) => update({ author: event.target.value })}>
-            <option value="">All authors</option>
-            {choices.authors.map((author) => <option key={author} value={author}>{author}</option>)}
-          </select>
-        </label>
+        <ChoiceFilter
+          label="Repository"
+          allText="All repositories"
+          choices={choices.repositories}
+          selected={filters.repositories}
+          onChange={(repositories) => update({ repositories })}
+        />
+        <ChoiceFilter
+          label="Author"
+          allText="All authors"
+          choices={choices.authors}
+          selected={filters.authors}
+          onChange={(authors) => update({ authors })}
+        />
         <label className="analytics-field" htmlFor={ids.severity}>
           <span>Severity</span>
           <select id={ids.severity} value={filters.severity} onChange={(event) => update({ severity: event.target.value as "" | Severity })}>
-            <option value="">All severity</option>
+            <option value="">All Severity</option>
             {severityChoices.map((severity) => <option key={severity} value={severity}>{severity}</option>)}
           </select>
+        </label>
+        <label className="analytics-field" htmlFor={ids.status}>
+          <span>Status</span>
+          <select id={ids.status} value={filters.status} onChange={(event) => update({ status: event.target.value as "" | "open" | "addressed" })}>
+            <option value="">All statuses</option>
+            <option value="open">Open</option>
+            <option value="addressed">Addressed</option>
+          </select>
+        </label>
+        <label className="analytics-field analytics-check" htmlFor={ids.security}>
+          <input id={ids.security} type="checkbox" checked={filters.security} onChange={(event) => update({ security: event.target.checked })} />
+          <span>Security only</span>
         </label>
         <button type="button" className="button analytics-export" disabled={!report} onClick={() => report && downloadFindings(report)}>Export CSV</button>
       </form>
@@ -350,10 +475,10 @@ export function AnalyticsPage() {
         <>
           <dl className="analytics-metrics">
             <div className="analytics-metric"><dt>Pull requests</dt><dd>{report.summary.pullRequests}</dd></div>
-            <div className="analytics-metric"><dt>Reviews</dt><dd>{report.summary.reviews}</dd></div>
+            <div className="analytics-metric"><dt>Total reviews</dt><dd>{report.summary.reviews}</dd></div>
             <div className="analytics-metric"><dt>Findings</dt><dd>{report.summary.findings}</dd></div>
-            <div className="analytics-metric"><dt>Repositories</dt><dd>{report.summary.repositories}</dd></div>
-            <div className="analytics-metric"><dt>Addressed rate</dt><dd>{report.summary.addressedRate === null ? "No data" : `${Math.round(report.summary.addressedRate)}%`}</dd></div>
+            <div className="analytics-metric"><dt>Repositories with bugs</dt><dd>{reposWithBugs}</dd></div>
+            <div className="analytics-metric"><dt>Addressed rate</dt><dd>{report.summary.addressedRate === null ? "No data" : `${Math.round(report.summary.addressedRate * 100)}%`}</dd></div>
           </dl>
 
           {empty ? (
@@ -365,9 +490,14 @@ export function AnalyticsPage() {
                 <FindingsChart days={report.days} />
               </section>
 
+              <section className="analytics-panel" aria-labelledby="analytics-addressed-heading">
+                <div className="analytics-panel-head"><h2 id="analytics-addressed-heading">Addressed rate over time</h2></div>
+                <AddressedChart days={report.addressedDays} average={report.summary.addressedRate} />
+              </section>
+
               <div className="analytics-rankings">
                 <section className="analytics-panel" aria-labelledby="analytics-repositories-heading">
-                  <div className="analytics-panel-head"><h2 id="analytics-repositories-heading">Repositories</h2></div>
+                  <div className="analytics-panel-head"><h2 id="analytics-repositories-heading">Repos with most bugs</h2></div>
                   {report.repositories.length === 0 ? <p className="subtle">No repositories in this period.</p> : (
                     <div className="analytics-table-scroll">
                       <table className="analytics-table">
@@ -387,19 +517,20 @@ export function AnalyticsPage() {
                   )}
                 </section>
 
-                <section className="analytics-panel" aria-labelledby="analytics-contributors-heading">
-                  <div className="analytics-panel-head"><h2 id="analytics-contributors-heading">Contributors</h2></div>
-                  {report.contributors.length === 0 ? <p className="subtle">No contributors in this period.</p> : (
+                <section className="analytics-panel" aria-labelledby="analytics-addressed-repos-heading">
+                  <div className="analytics-panel-head"><h2 id="analytics-addressed-repos-heading">Top repos by addressed rate</h2></div>
+                  {report.addressedRepositories.length === 0 ? <p className="subtle">No tracked findings in this period.</p> : (
                     <div className="analytics-table-scroll">
                       <table className="analytics-table">
-                        <caption className="sr-only">Contributors ranked by pull requests</caption>
-                        <thead><tr><th scope="col">Author</th><th scope="col">Pull requests</th><th scope="col">Repositories</th></tr></thead>
+                        <caption className="sr-only">Repositories ranked by addressed rate</caption>
+                        <thead><tr><th scope="col">Repository</th><th scope="col">Tracked</th><th scope="col">Addressed</th><th scope="col">Rate</th></tr></thead>
                         <tbody>
-                          {report.contributors.map((row) => (
-                            <tr key={row.author}>
-                              <td data-label="Author">{row.author}</td>
-                              <td data-label="Pull requests">{row.pullRequests}</td>
-                              <td data-label="Repositories"><span className="mono">{row.repositories.join(", ")}</span></td>
+                          {report.addressedRepositories.map((row) => (
+                            <tr key={row.repository}>
+                              <td data-label="Repository"><span className="mono">{row.repository}</span></td>
+                              <td data-label="Tracked">{row.tracked}</td>
+                              <td data-label="Addressed">{row.addressed}</td>
+                              <td data-label="Rate">{Math.round(row.rate * 100)}%</td>
                             </tr>
                           ))}
                         </tbody>
@@ -407,9 +538,38 @@ export function AnalyticsPage() {
                     </div>
                   )}
                 </section>
+
+                <section className="analytics-panel" aria-labelledby="analytics-contributors-heading">
+                  <div className="analytics-panel-head"><h2 id="analytics-contributors-heading">Top contributors</h2></div>
+                  {report.contributors.length === 0 ? <p className="subtle">No merged pull requests in this period.</p> : (
+                    <div className="analytics-table-scroll">
+                      <table className="analytics-table">
+                        <caption className="sr-only">Contributors ranked by pull requests</caption>
+                        <thead><tr><th scope="col">Author</th><th scope="col">Merged pull requests</th><th scope="col">Repositories shipped to</th></tr></thead>
+                        <tbody>
+                          {report.contributors.map((row) => {
+                            const most = Math.max(...report.contributors.map((item) => item.pullRequests));
+                            return (
+                              <tr key={row.author}>
+                                <td data-label="Author">{row.author}</td>
+                                <td data-label="Merged pull requests">
+                                  {row.pullRequests}
+                                  <svg className="analytics-bars" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true">
+                                    <rect x="0" y="0" width={(row.pullRequests / most) * 100} height="6" />
+                                  </svg>
+                                </td>
+                                <td data-label="Repositories shipped to"><span className="mono">{row.repositories.join(", ")}</span></td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </section>
               </div>
 
-              <FindingsTable findings={report.findings} />
+              <BugsTable bugs={report.bugs} />
             </>
           )}
         </>

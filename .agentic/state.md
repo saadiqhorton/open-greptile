@@ -48,7 +48,9 @@ Owner decision 2026-12-25: OpenGreptile is free and MIT-licensed open source. Bi
 | 20 | 5 Haiku workers, wired and gated by Sonnet 5.6 | CLI settings, API-key login/whoami, output formats, rule-file import, `/v1/custom-rules` applied to reviews, `opengreptile` command | gate 141 files / 2,084 tests, browser 199/199, live smoke of CLI and rules API; matrix 139 pass / 734 todo / 44 excluded. CLI flag rows are `Configurable: yes` and need an owner classification before they can pass |
 | 21 | 3 Haiku workers, gated by Sonnet 5.6 | Worker-local MCP server over HTTP `/mcp` with API-key auth; rule, knowledge, repository and review read tools | gate 144 files / 2,133 tests, browser 199/199, live smoke (found and fixed demo job source); matrix 149 pass / 724 todo / 44 excluded |
 | 22 | 4 Haiku workers, wired and gated by Sonnet 5.6 | `/v1` review and finding reads, auto-approve (off by default), learned suppression | gate 147 files / 2,164 tests, browser 199/199, auto-approve smoked over HTTP; fixed finding-state timestamps resetting each run and a failing verdict with nothing to post; matrix 164 pass / 709 todo / 44 excluded |
-| handoff | owner decisions 2026-12-27 | reclassified 96 CLI/request rows to non-configurable; TRIG-16/17 excluded | matrix 183 pass / 688 todo / 46 excluded; run stopped by owner at wave 22 of 40 |
+| handoff | owner decisions 2026-12-27 | reclassified 96 CLI/request rows to non-configurable; TRIG-16/17 excluded | matrix 183 pass / 688 todo / 46 excluded |
+| 23 | 7 Haiku workers, wired by Sonnet 5.6 | Analytics page, review settings API, Greptile summary keys, Flowcheck-gated auto-approve, captioned walkthrough videos | gate 157 files / 2,267 tests, browser 202/202; matrix 187 pass |
+| 24 | 7 Haiku workers and 1 Sonnet audit | on-demand COMMITS review, output controls, `enabled`/`autoReview`, `@bot review`, analytics filters, shortcuts; audit found defects in passed rows (CLI-23, CLI-89, MCP-30, TRIG-13/14/20 fixed; learning, approval, clean-summary and config-size defects reopened) | gate and browser suite pass; matrix 212 pass / 659 todo / 46 excluded |
 
 Latest completed required gate (wave 14): typecheck, lint, 120 files / 1,801 tests and build passed. The corrected auth harness asks the worker for an OS-assigned port rather than releasing a reservation before binding; the actual worker announced its port, served the API, preserved the cross-origin 403 boundary and persisted a setting (`ephemeral-port-worker-after.json`). The earlier collision and the failing-before port-zero readiness are retained as evidence, not suppressed by retries. The Docker egress boundary, driver-v2 readiness and old-snapshot rejection evidence from wave 13 remain valid.
 
@@ -71,7 +73,7 @@ After implementation, run `/review-code` with a fresh agent. It should write cha
 
 ### Parity handoff (2026-12-27)
 
-The run stopped by owner decision at wave 22 of 40. `node scripts/check-parity-matrix.mjs` reports 917 rows: 183 pass, 688 todo, 46 excluded. No row is marked blocked. The goal is not complete.
+The owner resumed the run after wave 22 (the stop recorded here earlier was a mistake). After wave 24, `node scripts/check-parity-matrix.mjs` reports 917 rows: 212 pass, 659 todo, 46 excluded. No row is marked blocked. The goal is not complete. The group counts below date from wave 22.
 
 Remaining rows, grouped by what each group needs before work can start:
 
@@ -86,7 +88,8 @@ Remaining rows, grouped by what each group needs before work can start:
 Open product decisions:
 - Strictness 3: P0 only (CFG-4) or "no P2" (SET-1).
 - `org.review.*` config keys named by SET-2 and OUT-36: accept them, or exclude those spellings.
-- Summary section `collapsible`/`defaultOpen` keys (OUT-11..14, 29..32, 49, 50) differ from the shipped `enabled`/`collapsed`.
+- Summary section `collapsible` default (OUT-49). The `*Section` keys themselves shipped in wave 23.
+- `autoReview` default: the row says `['open']`; unset currently allows every automatic trigger (TRIG-1).
 
 Behaviour changes to review before merge: Dependabot and Renovate are skipped by default; one thumbs-down silences a non-nitpick comment type; auto-approve exists (off by default); dashboard API keys can write review rules over `/v1` and `/mcp`.
 

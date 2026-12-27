@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import type { Severity } from "../review/severity.ts";
 
 export type Page = "reviews" | "flowcheck" | "settings" | "setup" | "analytics";
 export type FlowcheckTab = "configuration" | "environments" | "flows";
@@ -140,4 +141,77 @@ export function useDashboardLocation() {
   }, []);
 
   return [location, navigate] as const;
+}
+
+export type AnalyticsPeriod = "week" | "month" | "quarter" | "year" | "all" | "custom";
+export const analyticsPeriods: AnalyticsPeriod[] = ["week", "month", "quarter", "year", "all", "custom"];
+
+/**
+ * Analytics filters. They live in the same URL as the page (`?page=analytics&period=...`), so a reload or a
+ * shared link shows the same report. Repositories and authors are multi-select: one `repository` or `author`
+ * key per name.
+ */
+export interface AnalyticsFilters {
+  period: AnalyticsPeriod;
+  from: string;
+  to: string;
+  repositories: string[];
+  authors: string[];
+  severity: "" | Severity;
+  status: "" | "open" | "addressed";
+  security: boolean;
+}
+
+export const defaultAnalyticsFilters: AnalyticsFilters = {
+  period: "month",
+  from: "",
+  to: "",
+  repositories: [],
+  authors: [],
+  severity: "",
+  status: "",
+  security: false,
+};
+
+const analyticsDate = /^\d{4}-\d{2}-\d{2}$/;
+
+function namesOf(params: URLSearchParams, key: string): string[] {
+  return [...new Set(params.getAll(key).map((name) => name.trim()).filter(Boolean))];
+}
+
+/** Reads the Analytics filters from search params; anything unrecognised falls back to the default. */
+export function readAnalyticsFilters(search: string = window.location.search): AnalyticsFilters {
+  const params = new URLSearchParams(search);
+  const period = params.get("period") as AnalyticsPeriod | null;
+  const severity = params.get("severity");
+  const status = params.get("status");
+  const date = (key: string) => {
+    const value = params.get(key) ?? "";
+    return analyticsDate.test(value) ? value : "";
+  };
+  return {
+    period: period !== null && analyticsPeriods.includes(period) ? period : defaultAnalyticsFilters.period,
+    from: date("from"),
+    to: date("to"),
+    repositories: namesOf(params, "repository"),
+    authors: namesOf(params, "author"),
+    severity: severity === "P0" || severity === "P1" || severity === "P2" ? severity : "",
+    status: status === "open" || status === "addressed" ? status : "",
+    security: params.get("security") === "1",
+  };
+}
+
+/** The `?page=analytics...` search for the filters; custom dates are kept only for the custom period. */
+export function analyticsSearch(filters: AnalyticsFilters): string {
+  const params = new URLSearchParams({ page: "analytics", period: filters.period });
+  if (filters.period === "custom") {
+    if (filters.from) params.set("from", filters.from);
+    if (filters.to) params.set("to", filters.to);
+  }
+  for (const repository of filters.repositories) params.append("repository", repository);
+  for (const author of filters.authors) params.append("author", author);
+  if (filters.severity) params.set("severity", filters.severity);
+  if (filters.status) params.set("status", filters.status);
+  if (filters.security) params.set("security", "1");
+  return `?${params}`;
 }

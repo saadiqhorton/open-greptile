@@ -4,7 +4,10 @@ import type { Finding, Job } from "../api";
 import { findingReferences } from "../diff";
 import { Markdown } from "./Markdown";
 
-export function PRChat({ job, findings, findingIndex, initialPrompt, onOpenFinding, hidden, id, labelledBy }: { job: Job; findings: Finding[]; findingIndex?: number; initialPrompt?: string; onOpenFinding?: (file: string, line: number) => void; hidden: boolean; id: string; labelledBy: string }) {
+/** A finding, file or text selection picked in select-context mode; sent with the next question. */
+export type ContextQuote = { label: string; text: string };
+
+export function PRChat({ job, findings, findingIndex, initialPrompt, onOpenFinding, hidden, id, labelledBy, contextQuotes = [], onRemoveContext, onSent }: { job: Job; findings: Finding[]; findingIndex?: number; initialPrompt?: string; onOpenFinding?: (file: string, line: number) => void; hidden: boolean; id: string; labelledBy: string; contextQuotes?: ContextQuote[]; onRemoveContext?: (index: number) => void; onSent?: () => void }) {
   const [messages, setMessages] = useState<Array<{ role: "user" | "assistant"; content: string; demo?: boolean }>>([]);
   const [question, setQuestion] = useState("");
   const [sending, setSending] = useState(false);
@@ -15,18 +18,21 @@ export function PRChat({ job, findings, findingIndex, initialPrompt, onOpenFindi
   async function send(value = question) {
     const prompt = value.trim();
     if (!prompt || sending) return;
+    const fullPrompt = [...contextQuotes.map((quote) => `Context from ${quote.label}:\n> ${quote.text.replace(/\n/g, "\n> ")}`), prompt].join("\n\n");
     const previous = messages;
     setQuestion("");
     setError("");
-    setMessages([...previous, { role: "user", content: prompt }]);
+    setMessages([...previous, { role: "user", content: fullPrompt }]);
     setSending(true);
     try {
       const result = await update<{ answer: string; demo?: boolean }>(`/api/reviews/${encodeURIComponent(job.id)}/chat`, {
-        question: prompt,
-        history: previous.slice(-8).map(({ role, content }) => ({ role, content })),
+        // The worker bounds both: quoted context can make a sent question far longer than the typed one.
+        question: fullPrompt.slice(0, 8_000),
+        history: previous.slice(-8).map(({ role, content }) => ({ role, content: content.slice(0, 1_200) })),
         findingIndex,
       });
       setMessages((items) => [...items, { role: "assistant", content: result.answer, demo: result.demo }]);
+      onSent?.();
     } catch (reason) {
       setError(errorMessage(reason));
       setMessages((items) => items.filter((item, index) => index !== items.length - 1));
@@ -44,6 +50,7 @@ export function PRChat({ job, findings, findingIndex, initialPrompt, onOpenFindi
     <section className="chat-view" id={id} role="tabpanel" aria-labelledby={labelledBy} tabIndex={0} hidden={hidden}>
       <div className="feature-view-heading"><div><span className="eyebrow">REVIEW CONTEXT · {job.owner}/{job.repo}#{job.number}</span><h3>Chat with this PR</h3><p>Ask about the diff, review findings, or surrounding code. Requests use your configured review provider; source code never goes through Convex.</p></div><span className="badge">{findingIndex === undefined ? "Full PR" : "Finding context"}</span></div>
       {findingIndex !== undefined && findings[findingIndex] && <div className="chat-context"><strong>{findings[findingIndex].title}</strong><code>{findings[findingIndex].path}:{findings[findingIndex].line}</code></div>}
+      {contextQuotes.length > 0 && <ul className="chat-quotes" aria-label="Chat context">{contextQuotes.map((quote, index) => <li key={`${quote.label}-${index}`}><span><strong>{quote.label}</strong><button className="text-action" type="button" onClick={() => onRemoveContext?.(index)}>Remove</button></span><blockquote>{quote.text}</blockquote></li>)}</ul>}
       <div className="chat-transcript" aria-live="polite">
         {!messages.length && <div className="chat-welcome"><span className="select-state-mark" aria-hidden="true">AI</span><strong>Ask a question about this change</strong><p>Answers use this PR’s diff, review, and repository context.</p></div>}
         {messages.map((message, index) => {

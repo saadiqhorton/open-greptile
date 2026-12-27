@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent, MouseEvent } from "react";
 import { errorMessage, githubUrl, request, update } from "../api";
-import type { Finding, FindingState, Job, MemoryFinding, Review, ReviewDiff } from "../api";
+import type { Finding, FindingState, Job, MemoryFinding, Review, ReviewDiff, ReviewDiffFile } from "../api";
 import { dateFormat } from "../format";
 import { snippetRows, languageForPath } from "../diff";
 import { useHotkeys } from "../hotkeys";
@@ -13,12 +13,14 @@ import { FindingCard } from "./FindingCard";
 import { MergeStatusPanel } from "./MergeStatusPanel";
 import type { MergeStatus } from "./MergeStatusPanel";
 import { PRChat } from "./PRChat";
+import type { ContextQuote } from "./PRChat";
 import { Markdown } from "./Markdown";
 import { ReviewExtras } from "./ReviewExtras";
 import { ReviewOverview } from "./ReviewOverview";
 import { LiveReviewPanel } from "./LiveReviewPanel";
 import { FlowcheckPanel } from "./FlowcheckPanel";
 
+const noDiffFiles: ReviewDiffFile[] = [];
 const reviewTabs = [
   ["overview", "PR overview"],
   ["review", "Findings"],
@@ -53,6 +55,33 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
   const [reviewLoadAttempt, setReviewLoadAttempt] = useState(0);
   /** Finding states by `path:title` lowercased, from the worker's reconciled history. */
   const [memoryStates, setMemoryStates] = useState<Partial<Record<string, FindingState>>>({});
+  /** Select-context mode: clicks on findings and file headers, and text selections, become chat context. */
+  const [selecting, setSelecting] = useState(false);
+  const [contextQuotes, setContextQuotes] = useState<ContextQuote[]>([]);
+  function addContext(quote: ContextQuote) {
+    const text = quote.text.trim().slice(0, 2000);
+    if (!text) return;
+    setContextQuotes((current) => (current.some((entry) => entry.label === quote.label && entry.text === text) ? current : [...current, { label: quote.label, text }]));
+  }
+  function captureContext(event: MouseEvent<HTMLDivElement>) {
+    const target = event.target as Element;
+    const head = target.closest(".diff-file-head");
+    const card = target.closest(".finding-card");
+    if (!head && !card) return;
+    // Buttons and links inside a finding keep working, so only the card body and file headers are captured.
+    if (!head && target.closest("button, a, input, textarea")) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (head) addContext({ label: `File ${head.textContent?.trim() ?? ""}`, text: head.textContent ?? "" });
+    else addContext({ label: card?.querySelector("strong")?.textContent?.trim() || "Review finding", text: card?.querySelector(".finding-body")?.textContent ?? "" });
+  }
+  function captureSelection() {
+    const selected = window.getSelection();
+    const text = selected?.toString() ?? "";
+    if (!text.trim()) return;
+    addContext({ label: "Selected text", text });
+    selected?.removeAllRanges();
+  }
   const diffRequested = useRef<string | undefined>(undefined);
 
   useEffect(() => {
@@ -219,6 +248,10 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
       stepTab(key === "l" ? 1 : -1);
       return true;
     }
+    if (key === "Escape" && selecting) {
+      setSelecting(false);
+      return true;
+    }
     if (!review) return;
     if (key === "shift+c") {
       if (activeCard.current !== undefined && allFindings[activeCard.current]) cardContext(activeCard.current);
@@ -236,7 +269,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
   });
 
   return (
-    <div className="review-detail">
+    <div className="review-detail" onClickCapture={selecting ? captureContext : undefined} onMouseUp={selecting ? captureSelection : undefined}>
       <div className="detail-header">
         <div>
           <p className="pr-repository"><span>{job.owner}/{job.repo}</span><span>#{job.number}</span>{mergeStatus?.author && <span>by {typeof mergeStatus.author === "string" ? mergeStatus.author : mergeStatus.author.login}</span>}{!mergeStatus && job.author && <span>by {job.author}</span>}</p>
@@ -257,6 +290,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
         </div>
         <div className="detail-actions">
           <a className="button" href={githubUrl(job)} target="_blank" rel="noreferrer">Open PR <span aria-hidden="true">↗</span></a>
+          {review && <button className="button" type="button" aria-pressed={selecting} onClick={() => setSelecting((on) => !on)}>Select context</button>}
           {review && <button className="button" type="button" onClick={() => setActiveTab("chat")}>Chat with PR <kbd aria-hidden="true">⇧C</kbd></button>}
           {["completed", "failed", "superseded", "filtered"].includes(job.status) && job.pullState !== "closed" && job.pullState !== "merged" && (
             <button className="button" type="button" onClick={() => void act("rerun")} disabled={pending}>{pending ? "Queuing…" : "Rerun review"}</button>
@@ -271,6 +305,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
       {notice && <p className="message success-message" role="status">{notice}</p>}
       {!loading && !review && job.status === "completed" && <div className="feature-empty"><strong>Review details could not be loaded</strong><p>Try loading this review again. The job history and merge status are still available above.</p><button className="button" type="button" onClick={() => setReviewLoadAttempt((attempt) => attempt + 1)}>Retry loading review</button></div>}
       <MergeStatusPanel job={job} review={review} status={mergeStatus} onStatus={setMergeStatus} />
+      {selecting && <p className="subtle" role="status">Click a finding or file header, or select text, to add it to the chat context. Press Escape to stop.</p>}
       <div className="review-tabs" role="tablist" aria-label="Pull request review views">
         {tabs.map(([tab, label]) => (
           <button key={tab} id={`${tab}-tab-${job.id}`} type="button" role="tab" tabIndex={visibleTab === tab ? 0 : -1} aria-selected={visibleTab === tab} aria-controls={`${tab}-panel-${job.id}`} onKeyDown={navigateTabs} onClick={() => setActiveTab(tab)}>
@@ -345,14 +380,14 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
           <CodeTour
             job={job}
             findings={allFindings}
-            files={diff?.files.map((entry) => entry.path) ?? []}
+            diffFiles={diff?.files ?? noDiffFiles}
             onOpen={(path, nextLine) => onOpenFinding(job.id, path, nextLine)}
             hidden={activeTab !== "tour"}
             onAsk={(prompt) => { setChatPrompt(prompt); setFocusedFinding(undefined); setActiveTab("chat"); }}
             id={`tour-panel-${job.id}`}
             labelledBy={`tour-tab-${job.id}`}
           />
-          <PRChat job={job} findings={allFindings} findingIndex={focusedFinding} initialPrompt={chatPrompt} onOpenFinding={(path, nextLine) => onOpenFinding(job.id, path, nextLine)} hidden={activeTab !== "chat"} id={`chat-panel-${job.id}`} labelledBy={`chat-tab-${job.id}`} />
+          <PRChat job={job} findings={allFindings} findingIndex={focusedFinding} initialPrompt={chatPrompt} onOpenFinding={(path, nextLine) => onOpenFinding(job.id, path, nextLine)} hidden={activeTab !== "chat"} id={`chat-panel-${job.id}`} labelledBy={`chat-tab-${job.id}`} contextQuotes={contextQuotes} onRemoveContext={(index) => setContextQuotes((current) => current.filter((_, position) => position !== index))} onSent={() => { setContextQuotes([]); setSelecting(false); }} />
         </>
       )}
     </div>

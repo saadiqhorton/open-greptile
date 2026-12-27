@@ -44,7 +44,7 @@ export function shortcutsFor({ page, reviewOpen, chatFocused }: ShortcutContext)
 /**
  * One keydown listener per component. The handler gets a normalised key ("j", "/", "shift+c", "mod+b") and returns
  * true when it used the key, which cancels the browser default. Keys typed into fields are left alone, except
- * Escape and Mod combos.
+ * Escape, Mod+B and Mod+A (outside fields, where Mod+A selects text natively). Other Mod combos are ignored.
  */
 export function useHotkeys(handler: (key: string, event: KeyboardEvent) => boolean | void, enabled = true) {
   const latest = useRef(handler);
@@ -54,8 +54,9 @@ export function useHotkeys(handler: (key: string, event: KeyboardEvent) => boole
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.altKey || event.isComposing) return;
       const mod = event.metaKey || event.ctrlKey;
-      if (isTyping(event.target) && !mod && event.key !== "Escape") return;
-      if (mod && event.key.toLowerCase() !== "b") return;
+      const lower = event.key.toLowerCase();
+      if (isTyping(event.target) && (!mod || lower === "a") && event.key !== "Escape") return;
+      if (mod && lower !== "b" && lower !== "a") return;
       let key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
       if (mod) key = `mod+${key}`;
       else if (event.shiftKey && event.key.length === 1 && /[a-z]/i.test(event.key)) key = `shift+${key}`;

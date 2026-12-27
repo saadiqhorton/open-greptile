@@ -13,6 +13,7 @@ import { readSettings, settingsCommand, type SavedSettings } from './cli/setting
 // Exit codes: 0 = review completed, 1 = review failed or incomplete, 2 = usage error.
 const EXIT_INCOMPLETE = 1;
 const EXIT_USAGE = 2;
+const reviewUsage = 'Usage: npm run review -- --base <ref> [--head <branch>] [--repo .] [--json | --agent | --text] [--color | --no-color] [--context 0-60] [--layout comments|diff] [--width 40-240] [--extras] [--durable-preview [--durable-generation 1]]\n       npm run review -- settings|login|logout|whoami ...';
 
 const context: CliContext = {
   env: process.env,
@@ -53,14 +54,22 @@ async function review(argv: string[]): Promise<void> {
     process.exitCode = EXIT_USAGE;
     return;
   }
-  const { values } = parseArgs({
-    args: format.rest,
-    options: {
-      base: { type: 'string' }, head: { type: 'string' },
-      repo: { type: 'string', default: '.' }, extras: { type: 'boolean' }, 'durable-preview': { type: 'boolean' },
-      'durable-generation': { type: 'string', default: '1' }, help: { type: 'boolean' },
-    },
-  });
+  let values;
+  try {
+    ({ values } = parseArgs({
+      args: format.rest,
+      options: {
+        base: { type: 'string' }, head: { type: 'string' },
+        repo: { type: 'string', default: '.' }, extras: { type: 'boolean' }, 'durable-preview': { type: 'boolean' },
+        'durable-generation': { type: 'string', default: '1' }, help: { type: 'boolean' },
+      },
+    }));
+  } catch (error) {
+    // An unknown flag or a flag without its value is a usage error, not a crash.
+    console.error(`${error instanceof Error ? error.message : String(error)}\n${reviewUsage}`);
+    process.exitCode = EXIT_USAGE;
+    return;
+  }
 
   // `git symbolic-ref -q HEAD` exits 1 only when HEAD is detached; other failures are left to the review.
   const symbolic = spawnSync('git', ['symbolic-ref', '-q', 'HEAD'], { cwd: values.repo, encoding: 'utf8' });
@@ -70,7 +79,7 @@ async function review(argv: string[]): Promise<void> {
   const head = values.head ?? currentBranch;
 
   if (values.help || !values.base) {
-    console.log('Usage: npm run review -- --base <ref> [--head <branch>] [--repo .] [--json | --agent | --text] [--color | --no-color] [--context 0-60] [--layout comments|diff] [--width 40-240] [--extras] [--durable-preview [--durable-generation 1]]\n       npm run review -- settings|login|logout|whoami ...');
+    console.log(reviewUsage);
     process.exitCode = values.help ? 0 : EXIT_USAGE;
   } else if (values.head === undefined && detachedHead) {
     console.error('HEAD is detached. Pass --head <branch> to review a named branch.');

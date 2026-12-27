@@ -3,7 +3,7 @@
  *
  * `.opengreptile/config.json` can skip a pull request before any review work. The
  * patterns follow the same shape as `ignorePatterns`: a match means "do not
- * review", `*` and `?` are wildcards, and a leading `!` re-includes a value that
+ * review", `*`, `?` and `{a,b}` are wildcards, and a leading `!` re-includes a value that
  * an earlier pattern skipped. The last matching pattern in a field wins.
  *
  * The values are pull-request facts, not paths, so `*` also matches a `/` and
@@ -42,19 +42,41 @@ export interface MatchedFilter {
 export const filterFields: FilterField[] = ["labels", "authors", "baseBranches", "title", "description"];
 
 /**
- * `*` matches any run of characters, `?` one character. Everything else is
- * literal. The `s` flag matters for a pull-request description, where `*` has to
- * cross line breaks: `*skip-review*` must match a multi-line body.
+ * `*` matches any run of characters, `?` one character, and `{a,b}` either
+ * alternative (braces nest; a `{` that never closes is literal). Everything else
+ * is literal. The `s` flag matters for a pull-request description, where `*` has
+ * to cross line breaks: `*skip-review*` must match a multi-line body.
  */
 export function globMatch(pattern: string, value: string) {
   if (!pattern) return false;
+  return new RegExp("^" + globSource(pattern) + "$", "s").test(value);
+}
+
+/** Regular-expression source for a glob; see `globMatch`. */
+function globSource(pattern: string): string {
+  // Each open `{` remembers the text before it and the alternatives seen so far.
+  const open: { prefix: string; alternatives: string[] }[] = [];
   let source = "";
   for (const character of pattern) {
-    if (character === "*") source += ".*";
+    if (character === "{") {
+      open.push({ prefix: source, alternatives: [] });
+      source = "";
+    } else if (character === "," && open.length) {
+      open[open.length - 1].alternatives.push(source);
+      source = "";
+    } else if (character === "}" && open.length) {
+      const frame = open.pop()!;
+      source = frame.prefix + "(?:" + [...frame.alternatives, source].join("|") + ")";
+    } else if (character === "*") source += ".*";
     else if (character === "?") source += ".";
     else source += character.replace(/[.+^${}()|[\]\\]/g, "\\$&");
   }
-  return new RegExp("^" + source + "$", "s").test(value);
+  // Braces still open at the end were literal text, commas included.
+  while (open.length) {
+    const frame = open.pop()!;
+    source = frame.prefix + "\\{" + [...frame.alternatives, source].join(",");
+  }
+  return source;
 }
 
 function valuesFor(field: FilterField, facts: PullRequestFacts): string[] {

@@ -59,6 +59,8 @@ function db() {
   CREATE TABLE IF NOT EXISTS review_times (id TEXT PRIMARY KEY, saved_at INTEGER NOT NULL);
   -- Which pull request each review belongs to, for the footer's review count.
   CREATE TABLE IF NOT EXISTS review_pulls (id TEXT PRIMARY KEY, repo TEXT NOT NULL, number INTEGER NOT NULL);
+  -- What a webhook event asked for, until the worker claims that head.
+  CREATE TABLE IF NOT EXISTS review_triggers (head_key TEXT PRIMARY KEY, trigger TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS worker_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `);
   // A preferences table created before the `manual` flag lacks the column, and
@@ -90,12 +92,43 @@ export function saveReview(id: string, result: StoredReview, pull?: { repo: stri
   if (pull) database.prepare('INSERT OR REPLACE INTO review_pulls (id, repo, number) VALUES (?, ?, ?)').run(id, pull.repo, pull.number);
 }
 
+type PullHead = { owner: string; repo: string; number: number; head: string };
+const headKey = (pull: PullHead) => `${pull.owner}/${pull.repo}#${pull.number}@${pull.head}`.toLowerCase();
+
+export function saveReviewTrigger(pull: PullHead & { trigger: 'open' | 'push' }): void {
+  db().prepare('INSERT OR REPLACE INTO review_triggers (head_key, trigger) VALUES (?, ?)').run(headKey(pull), pull.trigger);
+}
+
+/** Read once: a later rerun of the same head is a person asking, and reviews regardless of the trigger settings. */
+export function takeReviewTrigger(pull: PullHead): 'open' | 'push' | undefined {
+  const row = db().prepare('DELETE FROM review_triggers WHERE head_key = ? RETURNING trigger').get(headKey(pull));
+  return row?.trigger === 'open' || row?.trigger === 'push' ? row.trigger : undefined;
+}
+
 /** Stored reviews of a pull request other than `id`; the caller adds the review it is about to save. */
 export function priorReviewCount(id: string, pull: { repo: string; number: number }): number {
   const row = db().prepare(
     'SELECT COUNT(*) AS count FROM review_pulls p JOIN reviews r ON r.id = p.id WHERE p.repo = ? AND p.number = ? AND p.id <> ?',
   ).get(pull.repo, pull.number, id);
   return Number(row?.count ?? 0);
+}
+
+/** A stored review's id, with the pull request it belongs to when one was recorded. */
+export interface StoredReviewId {
+  id: string;
+  pull?: { repo: string; number: number };
+}
+
+/** Every stored review, newest saved first. */
+export function storedReviewIds(): StoredReviewId[] {
+  const rows = db().prepare(`SELECT r.id AS id, p.repo AS repo, p.number AS number
+    FROM reviews r
+    LEFT JOIN review_times t ON t.id = r.id
+    LEFT JOIN review_pulls p ON p.id = r.id
+    ORDER BY COALESCE(t.saved_at, 0) DESC, r.id`).all();
+  return rows.map((row) => (row.repo === null
+    ? { id: String(row.id) }
+    : { id: String(row.id), pull: { repo: String(row.repo), number: Number(row.number) } }));
 }
 
 export function loadReview(id: string): StoredReview | undefined {

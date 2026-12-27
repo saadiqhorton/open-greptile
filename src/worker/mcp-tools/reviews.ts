@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { loadReview } from '../store.ts';
+import { loadReview, storedReviewIds, type StoredReviewId } from '../store.ts';
 import type { Job } from '../types.ts';
 import type { McpDeps, McpTool } from './types.ts';
 
@@ -60,9 +60,9 @@ function listCodeReviews(deps: McpDeps): McpTool {
 
 interface CommentMatch {
   jobId: string;
-  owner: string;
-  repo: string;
-  number: number;
+  owner: string | null;
+  repo: string | null;
+  number: number | null;
   kind: 'inline' | 'outside_diff';
   path: string;
   line: number;
@@ -70,6 +70,17 @@ interface CommentMatch {
   title: string;
   body: string;
   suggestion?: string;
+}
+
+/** How many of the newest jobs the coordinator returns. */
+const coordinatorListSize = 100;
+
+/** Where a stored review belongs: its live job when the coordinator still lists it, else the pull request recorded when it was saved. */
+function locate(stored: StoredReviewId, job: Job | undefined): Pick<CommentMatch, 'owner' | 'repo' | 'number'> {
+  if (job) return { owner: job.owner, repo: job.repo, number: job.number };
+  const slash = stored.pull?.repo.indexOf('/') ?? -1;
+  if (!stored.pull || slash < 0) return { owner: null, repo: null, number: null };
+  return { owner: stored.pull.repo.slice(0, slash), repo: stored.pull.repo.slice(slash + 1), number: stored.pull.number };
 }
 
 function searchOpengreptileComments(deps: McpDeps): McpTool {
@@ -82,11 +93,22 @@ function searchOpengreptileComments(deps: McpDeps): McpTool {
     readOnly: true,
     handler: async (args) => {
       const needle = String(args.query).toLowerCase();
+      const listed = await deps.jobs();
+      const jobsByKey = new Map(listed.map((job) => [runKey(job), job] as const));
+      const stored = storedReviewIds();
+      const storedByKey = new Map(stored.map((entry) => [entry.id, entry] as const));
+      // Listed jobs first, completed ones only. The coordinator lists the newest jobs; once that list is full,
+      // older reviews have only aged off it, so they are searched too. Below that, an unlisted review was removed.
+      const targets = listed
+        .filter((job) => job.status === 'completed')
+        .map((job) => storedByKey.get(runKey(job)) ?? { id: runKey(job) });
+      if (listed.length >= coordinatorListSize) targets.push(...stored.filter((entry) => !jobsByKey.has(entry.id)));
       const matches: CommentMatch[] = [];
       let truncated = false;
-      search: for (const job of newestFirst(await deps.jobs())) {
-        const review = loadReview(runKey(job));
+      search: for (const target of targets) {
+        const review = loadReview(target.id);
         if (!review) continue;
+        const job = jobsByKey.get(target.id);
         const groups: Array<['inline' | 'outside_diff', Array<{ path: string; line: number; severity: string; title: string; body: string; suggestion?: string }>]> = [
           ['inline', review.findings],
           ['outside_diff', review.outsideDiff],
@@ -100,10 +122,8 @@ function searchOpengreptileComments(deps: McpDeps): McpTool {
               break search;
             }
             matches.push({
-              jobId: job.id,
-              owner: job.owner,
-              repo: job.repo,
-              number: job.number,
+              jobId: job?.id ?? target.id,
+              ...locate(target, job),
               kind,
               path: finding.path,
               line: finding.line,
