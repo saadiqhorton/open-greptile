@@ -1,0 +1,12 @@
+.repositories-page { display: grid; gap: 16px; padding: 16px 20px; }
+.repositories-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.repositories-head h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text); }
+.repositories-head p { margin: 4px 0 0; }
+.repositories-actions { display: flex; gap: 8px; }
+.repositories-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.repositories-table th { padding: 6px 8px; border-bottom: 1px solid var(--line); color: var(--text-3); font-weight: 500; text-align: left; }
+.repositories-table td { padding: 6px 8px; border-bottom: 1px solid var(--line); color: var(--text-2); vertical-align: middle; }
+.repositories-table td:last-child { text-align: right; }
+.repository-status { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); }
+.repository-status::before { width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); content: ""; }
+.repository-status[data-status="enabled"]::before { background: var(--accent); }

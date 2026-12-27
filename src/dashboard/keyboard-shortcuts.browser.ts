@@ -5,7 +5,7 @@ import { showInbox } from "./browser-helpers";
 // Keyboard shortcuts pressed for real in demo mode. Uses read-only demo fixtures:
 // demo-25 (billing #60) has findings and a chat tab, and the inbox lists the completed reviews first.
 
-const SHORTCUT_KEYS = ["J / K", "H / L", "/", "⇧C", "⇧S", "F", "⌘B", "?"];
+const SHORTCUT_KEYS = ["J / K", "H / L", "/", "⇧O", "⌘A", "⇧C", "⇧S", "F", "R", "← / →", "⌘B", "?"];
 
 async function openReviewRoute(page: Page, route: string, title: string) {
   await page.goto(route);

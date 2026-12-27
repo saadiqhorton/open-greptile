@@ -1,0 +1,181 @@
+import { parseArgs, type ParseArgsConfig } from 'node:util';
+import { apiGet, git, githubRepoOf, printJson } from './remote.ts';
+import type { CliCommand, CliContext } from './context.ts';
+
+const reviewStatuses = ['PENDING', 'REVIEWING_FILES', 'GENERATING_SUMMARY', 'COMPLETED', 'FAILED', 'SKIPPED'];
+const pageLimit = 100;
+
+type ReviewDetail = { id: string; status: string; owner: string; repo: string; number: number; head: string; result: { confidenceScore: number | null } | null };
+type RepositoryView = { fullName: string };
+export type Review = { id: string; status: string; owner: string; repo: string; number: number; head: string; createdAt: string; confidenceScore: number | null };
+type Page<T> = { items: T[]; nextCursor: string | null };
+type Collected<T> = { ok: true; items: T[]; nextCursor: string | null } | { ok: false; message: string };
+
+function usage(context: CliContext, text: string): number {
+  context.stderr(`${text}\n`);
+  return 2;
+}
+
+function parse<const Options extends NonNullable<ParseArgsConfig['options']>>(argv: string[], options: Options) {
+  try {
+    return parseArgs({ args: argv, options, allowPositionals: true, strict: true });
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Fetches one page, or every page from `cursor` when `walkAll` is set, keeping the items `keep` accepts.
+ * `query` is sent to the server as-is, so it must hold only parameters the endpoint accepts.
+ */
+async function collect<T>(context: CliContext, path: string, query: Record<string, string | undefined>, walkAll: boolean, keep: (item: T) => boolean): Promise<Collected<T>> {
+  const items: T[] = [];
+  let cursor = query.cursor;
+  for (;;) {
+    const result = await apiGet(context, path, { ...query, cursor, pageSize: String(pageLimit) });
+    if (!result.ok) return { ok: false, message: result.message };
+    const page = result.body as Page<T>;
+    items.push(...page.items.filter(keep));
+    if (page.nextCursor === null || !walkAll) return { ok: true, items, nextCursor: page.nextCursor };
+    cursor = page.nextCursor;
+  }
+}
+
+async function reviewGet(argv: string[], context: CliContext): Promise<number> {
+  const parsed = parse(argv, { json: { type: 'boolean' } });
+  const id = parsed?.positionals[0];
+  if (!parsed || id === undefined || parsed.positionals.length !== 1) return usage(context, 'usage: opengreptile review get <ID> [--json]');
+  const result = await apiGet(context, `/v1/code-reviews/${encodeURIComponent(id)}`);
+  if (!result.ok) {
+    context.stderr(`${result.message}\n`);
+    return 1;
+  }
+  if (parsed.values.json) {
+    printJson(context, result.body);
+    return 0;
+  }
+  // The detail endpoint's documented shape; the body is trusted only after the 200 status above.
+  const review = result.body as ReviewDetail;
+  context.stdout(`Review ${review.id}: ${review.status}\n`);
+  context.stdout(`Pull request: ${review.owner}/${review.repo}#${review.number} at ${review.head}\n`);
+  if (review.result) context.stdout(`Confidence: ${review.result.confidenceScore ?? '-'}\n`);
+  return 0;
+}
+
+async function reviewList(argv: string[], context: CliContext): Promise<number> {
+  const parsed = parse(argv, {
+    json: { type: 'boolean' },
+    status: { type: 'string' },
+    'repository-id': { type: 'string' },
+    cursor: { type: 'string' },
+  });
+  if (!parsed || parsed.positionals.length !== 0) return usage(context, 'usage: opengreptile review list [--status S] [--repository-id ID] [--cursor C] [--json]');
+  const status = parsed.values.status;
+  if (status !== undefined && !reviewStatuses.includes(status)) return usage(context, `--status must be one of ${reviewStatuses.join(', ')}.`);
+
+  const repositoryId = parsed.values['repository-id'];
+  let keep: (item: Review) => boolean = () => true;
+  if (repositoryId !== undefined) {
+    const repository = await apiGet(context, `/v1/repositories/${encodeURIComponent(repositoryId)}`);
+    if (!repository.ok) {
+      context.stderr(`${repository.message}\n`);
+      return 1;
+    }
+    // The repository endpoint's documented shape; only `fullName` is read here.
+    const repositoryView = repository.body as RepositoryView;
+    const wanted = repositoryView.fullName.toLowerCase();
+    keep = (review) => `${review.owner}/${review.repo}`.toLowerCase() === wanted;
+  }
+  // The review list has no repository filter on the server, so a repository walks every page.
+  const result = await collect<Review>(context, '/v1/code-reviews', { status, cursor: parsed.values.cursor }, repositoryId !== undefined, keep);
+  if (!result.ok) {
+    context.stderr(`${result.message}\n`);
+    return 1;
+  }
+  if (parsed.values.json) {
+    printJson(context, { items: result.items, nextCursor: result.nextCursor });
+    return 0;
+  }
+  context.stdout('ID\tSTATUS\tSCORE\tREPOSITORY\tHEAD\tCREATED\n');
+  for (const review of result.items) {
+    context.stdout(`${review.id}\t${review.status}\t${review.confidenceScore ?? '-'}\t${review.owner}/${review.repo}#${review.number}\t${review.head}\t${review.createdAt}\n`);
+  }
+  if (result.nextCursor !== null) context.stderr(`More reviews available. Next page: opengreptile review list --cursor ${result.nextCursor}\n`);
+  return 0;
+}
+
+/** Exit codes: 0 completed, 1 no review, no GitHub origin, signed out, or skipped, 2 usage or not a commit, 3 still running, 4 failed. */
+async function reviewStatus(argv: string[], context: CliContext): Promise<number> {
+  const parsed = parse(argv, { json: { type: 'boolean' }, commit: { type: 'string' }, repo: { type: 'string' } });
+  if (!parsed || parsed.positionals.length !== 0) return usage(context, 'usage: opengreptile review status [--commit SHA] [--repo PATH] [--json]');
+  const cwd = parsed.values.repo ?? '.';
+  if (git(cwd, ['rev-parse', '--is-inside-work-tree']) === undefined) {
+    context.stderr('Not inside a git repository.\n');
+    return 2;
+  }
+  const revision = parsed.values.commit ?? 'HEAD';
+  const sha = git(cwd, ['rev-parse', '--verify', '--quiet', `${revision}^{commit}`]);
+  if (sha === undefined) {
+    context.stderr(`${revision} is not a commit.\n`);
+    return 2;
+  }
+  const remote = githubRepoOf(cwd);
+  if (remote === undefined) {
+    context.stderr('No GitHub origin remote found for this repository.\n');
+    return 1;
+  }
+  const wanted = `${remote.owner}/${remote.repo}`.toLowerCase();
+  const keep = (review: Review) => review.head === sha && `${review.owner}/${review.repo}`.toLowerCase() === wanted;
+  const result = await collect<Review>(context, '/v1/code-reviews', {}, true, keep);
+  if (!result.ok) {
+    context.stderr(`${result.message}\n`);
+    return 1;
+  }
+  const review = result.items[0];
+  if (review === undefined) {
+    context.stderr(`No review exists for ${sha}.\n`);
+    return 1;
+  }
+  if (parsed.values.json) printJson(context, review);
+  else context.stdout(`Review ${review.id} for ${sha}: ${review.status}\n`);
+  if (review.status === 'COMPLETED') return 0;
+  if (review.status === 'FAILED') return 4;
+  if (review.status === 'SKIPPED') return 1;
+  return 3;
+}
+
+/** `opengreptile review get|list|status`. */
+export const reviewsCommand: CliCommand = async (argv, context) => {
+  const [subcommand, ...rest] = argv;
+  if (subcommand === 'get') return reviewGet(rest, context);
+  if (subcommand === 'list') return reviewList(rest, context);
+  if (subcommand === 'status') return reviewStatus(rest, context);
+  return usage(context, 'usage: opengreptile review get|list|status');
+};
+
+type Finding = { reviewId: string; filePath: string; lineStart: number | null; title: string; body: string; severity: string | null };
+
+/** `opengreptile findings list --review-id ID [--cursor C] [--json]`. */
+export const findingsCommand: CliCommand = async (argv, context) => {
+  const [subcommand, ...rest] = argv;
+  const parsed = parse(rest, { json: { type: 'boolean' }, 'review-id': { type: 'string' }, cursor: { type: 'string' } });
+  if (subcommand !== 'list' || !parsed || parsed.positionals.length !== 0 || parsed.values['review-id'] === undefined) {
+    return usage(context, 'usage: opengreptile findings list --review-id ID [--cursor C] [--json]');
+  }
+  const reviewId = parsed.values['review-id'];
+  const result = await apiGet(context, '/v1/findings', { reviewId, cursor: parsed.values.cursor });
+  if (!result.ok) {
+    context.stderr(`${result.message}\n`);
+    return 1;
+  }
+  const page = result.body as Page<Finding>;
+  if (parsed.values.json) {
+    printJson(context, page);
+    return 0;
+  }
+  for (const finding of page.items) {
+    context.stdout(`${finding.severity ?? '-'}\t${finding.filePath}:${finding.lineStart ?? '-'}\t${finding.title}\n`);
+  }
+  if (page.nextCursor !== null) context.stderr(`More findings available. Next page: opengreptile findings list --review-id ${reviewId} --cursor ${page.nextCursor}\n`);
+  return 0;
+};

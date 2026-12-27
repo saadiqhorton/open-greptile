@@ -598,6 +598,8 @@ function verifyResult(
       severity: finding.severity,
       title: finding.title.trim().slice(0, 180),
       body: finding.body.trim().slice(0, 2000),
+      // Learning groups votes by comment type, so it travels with the finding.
+      category: finding.category,
       suggestion,
       // A stored review without this flag keeps its suggestion as plain text.
       ...(suggestion && replacement && finding.suggestionIsReplacement === true ? { suggestionIsReplacement: true } : {}),

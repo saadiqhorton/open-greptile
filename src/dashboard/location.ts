@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Severity } from "../review/severity.ts";
 
-export type Page = "reviews" | "flowcheck" | "settings" | "setup" | "analytics";
+export type Page = "reviews" | "flowcheck" | "settings" | "setup" | "analytics" | "repositories";
 export type FlowcheckTab = "configuration" | "environments" | "flows";
 export type ReviewTab = "overview" | "review" | "diff" | "tour" | "chat" | "live" | "flowcheck";
 
@@ -64,6 +64,7 @@ export function readLocation(search = window.location.search): DashboardLocation
   if (page === "settings") return { page: "settings", tab: "review" };
   if (page === "setup") return { page: "setup", tab: "review" };
   if (page === "analytics") return { page: "analytics", tab: "review" };
+  if (page === "repositories") return { page: "repositories", tab: "review" };
   const review = params.get("review") ?? "";
   const tab = params.get("tab") as ReviewTab | null;
   const selected = review && tab && tabs.includes(tab) ? tab : "review";
@@ -97,7 +98,7 @@ export function locationSearch(location: DashboardLocation): string {
     params.set("page", "flowcheck");
     params.set("tab", flowcheckTabs.includes(location.tab as FlowcheckTab) ? location.tab : "configuration");
     if (location.repo && repositoryName.test(location.repo)) params.set("repo", location.repo);
-  } else if (location.page === "settings" || location.page === "setup" || location.page === "analytics") {
+  } else if (location.page === "settings" || location.page === "setup" || location.page === "analytics" || location.page === "repositories") {
     params.set("page", location.page);
   } else if (location.review) {
     params.set("review", location.review);

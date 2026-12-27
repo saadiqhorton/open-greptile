@@ -9,6 +9,10 @@ import { loginCommand, logoutCommand, whoamiCommand } from './cli/auth.ts';
 import type { CliCommand, CliContext } from './cli/context.ts';
 import { formatReview, parseFormatFlags } from './cli/format.ts';
 import { readSettings, settingsCommand, type SavedSettings } from './cli/settings.ts';
+import { reviewsCommand, findingsCommand } from './cli/reviews.ts';
+import { repositoriesCommand } from './cli/repositories.ts';
+import { rulesCommand } from './cli/rules.ts';
+import { versionCommand } from './cli/version.ts';
 
 // Exit codes: 0 = review completed, 1 = review failed or incomplete, 2 = usage error.
 const EXIT_INCOMPLETE = 1;
@@ -25,15 +29,20 @@ const context: CliContext = {
 };
 
 const commands: Record<string, CliCommand> = {
-  settings: settingsCommand,
+  settings: (argv, ctx) => (argv[0] === 'repositories' ? repositoriesCommand(argv.slice(1), ctx) : settingsCommand(argv, ctx)),
   login: loginCommand,
   logout: logoutCommand,
   whoami: whoamiCommand,
+  findings: findingsCommand,
+  rules: rulesCommand,
+  '--version': versionCommand,
 };
 
 const [command = '', ...commandArgs] = process.argv.slice(2);
 if (Object.hasOwn(commands, command)) {
   process.exitCode = await commands[command]!(commandArgs, context);
+} else if (command === 'review' && ['get', 'list', 'status'].includes(commandArgs[0] ?? '')) {
+  process.exitCode = await reviewsCommand(commandArgs, context);
 } else {
   // `review` is optional, so `npm run review -- --base main` keeps working.
   await review(command === 'review' ? commandArgs : process.argv.slice(2));

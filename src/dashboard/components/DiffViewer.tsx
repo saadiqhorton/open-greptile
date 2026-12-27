@@ -5,6 +5,7 @@ import { anchorFindings, fileAnchor, languageForPath } from "../diff";
 import { DiffLine } from "./DiffLine";
 import { FindingCard } from "./FindingCard";
 import { PanelResize, usePanelWidth } from "./PanelResize";
+import { useHotkeys } from "../hotkeys";
 
 const STATUS_LABEL: Record<string, string> = { A: "Added", M: "Modified", D: "Deleted", R: "Renamed", C: "Copied" };
 const MAX_HIGHLIGHT_CHARS = 120_000;
@@ -13,17 +14,19 @@ function statusLabel(status: string) {
   return STATUS_LABEL[status] ?? "Changed";
 }
 
-function FileSection({ file, findings, language, target, selected, collapsed, onToggle, onAsk, onCopy, onOpenFile }: {
+function FileSection({ file, findings, language, target, selected, reviewed, collapsed, onToggle, onAsk, onCopy, onOpenFile, onHover }: {
   file: ReviewDiffFile;
   findings: Finding[];
   language: string;
   target?: { line?: number; findingIndex?: number };
   selected: boolean;
+  reviewed: boolean;
   collapsed: boolean;
   onToggle: () => void;
   onAsk: (index: number) => void;
   onCopy: (finding: Finding) => void;
   onOpenFile: (file: string, line?: number) => void;
+  onHover: (path: string | undefined) => void;
 }) {
   const { rows, anchored } = useMemo(() => anchorFindings(file, findings), [file, findings]);
   const byRow = useMemo(() => {
@@ -33,7 +36,7 @@ function FileSection({ file, findings, language, target, selected, collapsed, on
   }, [anchored]);
   const targetRow = target?.findingIndex === undefined ? target?.line : undefined;
   return (
-    <article className="diff-file" id={fileAnchor(file.path)} data-path={file.path} data-selected={selected}>
+    <article className="diff-file" id={fileAnchor(file.path)} data-path={file.path} data-selected={selected} data-reviewed={reviewed} onMouseEnter={() => onHover(file.path)} onMouseLeave={() => onHover(undefined)}>
       <h3 className="diff-file-head">
         <button className="diff-file-toggle" type="button" aria-expanded={!collapsed} onClick={onToggle}>
           <span className="diff-file-chevron" aria-hidden="true">{collapsed ? "▸" : "▾"}</span>
@@ -43,6 +46,7 @@ function FileSection({ file, findings, language, target, selected, collapsed, on
           <span className="sr-only"> {statusLabel(file.status)} file, {collapsed ? "collapsed" : "expanded"}</span>
         </button>
       </h3>
+      {reviewed && <span className="diff-file-reviewed">Reviewed</span>}
       {!collapsed && (
         <div className="diff-body">
           {rows.length === 0 ? <p className="subtle diff-empty-file">No textual changes to show for this file.</p> : (
@@ -94,6 +98,20 @@ export function DiffViewer({ diff, findings, inlineCount, visible, target, onOpe
   const items = useRef(new Map<string, HTMLButtonElement>());
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const [selected, setSelected] = useState<string | undefined>(() => target?.file ?? diff.files[0]?.path);
+  const [reviewed, setReviewed] = useState<ReadonlySet<string>>(() => new Set());
+  const hovered = useRef<string | undefined>(undefined);
+  // R toggles the reviewed state of the file under the pointer. Local to this view; nothing is stored.
+  useHotkeys((key) => {
+    const path = hovered.current;
+    if (key !== "r" || path === undefined) return false;
+    setReviewed((current) => {
+      const next = new Set(current);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+    return true;
+  }, visible);
   const findingTarget = useMemo(
     () => (target?.file === undefined ? -1 : findings.findIndex((finding) => finding.path === target.file && finding.line === target.line)),
     [findings, target?.file, target?.line],
@@ -196,6 +214,7 @@ export function DiffViewer({ diff, findings, inlineCount, visible, target, onOpe
                   aria-selected={file.path === selected}
                   aria-expanded={!collapsed.has(file.path)}
                   tabIndex={file.path === selected ? 0 : -1}
+                  data-reviewed={reviewed.has(file.path)}
                   onClick={() => select(file, true)}
                 >
                   <span className="diff-file-status" data-status={file.status}>{file.status}</span>
@@ -221,6 +240,8 @@ export function DiffViewer({ diff, findings, inlineCount, visible, target, onOpe
               language={file.patch.length > MAX_HIGHLIGHT_CHARS ? "text" : languageForPath(file.path)}
               target={file.path === target?.file ? { line: target.line, findingIndex: findingTarget >= 0 ? findingTarget : undefined } : undefined}
               selected={file.path === selected}
+              reviewed={reviewed.has(file.path)}
+              onHover={(path) => { hovered.current = path; }}
               collapsed={collapsed.has(file.path)}
               onToggle={() => toggle(file)}
               onAsk={onAsk}

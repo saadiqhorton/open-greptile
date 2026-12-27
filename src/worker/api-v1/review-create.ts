@@ -18,6 +18,9 @@ export const maxReviewRequestBodyBytes = 18_200_000;
 export const maxReviewCreationsPerHour = 700;
 const creationWindowMs = 3_600_000;
 const instructionsMaxChars = 2_000;
+/** API-57: a DIFF review carries at most 3,000,000 UTF-8 bytes of diff and 500 commit keys. */
+const maxDiffBytes = 3_000_000;
+const maxDiffCommitKeys = 500;
 /** API-67: the first check is due 30 seconds after creation and then every 30 seconds. */
 const pollIntervalSeconds = 30;
 const firstPollDelayMs = 30_000;
@@ -47,6 +50,10 @@ export type ReviewRunInput = {
 export type ReviewCreateDeps = {
   repositories: () => Promise<V1Repository[]>;
   checkout: (input: CheckoutInput) => Promise<CheckedOutCommits>;
+  /** Writes a DIFF review's diff onto `base` in the clone and returns the new commit's full id. */
+  applyDiff: (input: { repositoryPath: string; base: string; diff: string; signal: AbortSignal }) => Promise<string>;
+  /** Looks up a merge request by its number in the repository; undefined when the SCM has no such pull request. */
+  pullRequest: (input: { owner: string; repo: string; number: number }) => Promise<PullRequestLookup | undefined>;
   review: (input: ReviewRunInput) => Promise<ReviewResult>;
   now?: () => number;
 };
@@ -57,29 +64,74 @@ const instructionsText = z
   .string()
   .min(1)
   .refine((text) => Array.from(text).length <= instructionsMaxChars, `must be at most ${instructionsMaxChars} characters`);
+const diffText = z
+  .string()
+  .min(1)
+  .refine((text) => Buffer.byteLength(text, 'utf8') <= maxDiffBytes, `must be at most ${maxDiffBytes} UTF-8 bytes`);
+const commitKeyList = z.array(commitKey).min(1).max(maxDiffCommitKeys);
 
-const createBody = z
+/** Fields every changeType shares. post: true is refused for every type (API-61 is not implemented). */
+const sharedFields = {
+  repositoryId: z.string().min(1),
+  instructions: instructionsText.optional(),
+  post: z.boolean().optional(),
+  tier: z.enum(['BASE', 'PLUS', 'APEX', 'AUTO']).optional(),
+};
+
+function refuseUnsupportedOptions(body: { post?: boolean; tier?: string }, ctx: z.RefinementCtx) {
+  if (body.post === true) {
+    ctx.addIssue({ code: 'custom', path: ['post'], message: 'post: true is not supported; reviews created here are never posted to the merge request' });
+  }
+  if (body.tier === 'PLUS' || body.tier === 'APEX') {
+    ctx.addIssue({ code: 'custom', path: ['tier'], message: `tier ${body.tier} is not supported; reviews run at BASE depth` });
+  }
+}
+
+const commitsBody = z
   .strictObject({
-    changeType: z.literal('COMMITS', { error: 'changeType must be COMMITS' }),
-    repositoryId: z.string().min(1),
+    ...sharedFields,
+    changeType: z.literal('COMMITS'),
     baseCommitKey: commitKey,
     headCommitKey: commitKey,
     sourceBranch: branchName,
     targetBranch: branchName,
-    instructions: instructionsText.optional(),
-    post: z.boolean().optional(),
-    tier: z.enum(['BASE', 'PLUS', 'APEX', 'AUTO']).optional(),
   })
-  .superRefine((body, ctx) => {
-    if (body.post === true) {
-      ctx.addIssue({ code: 'custom', path: ['post'], message: 'post: true is not supported; COMMITS reviews are never posted to the merge request' });
-    }
-    if (body.tier === 'PLUS' || body.tier === 'APEX') {
-      ctx.addIssue({ code: 'custom', path: ['tier'], message: `tier ${body.tier} is not supported; reviews run at BASE depth` });
-    }
-  });
+  .superRefine(refuseUnsupportedOptions);
+
+/** The commit keys run oldest first: the first is the base, the last is the commit the diff leads to. */
+const diffBody = z
+  .strictObject({
+    repositoryId: sharedFields.repositoryId,
+    instructions: sharedFields.instructions,
+    tier: sharedFields.tier,
+    changeType: z.literal('DIFF'),
+    diff: diffText,
+    commitKeys: commitKeyList,
+    sourceBranch: branchName,
+    targetBranch: branchName,
+  })
+  .superRefine(refuseUnsupportedOptions);
+
+const mergeRequestBody = z
+  .strictObject({
+    ...sharedFields,
+    changeType: z.literal('MERGE_REQUEST'),
+    mergeRequestKey: z.string().min(1).max(255),
+  })
+  .superRefine(refuseUnsupportedOptions);
+
+const createBody = z.discriminatedUnion('changeType', [commitsBody, diffBody, mergeRequestBody]);
 
 type CreateBody = z.infer<typeof createBody>;
+
+/** The open merge request an API key asked to review, as the SCM reports it. */
+export type PullRequestLookup = {
+  state: 'open' | 'closed';
+  baseSha: string;
+  headSha: string;
+  sourceBranch: string;
+  targetBranch: string;
+};
 
 /** A handler result that may carry response headers, e.g. Location on 201. */
 type CreatedResult = { status: number; body?: unknown; headers?: Record<string, string> };
@@ -120,7 +172,7 @@ function cancelSameHeadReviews(repositoryId: string, headCommitKey: string, now:
   }
 }
 
-function startReview(record: CreatedReviewRecord, controller: AbortController, deps: ReviewCreateDeps, clock: () => number) {
+function startReview(record: CreatedReviewRecord, controller: AbortController, deps: ReviewCreateDeps, clock: () => number, diff: string | null) {
   const { signal } = controller;
   // A finished review (including one cancelled by a newer request) is never overwritten.
   const settle = (patch: Partial<CreatedReviewRecord>) => {
@@ -139,13 +191,16 @@ function startReview(record: CreatedReviewRecord, controller: AbortController, d
         signal,
       });
       if (signal.aborted) return;
+      // A DIFF review reviews the diff applied to the base commit, so its head is the commit that results.
+      const diffHead = diff === null ? commits.head : await deps.applyDiff({ repositoryPath: commits.repositoryPath, base: commits.base, diff, signal });
+      if (signal.aborted) return;
       settle({ status: 'REVIEWING_FILES' });
       const result = await deps.review({
         owner: record.owner,
         repo: record.repo,
         repositoryPath: commits.repositoryPath,
         base: commits.base,
-        head: commits.head,
+        head: diffHead,
         instructions: record.instructions,
         signal,
       });
@@ -199,7 +254,12 @@ export function listCreatedReviews() {
  */
 export function pollRetryAfter(record: CreatedReviewRecord, now: number = Date.now()): number | undefined {
   if (finalCreatedReviewStatuses.includes(record.status)) return undefined;
-  const firstCheck = Date.parse(record.createdAt) + firstPollDelayMs;
+  return retryAfterSince(Date.parse(record.createdAt), now);
+}
+
+/** API-67 for a review that is not final and was created at `createdAtMs` (epoch milliseconds). */
+export function retryAfterSince(createdAtMs: number, now: number = Date.now()): number {
+  const firstCheck = createdAtMs + firstPollDelayMs;
   if (now >= firstCheck) return pollIntervalSeconds;
   return Math.ceil((firstCheck - now) / 1000);
 }
@@ -226,6 +286,30 @@ export function failInterruptedCreatedReviews(): number {
   return count;
 }
 
+/** API-58: the merge request named by `mergeRequestKey`, which must be open. Not found or not open refuse the create. */
+async function openMergeRequest(deps: ReviewCreateDeps, repository: V1Repository, mergeRequestKey: string): Promise<PullRequestLookup> {
+  const number = /^[1-9]\d*$/.test(mergeRequestKey) ? Number(mergeRequestKey) : undefined;
+  const pull = number === undefined ? undefined : await deps.pullRequest({ owner: repository.owner, repo: repository.repo, number });
+  if (!pull) throw new ApiProblem(404, 'not_found', 'Not found', 'No merge request has this key.');
+  if (pull.state !== 'open') {
+    throw new ApiProblem(422, 'merge_request_not_open', 'Merge request not open', 'Only an open merge request can be reviewed; this one is closed or merged.');
+  }
+  return pull;
+}
+
+/** The commit range and branches a created review runs on. A DIFF's range runs from its first commit key to its last. */
+function rangeOf(input: CreateBody, pull: PullRequestLookup | undefined) {
+  switch (input.changeType) {
+    case 'COMMITS':
+      return { baseCommitKey: input.baseCommitKey, headCommitKey: input.headCommitKey, sourceBranch: input.sourceBranch, targetBranch: input.targetBranch };
+    case 'DIFF':
+      return { baseCommitKey: input.commitKeys[0], headCommitKey: input.commitKeys[input.commitKeys.length - 1], sourceBranch: input.sourceBranch, targetBranch: input.targetBranch };
+    case 'MERGE_REQUEST':
+      if (!pull) throw new ApiProblem(404, 'not_found', 'Not found', 'No merge request has this key.');
+      return { baseCommitKey: pull.baseSha, headCommitKey: pull.headSha, sourceBranch: pull.sourceBranch, targetBranch: pull.targetBranch };
+  }
+}
+
 export function reviewCreateRoutes(deps: ReviewCreateDeps): ApiRoute[] {
   const clock = deps.now ?? Date.now;
   return [
@@ -238,20 +322,20 @@ export function reviewCreateRoutes(deps: ReviewCreateDeps): ApiRoute[] {
         const input = body as CreateBody;
         const repository = (await deps.repositories()).find((entry) => repositoryIdFor(entry) === input.repositoryId);
         if (!repository) throw new ApiProblem(404, 'not_found', 'Not found', 'No repository has this id.');
+        const pull = input.changeType === 'MERGE_REQUEST' ? await openMergeRequest(deps, repository, input.mergeRequestKey) : undefined;
+        const range = rangeOf(input, pull);
         const now = clock();
         enforceCreationLimit(now);
         const createdAt = new Date(now).toISOString();
-        cancelSameHeadReviews(input.repositoryId, input.headCommitKey, createdAt);
+        cancelSameHeadReviews(input.repositoryId, range.headCommitKey, createdAt);
         const record: CreatedReviewRecord = {
           id: randomUUID(),
-          changeType: 'COMMITS',
+          changeType: input.changeType,
           repositoryId: input.repositoryId,
           owner: repository.owner,
           repo: repository.repo,
-          baseCommitKey: input.baseCommitKey,
-          headCommitKey: input.headCommitKey,
-          sourceBranch: input.sourceBranch,
-          targetBranch: input.targetBranch,
+          mergeRequestKey: input.changeType === 'MERGE_REQUEST' ? input.mergeRequestKey : null,
+          ...range,
           instructions: input.instructions ?? null,
           status: 'PENDING',
           skipReason: null,
@@ -262,7 +346,7 @@ export function reviewCreateRoutes(deps: ReviewCreateDeps): ApiRoute[] {
         insertCreatedReview(record);
         const controller = new AbortController();
         running.set(record.id, controller);
-        startReview(record, controller, deps, clock);
+        startReview(record, controller, deps, clock, input.changeType === 'DIFF' ? input.diff : null);
         return {
           status: 201,
           body: viewCreatedReview(record),

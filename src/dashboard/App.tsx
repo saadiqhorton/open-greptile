@@ -7,6 +7,7 @@ import { WorkerSettings } from "./components/WorkerSettings";
 import { SetupPage } from "./components/SetupPage";
 import { WorkerStatus } from "./components/WorkerStatus";
 import { AnalyticsPage } from "./components/AnalyticsPage";
+import { RepositoriesPage } from "./components/RepositoriesPage";
 import { useDashboardLocation, readLocation } from "./location";
 import type { ReviewTab } from "./location";
 import type { FlowcheckTab } from "./location";
@@ -153,6 +154,7 @@ export function App() {
       <button type="button" aria-current={page === "reviews" ? "page" : undefined} onClick={() => showPage("reviews")}>Reviews</button>
       {flowcheckShown && <button type="button" aria-current={page === "flowcheck" ? "page" : undefined} onClick={() => showPage("flowcheck")}>Flowcheck</button>}
       <button type="button" aria-current={page === "analytics" ? "page" : undefined} onClick={() => showPage("analytics")}>Analytics</button>
+      <button type="button" aria-current={page === "repositories" ? "page" : undefined} onClick={() => showPage("repositories")}>Repositories</button>
       <button type="button" aria-current={page === "settings" ? "page" : undefined} onClick={() => showPage("settings")}>Settings</button>
       {/* The demo runs on fixtures, so there is nothing to set up there. */}
       {history && !history.worker.demo && <button type="button" aria-current={page === "setup" ? "page" : undefined} onClick={() => showPage("setup")}>Setup</button>}
@@ -170,7 +172,7 @@ export function App() {
       {navOpen && <PanelResize panelId="dashboard-sidebar" label="Resize navigation" min={132} max={296} fraction={0.25} onResize={navPanel.resize} />}
       <main className="workspace" id="main" data-page={page}>
         <header className="top-bar">
-          <h1 className="top-title">{page === "reviews" ? "Review inbox" : page === "flowcheck" ? "Flowcheck" : page === "setup" ? "Setup" : page === "analytics" ? "Analytics" : "Settings"}</h1>
+          <h1 className="top-title">{page === "reviews" ? "Review inbox" : page === "flowcheck" ? "Flowcheck" : page === "setup" ? "Setup" : page === "analytics" ? "Analytics" : page === "repositories" ? "Repositories" : "Settings"}</h1>
           {current && <><span className="crumb-sep" aria-hidden="true">/</span><span className="crumb-current"><span className="mono">{current.owner}/{current.repo} #{current.number}</span></span></>}
           <nav className="top-links" aria-label="Dashboard">{nav}</nav>
           <div className="sp">
@@ -189,7 +191,7 @@ export function App() {
               Review history is unavailable because the worker can’t reach its Convex review queue. <a href="/?page=setup#setup-convex">Check Convex setup</a>.
             </p>
           )}
-          {page === "reviews" ? (
+          {page === "repositories" ? <RepositoriesPage /> : page === "reviews" ? (
             coordinatorUnavailable ? null : history ? <ReviewTable
               jobs={jobs}
               refresh={refresh}

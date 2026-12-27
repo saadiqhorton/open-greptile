@@ -5,7 +5,7 @@ import type { Job, StoredReview } from '../types.ts';
 import { paginate } from './pagination.ts';
 import { ApiProblem } from './problem.ts';
 import type { ApiRoute } from './router.ts';
-import { createdReviewHeaders, findCreatedReview, listCreatedReviews } from './review-create.ts';
+import { createdReviewHeaders, findCreatedReview, listCreatedReviews, retryAfterSince } from './review-create.ts';
 
 // Same key as `runKey` in jobs.ts. Importing jobs.ts would load GitHub, flowcheck and the review
 // engine, so the format is copied here; keep the two in step.
@@ -137,7 +137,12 @@ export function reviewRoutes(deps: { jobs: () => Promise<Job[]> }): ApiRoute[] {
         if (created) return { status: 200, body: created, headers: createdReviewHeaders(params.id) };
         const job = (await deps.jobs()).find((entry) => entry.id === params.id);
         if (!job) throw new ApiProblem(404, 'not_found', 'Not found', 'No code review has this id.');
-        return { status: 200, body: detailOf(job) };
+        // API-67: a job still queued or running answers with the same Retry-After a created review does.
+        const status = reviewStatusOf(job);
+        const retryAfter = status === 'PENDING' || status === 'REVIEWING_FILES' ? retryAfterSince(job.createdAt) : undefined;
+        const headers: Record<string, string> = {};
+        if (retryAfter !== undefined) headers['retry-after'] = String(retryAfter);
+        return { status: 200, body: detailOf(job), headers };
       },
     },
     {

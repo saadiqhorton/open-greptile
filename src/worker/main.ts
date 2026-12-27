@@ -6,7 +6,7 @@ import { coordinator, dataDir, defaultProvider, github, mode as defaultMode, pro
 import { createSetup } from './setup-api.ts';
 import { demoJobs, demoPolicy, demoReview, demoTimings } from './demo.ts';
 import { badgeFacts, BadgeCache, renderBadge, reviewJobFor } from './badge.ts';
-import { defaultBranchHead, fetchCommitsIntoClone, forgetInstalledRepositories, installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, WorkerError } from './github.ts';
+import { defaultBranchHead, fetchCommitsIntoClone, pullRequestForReview, forgetInstalledRepositories, installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, WorkerError } from './github.ts';
 import { repositoryPolicy as policyForRepository } from './policy-source.ts';
 import { cancelActiveReviewForPull, reviewProgress, runKey, runWorker } from './jobs.ts';
 import { liveModelSnapshotForJob } from './live-model.ts';
@@ -25,7 +25,7 @@ import { parseBody, rawBody, respond, sendEvidenceFile } from './http-util.ts';
 import { configuredEmbedder, keywordIndexPath, semanticIndexPath } from './semantic.ts';
 import { reviewRoutes } from './api-v1/reviews.ts';
 import { failInterruptedCreatedReviews, reviewCreateRoutes } from './api-v1/review-create.ts';
-import { checkoutCommits, refusedReviewCreateRoutes, runCommitReview } from './api-v1/review-create-runtime.ts';
+import { checkoutCommits, applyDiffOnBase, refusedReviewCreateRoutes, runCommitReview } from './api-v1/review-create-runtime.ts';
 import { reviewSettingsRoutes } from './api-v1/review-settings.ts';
 import { settingsTools } from './mcp-tools/settings.ts';
 import { analyticsReport } from './analytics.ts';
@@ -178,6 +178,8 @@ const reviewCreate = demo
       repositories: apiRepositories,
       checkout: (input) => checkoutCommits(input, (request) => fetchCommitsIntoClone(request.owner, request.repo, request.shas, request.signal)),
       review: runCommitReview,
+      applyDiff: applyDiffOnBase,
+      pullRequest: (input) => pullRequestForReview(input.owner, input.repo, input.number),
     });
 
 const v1Routes = [

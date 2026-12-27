@@ -160,7 +160,8 @@ function scopedConfig(dir: string, source: string, settings: ReviewSettings): Sc
 }
 
 async function readJSON<T>(repository: Repository, entry: BlobEntry, schema: z.ZodType<T>): Promise<T | undefined> {
-  if (entry.size > 36 * 1024) return undefined;
+  // Room for instructions at their 102,400-byte cap after JSON escaping (CFG-14).
+  if (entry.size > 256 * 1024) return undefined;
   const text = await repository.blob(entry);
   if (!text) return undefined;
   try {

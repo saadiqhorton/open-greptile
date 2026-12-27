@@ -1,3 +1,5 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -56,6 +58,35 @@ export async function checkoutCommits(input: CheckoutInput, fetchCommits: Commit
     throw new ApiProblem(422, 'commit_unavailable', 'Commit unavailable', 'A commit is not in the repository on GitHub, so the review cannot run.');
   }
   return { repositoryPath, base, head };
+}
+
+/**
+ * API-57: writes a DIFF review's diff onto `base` and returns the new commit's full id. The diff is
+ * applied to a scratch index, so the clone's refs and worktree are never touched.
+ */
+export async function applyDiffOnBase(input: { repositoryPath: string; base: string; diff: string; signal: AbortSignal }): Promise<string> {
+  const scratch = await mkdtemp(join(tmpdir(), 'og-diff-'));
+  try {
+    const patch = join(scratch, 'change.diff');
+    const env = { ...process.env, GIT_INDEX_FILE: join(scratch, 'index') };
+    const repo = ['-C', input.repositoryPath];
+    await writeFile(patch, input.diff);
+    await git('git', [...repo, 'read-tree', input.base], { env, signal: input.signal });
+    try {
+      await git('git', [...repo, 'apply', '--cached', patch], { env, signal: input.signal });
+    } catch {
+      throw new ApiProblem(422, 'diff_not_applicable', 'Diff not applicable', 'The diff does not apply to the first commit key.');
+    }
+    const { stdout: tree } = await git('git', [...repo, 'write-tree'], { env, signal: input.signal });
+    const { stdout: commit } = await git(
+      'git',
+      [...repo, '-c', 'user.name=OpenGreptile', '-c', 'user.email=review@opengreptile.invalid', 'commit-tree', tree.trim(), '-p', input.base, '-m', 'Diff under review'],
+      { env, signal: input.signal },
+    );
+    return commit.trim();
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
 }
 
 /**

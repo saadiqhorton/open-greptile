@@ -82,6 +82,7 @@ vi.mock('./store.ts', () => ({
   recordPublication: vi.fn(),
   getKnowledge: () => '',
   reviewFeedback: () => [],
+  listFeedbackVotes: () => [],
   settingsFor: mocks.settings,
   reviewDefaults: () => [],
   priorReviewCount: () => 0,

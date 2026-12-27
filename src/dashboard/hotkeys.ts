@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import type { Page } from "./location";
 
 /** True when the key press belongs to a text field, a select or an editable region. */
 export function isTyping(target: EventTarget | null): boolean {
@@ -11,7 +12,7 @@ export type ShortcutRow = { keys: string; label: string };
 
 /** Where the keyboard is: which page is open, whether a review is open, and whether the chat question box has focus. */
 export type ShortcutContext = {
-  page: "reviews" | "flowcheck" | "analytics" | "settings" | "setup";
+  page: Page;
   reviewOpen: boolean;
   chatFocused: boolean;
 };
@@ -33,9 +34,13 @@ export function shortcutsFor({ page, reviewOpen, chatFocused }: ShortcutContext)
     navigationRow,
     { keys: "H / L", label: "Previous / next tab" },
     searchRow,
+    { keys: "⇧O", label: "Switch the pull request list between open and closed" },
+    { keys: "⌘A", label: "Select or clear every pull request shown" },
     { keys: "⇧C", label: "Chat with this PR (or the focused finding)" },
     { keys: "⇧S", label: "Use the focused finding as chat context" },
     { keys: "F", label: "Copy the focused finding's fix prompt" },
+    { keys: "R", label: "Toggle reviewed for the hovered file" },
+    { keys: "← / →", label: "Previous / next Tour step (on the Tour tab)" },
     sidebarRow,
     helpRow,
   ];

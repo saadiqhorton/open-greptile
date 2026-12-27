@@ -60,6 +60,8 @@ function fakeDeps(overrides: Partial<ReviewCreateDeps> = {}): ReviewCreateDeps {
     repositories: async () => [{ owner: 'acme', repo: 'widgets', repositoryId: 4242 }],
     checkout: async () => ({ repositoryPath: '/clones/acme/widgets.git', base: baseCommit, head: headCommit }),
     review: async () => ({ summary: 'Looks good.', verdict: 'clean' }) as ReviewResult,
+    applyDiff: async () => headCommit,
+    pullRequest: async () => undefined,
     ...overrides,
   };
 }
@@ -84,6 +86,7 @@ function recordFor(overrides: Partial<CreatedReviewRecord> = {}): CreatedReviewR
   return {
     id: crypto.randomUUID(),
     changeType: 'COMMITS',
+    mergeRequestKey: null,
     repositoryId: '4242',
     owner: 'acme',
     repo: 'widgets',
@@ -139,8 +142,9 @@ describe('POST /v1/code-reviews COMMITS input', () => {
     expect(result.body).toMatchObject({ changeType: 'COMMITS', repositoryId: '4242', baseCommitKey: 'abc1234', headCommitKey: 'def5678', sourceBranch: 'feature', targetBranch: 'main' });
   });
 
-  it('rejects a changeType other than COMMITS', () => {
+  it('rejects an unknown changeType and fields that do not belong to the changeType', () => {
     const deps = fakeDeps();
+    expect(parses(deps, { ...validBody, changeType: 'PATCH' })).toBe(false);
     expect(parses(deps, { ...validBody, changeType: 'DIFF' })).toBe(false);
     expect(parses(deps, { ...validBody, changeType: 'MERGE_REQUEST' })).toBe(false);
   });

@@ -104,6 +104,11 @@ export function githubText(text: string) {
   return text.replace(/[\\`*_{}\[\]<>~|]/g, "\\$&").replaceAll("@", "@\u200b");
 }
 
+/** Reverses `githubText`, so a title read back from a posted comment compares equal to the raw title. */
+export function unescapeGithubText(text: string) {
+  return text.replaceAll("@\u200b", "@").replace(/\\([\\`*_{}\[\]<>~|])/g, "$1");
+}
+
 function githubCell(text: string) {
   return githubText(text).replace(/\r?\n/g, " ");
 }
@@ -204,6 +209,9 @@ export function renderFindingComment(finding: InlineFinding, patch?: string, com
     parts.push(block ?? `**Suggested fix**\n\n${githubText(finding.suggestion)}`);
   }
   parts.push(promptToFixBlock(finding));
+  // The comment type is hidden from readers and read back by the worker when it
+  // reconciles the thread, so learned type preferences see what was posted.
+  if (finding.category) parts.push(`<!-- opengreptile:category=${finding.category.replace(/[^a-z ]/gi, "")} -->`);
   const heading = commentHeader?.trim();
   return (heading ? [heading, ...parts] : parts).join("\n\n");
 }

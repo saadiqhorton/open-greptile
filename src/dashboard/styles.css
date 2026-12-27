@@ -963,3 +963,6 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
   .flowcheck-header .button { width: 100%; }
   .flowcheck-candidate-actions .button { width: 100%; }
 }
+.diff-file-reviewed { display: inline-block; margin: 0 12px 4px; font-size: 11px; color: var(--ok); }
+.diff-file[data-reviewed="true"] > .diff-file-head { opacity: .6; }
+.diff-tree-item[data-reviewed="true"] { color: var(--ok); }

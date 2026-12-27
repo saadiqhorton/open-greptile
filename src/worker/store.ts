@@ -205,6 +205,13 @@ export function reviewFeedback(owner: string, repo: string, votes: Array<{ url: 
   return db().prepare('SELECT title, path, up, down FROM feedback WHERE repo = ? AND up + down > 0 ORDER BY rowid DESC LIMIT 20').all(name);
 }
 
+/** Every stored vote for the repository, across pull requests, so a thumbs-down carries to the next one. */
+export function listFeedbackVotes(owner: string, repo: string) {
+  return db().prepare('SELECT comment AS url, title, path, up, down FROM feedback WHERE repo = ? AND up + down > 0')
+    .all(repoKey(owner, repo))
+    .map((row) => ({ url: String(row.url), title: String(row.title), path: String(row.path), up: Number(row.up), down: Number(row.down) }));
+}
+
 /**
  * A local, PR-scoped badge lookup. The coordinator history window holds only the
  * 100 newest jobs, so a badge must not depend on finding its job there.

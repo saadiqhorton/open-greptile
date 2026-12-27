@@ -38,6 +38,8 @@ export interface SourceLocation {
 
 export interface Finding extends SourceLocation {
   severity: Severity;
+  /** The comment type the model gave the finding; reviews stored before it was kept have none. */
+  category?: string;
   title: string;
   body: string;
   suggestion?: string;

@@ -15,7 +15,7 @@ import type { Job, PriorDiscussion, PriorFinding, PullRequestComment, StoredRevi
 import { answerReviewQuestion, type Provider } from '../review/index.ts';
 import {
   defaultSummarySettings, githubText, mergeDescription, publicBadgeUrl, renderDescriptionBlock,
-  renderFindingComment, renderSummary, type SummarySettings,
+  renderFindingComment, renderSummary, type SummarySettings, unescapeGithubText,
 } from '../review/summary.ts';
 import { applyAutoApproval, decideAutoApproval, readPull, type AutoApproveClient, type PullResponse, type ReviewRecord } from './auto-approve.ts';
 
@@ -234,22 +234,24 @@ async function currentPull(job: Job, octokit: Octokit) {
   );
 }
 
-const findingHeader = /^\*\*(P[0-2]|[A-Z]+)(?: · (logic|syntax|style))? · (.+)\*\*/;
+const findingHeader = /^\*\*(P[0-2]|[A-Z]+)(?: · (logic|syntax|style))? · (.+)\*\*/m;
+const categoryTrailer = /<!-- opengreptile:category=([a-z ]+) -->/;
 
 /**
  * Reads the bot's finding header: `**P1 · Title**` or the legacy
  * `**CRITICAL · Title**`, plus a comment type (`**P1 · logic · Title**`) when a
- * body carries one. Severity is the P-level the review used, normalized so a
- * legacy label and a current one compare equal; a marker that is neither is
- * left off rather than reported as a severity GitHub never sent. The renderer
- * emits only the severity today, so `category` is absent unless a body says
- * otherwise.
+ * header carries one. The renderer writes the type as a hidden trailer instead,
+ * so the trailer is read too. Severity is the P-level the review used, normalized
+ * so a legacy label and a current one compare equal; a marker that is neither is
+ * left off rather than reported as a severity GitHub never sent. The title is
+ * unescaped so it compares equal to the raw title the review stored.
  */
 export function priorFindingHeader(body: string) {
   const match = findingHeader.exec(body);
   if (!match) return undefined;
-  const [, marker, category, title] = match;
-  return { title: title.slice(0, 180), severity: normalizeSeverity(marker), category };
+  const [, marker, headerCategory, title] = match;
+  const category = categoryTrailer.exec(body)?.[1] ?? headerCategory;
+  return { title: unescapeGithubText(title).slice(0, 180), severity: normalizeSeverity(marker), category };
 }
 
 /** The title of a bot finding comment, which the prior-finding reconciliation keys on. */
@@ -357,6 +359,23 @@ export async function fetchCommitsIntoClone(owner: string, repo: string, shas: s
   const repoPath = await bareRepository(owner, repo, signal);
   await fetchObjects(repoPath, owner, repo, token, shas, signal);
   return repoPath;
+}
+
+/** A pull request's current range, for a review requested by its number; undefined when there is none. */
+export async function pullRequestForReview(owner: string, repo: string, number: number) {
+  if (!github.success) throw new WorkerError('github_installation_mismatch', false, 'the GitHub App settings are incomplete; run `npm run doctor`');
+  const { octokit } = await installationClient(github.data.installationId);
+  try {
+    const { data: pull } = await octokit.rest.pulls.get({ owner, repo, pull_number: number });
+    return {
+      state: pull.state === 'open' ? 'open' as const : 'closed' as const,
+      baseSha: pull.base.sha, headSha: pull.head.sha,
+      sourceBranch: pull.head.ref, targetBranch: pull.base.ref,
+    };
+  } catch (error) {
+    if ((error as { status?: number }).status === 404) return undefined;
+    throw new WorkerError('github_failed', false, `the GitHub API could not read the pull request: ${redact(errorDetail(error))}`);
+  }
 }
 
 export async function fetchRepository(job: Job, signal?: AbortSignal) {

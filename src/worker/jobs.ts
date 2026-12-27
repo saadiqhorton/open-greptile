@@ -7,7 +7,7 @@ import { answerThread, autoApproveReview, fetchRepository, postSkipComment, publ
 import { request } from './remote.ts';
 import {
   getKnowledge, clearFailureReason, clearFilterReason, deleteFindingStatesByPrefix, getWorkerSetting, isPreferenceKeyManual,
-  listFindingStates, listPreferences, purgeReviewsBefore, reviewFeedback, saveBadge, saveFailureReason, saveFilterReason,
+  listFindingStates, listFeedbackVotes, listPreferences, purgeReviewsBefore, reviewFeedback, saveBadge, saveFailureReason, saveFilterReason,
   saveFindingStates, saveOverview, savePreferences, priorReviewCount, saveReview, settingsFor, reviewDefaults,
   takeReviewTrigger,
 } from './store.ts';
@@ -301,7 +301,7 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
     const knowledge = notes ? [{ title: 'Maintainer notes', content: notes }] : [];
     if (feedback.length) knowledge.push({ title: 'Prior review feedback (up/down counts)', content: JSON.stringify(feedback) });
     const stored = listPreferences(repository);
-    const preferenceInput = { findings: listFindingStates(repository), feedback: previousDiscussion.feedback };
+    const preferenceInput = { findings: listFindingStates(repository), feedback: listFeedbackVotes(job.owner, job.repo) };
     const derived = derivePreferences(preferenceInput);
     // The same history that derives the statements decides what the bot stops posting.
     const suppression = learnedSuppression(preferenceInput);
@@ -392,6 +392,7 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
       path: entry.path,
       title: entry.title,
       severity: entry.severity,
+      category: entry.category,
       resolved: false,
       lineChanged: false,
       state: 'open' as const,

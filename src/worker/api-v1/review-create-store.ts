@@ -15,10 +15,12 @@ export const finalCreatedReviewStatuses: readonly CreatedReviewStatus[] = ['COMP
 
 export type CreatedReviewRecord = {
   id: string;
-  changeType: 'COMMITS';
+  changeType: 'COMMITS' | 'DIFF' | 'MERGE_REQUEST';
   repositoryId: string;
   owner: string;
   repo: string;
+  /** The pull request number a MERGE_REQUEST review reviews; null for other changeTypes. */
+  mergeRequestKey: string | null;
   baseCommitKey: string;
   headCommitKey: string;
   sourceBranch: string;

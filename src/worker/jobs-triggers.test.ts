@@ -61,6 +61,7 @@ vi.mock('./github.ts', () => ({
 vi.mock('./store.ts', () => ({
   getKnowledge: () => 'Private repo rule',
   reviewFeedback: () => [],
+  listFeedbackVotes: () => [],
   settingsFor: mocks.settings,
   reviewDefaults: mocks.reviewDefaults,
   priorReviewCount: () => 0,

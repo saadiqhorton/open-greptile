@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ApiProblem } from './problem.ts';
 import {
+  applyDiffOnBase,
   bareRepositoryPathFor,
   checkoutCommits,
   refusedReviewCreateRoutes,
@@ -26,6 +27,7 @@ let remote = '';
 let base = '';
 let head = '';
 let modelRequests: string[] = [];
+let modelFindings: unknown[] = [];
 let server: Server;
 
 function git(cwd: string, ...args: string[]) {
@@ -57,12 +59,13 @@ beforeEach(async () => {
   head = git(remote, 'rev-parse', 'HEAD');
 
   modelRequests = [];
+  modelFindings = [];
   server = createServer(async (incoming, outgoing) => {
     const chunks: Buffer[] = [];
     for await (const chunk of incoming) chunks.push(chunk as Buffer);
     modelRequests.push(Buffer.concat(chunks).toString());
     outgoing.setHeader('content-type', 'application/json');
-    outgoing.end(JSON.stringify({ message: { content: JSON.stringify({ summary: 'Stub review.', findings: [], diagram: null, draftTests: null }) } }));
+    outgoing.end(JSON.stringify({ message: { content: JSON.stringify({ summary: 'Stub review.', findings: modelFindings, diagram: null, draftTests: null }) } }));
   });
   const listening = Promise.withResolvers<void>();
   server.listen(0, '127.0.0.1', () => listening.resolve());
@@ -118,10 +121,34 @@ describe('review-create runtime review', () => {
     expect(modelRequests.join('\n')).toContain('app.ts');
   });
 
+  it('LEARN-1 keeps the comment type the model gave each finding', async () => {
+    modelFindings = [{ path: 'app.ts', line: 1, side: 'RIGHT', severity: 'P1', category: 'style', nitpick: false, evidence: 'export const size = 2;', title: 'Name the unit', body: 'The size has no unit.', suggestion: null, suggestionIsReplacement: false }];
+    const checked = await checkoutCommits({ owner, repo, repositoryId: '4242', baseCommitKey: base, headCommitKey: head, signal: new AbortController().signal }, fetchFromRemote);
+    const result = await runCommitReview({ owner, repo, ...checked, instructions: null, signal: new AbortController().signal });
+    expect(result.findings.map((finding) => finding.category)).toEqual(['style']);
+  });
+
   it('passes the request instructions to the model', async () => {
     const checked = await checkoutCommits({ owner, repo, repositoryId: '4242', baseCommitKey: base, headCommitKey: head, signal: new AbortController().signal }, fetchFromRemote);
     await runCommitReview({ owner, repo, ...checked, instructions: 'Focus on the exported size constant.', signal: new AbortController().signal });
     expect(modelRequests.join('\n')).toContain('Focus on the exported size constant.');
+  });
+});
+
+describe('review-create runtime DIFF (API-57)', () => {
+  it('API-57 writes the diff onto the base commit in the clone and reviews that change', async () => {
+    const checked = await checkoutCommits({ owner, repo, repositoryId: '4242', baseCommitKey: base, headCommitKey: base, signal: new AbortController().signal }, fetchFromRemote);
+    const diff = git(remote, 'diff', base, head) + '\n';
+    const applied = await applyDiffOnBase({ repositoryPath: checked.repositoryPath, base, diff, signal: new AbortController().signal });
+    expect(git(checked.repositoryPath, 'show', `${applied}:app.ts`)).toBe('export const size = 2;');
+    expect(git(checked.repositoryPath, 'rev-parse', `${applied}^`)).toBe(base);
+  });
+
+  it('API-57 refuses a diff that does not apply to the base commit', async () => {
+    const checked = await checkoutCommits({ owner, repo, repositoryId: '4242', baseCommitKey: base, headCommitKey: base, signal: new AbortController().signal }, fetchFromRemote);
+    const diff = 'diff --git a/app.ts b/app.ts\n--- a/app.ts\n+++ b/app.ts\n@@ -1 +1 @@\n-export const size = 99;\n+export const size = 3;\n';
+    const attempt = applyDiffOnBase({ repositoryPath: checked.repositoryPath, base, diff, signal: new AbortController().signal });
+    await expect(attempt).rejects.toMatchObject({ status: 422, type: 'diff_not_applicable' });
   });
 });
 
