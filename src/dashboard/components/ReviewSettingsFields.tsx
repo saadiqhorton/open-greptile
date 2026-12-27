@@ -3,8 +3,8 @@ import type { FormEvent } from "react";
 import type { CommentType, ReviewSettings } from "../../review/policy";
 import type { SummarySectionId } from "../../review/summary";
 import { errorMessage, update } from "../api";
-import { RulesEditor, ruleLimit, ruleTextLimit } from "./RulesEditor";
-import type { RuleDraft } from "./RulesEditor";
+import { CustomContextEditor, RulesEditor, customContextTextLimit, ruleLimit, ruleTextLimit } from "./RulesEditor";
+import type { CustomContextDraft, RuleDraft } from "./RulesEditor";
 
 // The dashboard edits the same keys a repository file sets. A control left on its inherit option is omitted from the saved object.
 // Keys the form does not show are kept from the saved settings and written back unchanged.
@@ -76,6 +76,7 @@ const formSettingKeys = [
   "summary",
   "rules",
   "disabledRules",
+  "customContext",
   "statusCheck",
   "statusCommentsEnabled",
   ...listSettingKeys,
@@ -143,6 +144,8 @@ export interface ReviewSettingsDraft {
   greptile: Record<GreptileSectionKey, GreptileSectionDraft>;
   /** Top-level list settings, one entry per line. */
   lists: Record<ListSettingKey, string>;
+  /** Custom context: scoped rules, documentation files and free-form entries. */
+  customContext: CustomContextDraft;
   /** The saved settings as loaded. Keys the form does not show are written back from here. */
   preserved: ReviewSettings;
 }
@@ -153,6 +156,40 @@ function toLines(list: string[] | undefined): string {
 
 function fromLines(text: string): string[] {
   return text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
+}
+
+/** Saved customContext as form entries, one scope glob per line. */
+function customContextDraft(value: ReviewSettings["customContext"]): CustomContextDraft {
+  return {
+    rules: (value?.rules ?? []).map((item) => ({ text: item.rule, scope: toLines(item.scope) })),
+    files: (value?.files ?? []).map((item) => ({ path: item.path, description: item.description ?? "", scope: toLines(item.scope) })),
+    other: (value?.other ?? []).map((item) => ({ content: item.content, scope: toLines(item.scope) })),
+  };
+}
+
+/** The customContext form entries as saved settings; `undefined` when no entries are set. */
+function customContextSettings(draft: CustomContextDraft): ReviewSettings["customContext"] {
+  const value: NonNullable<ReviewSettings["customContext"]> = {};
+  if (draft.rules.length) {
+    value.rules = draft.rules.map((item) => {
+      const scope = fromLines(item.scope);
+      return scope.length ? { rule: item.text.trim(), scope } : { rule: item.text.trim() };
+    });
+  }
+  if (draft.files.length) {
+    value.files = draft.files.map((item) => {
+      const scope = fromLines(item.scope);
+      const description = item.description.trim();
+      return { path: item.path.trim(), ...(description ? { description } : {}), ...(scope.length ? { scope } : {}) };
+    });
+  }
+  if (draft.other.length) {
+    value.other = draft.other.map((item) => {
+      const scope = fromLines(item.scope);
+      return scope.length ? { content: item.content.trim(), scope } : { content: item.content.trim() };
+    });
+  }
+  return Object.keys(value).length ? value : undefined;
 }
 
 /** Saved approval filter values as form text: lists one per line, keywords as saved. */
@@ -229,6 +266,7 @@ export function draftFromSettings(settings?: ReviewSettings): ReviewSettingsDraf
       scope: toLines(rule.scope),
       severity: rule.severity ?? "",
       enabled: rule.enabled !== false,
+      ...(rule.enforced ? { enforced: true } : {}),
     })),
     disabledRules: toLines(settings?.disabledRules),
     lists: Object.fromEntries(listSettingKeys.map((key) => [key, toLines(settings?.[key])])) as Record<ListSettingKey, string>,
@@ -241,6 +279,7 @@ export function draftFromSettings(settings?: ReviewSettings): ReviewSettingsDraf
     autoApprove: onOffState(settings?.autoApprove?.enabled),
     approval: Object.fromEntries(approvalFilterKeys.map((key) => [key, approvalText(settings?.autoApprove?.filters?.[key])])) as Record<ApprovalFilterKey, string>,
     greptile: Object.fromEntries(greptileSectionKeys.map((key) => [key, greptileDraft(settings?.[key])])) as Record<GreptileSectionKey, GreptileSectionDraft>,
+    customContext: customContextDraft(settings?.customContext),
     preserved: settings ?? {},
   };
 }
@@ -263,6 +302,17 @@ export function settingsFromDraft(draft: ReviewSettingsDraft): { settings?: Revi
     }
   }
   if (fromLines(draft.disabledRules).length > ruleLimit) return { error: `Disabled rule ids can be at most ${ruleLimit}.` };
+  for (const [index, item] of draft.customContext.rules.entries()) {
+    if (!item.text.trim()) return { error: `Context rule ${index + 1} needs text. Add the text or remove the rule.` };
+    if (byteLength(item.text) > customContextTextLimit) return { error: `Context rule ${index + 1} can be at most ${customContextTextLimit.toLocaleString("en-US")} bytes.` };
+  }
+  for (const [index, item] of draft.customContext.files.entries()) {
+    if (!item.path.trim()) return { error: `Context file ${index + 1} needs a path. Add the path or remove the file.` };
+  }
+  for (const [index, item] of draft.customContext.other.entries()) {
+    if (!item.content.trim()) return { error: `Context entry ${index + 1} needs text. Add the text or remove the entry.` };
+    if (byteLength(item.content) > customContextTextLimit) return { error: `Context entry ${index + 1} can be at most ${customContextTextLimit.toLocaleString("en-US")} bytes.` };
+  }
 
   const settings = omit<ReviewSettings>(draft.preserved, formSettingKeys) as ReviewSettings;
   if (draft.strictness) settings.strictness = Number(draft.strictness) as 1 | 2 | 3;
@@ -299,11 +349,14 @@ export function settingsFromDraft(draft: ReviewSettingsDraft): { settings?: Revi
       const scope = fromLines(rule.scope);
       if (scope.length) item.scope = scope;
       if (rule.severity) item.severity = rule.severity;
+      if (rule.enforced) item.enforced = true;
       return item;
     });
   }
   const disabledRules = fromLines(draft.disabledRules);
   if (disabledRules.length) settings.disabledRules = disabledRules;
+  const customContext = customContextSettings(draft.customContext);
+  if (customContext) settings.customContext = customContext;
   if (draft.statusCheck) settings.statusCheck = draft.statusCheck === "on";
   if (draft.statusCommentsEnabled) settings.statusCommentsEnabled = draft.statusCommentsEnabled === "on";
   for (const key of listSettingKeys) {
@@ -558,6 +611,12 @@ export function ReviewSettingsFields({ idPrefix, draft, onChange, inheritLabel, 
         disabled={disabled}
         onRulesChange={(rules) => set({ rules })}
         onDisabledRulesChange={(disabledRules) => set({ disabledRules })}
+      />
+      <CustomContextEditor
+        idPrefix={id("context")}
+        draft={draft.customContext}
+        disabled={disabled}
+        onChange={(customContext) => set({ customContext })}
       />
     </>
   );

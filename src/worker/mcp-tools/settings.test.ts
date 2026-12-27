@@ -65,7 +65,7 @@ describe('review settings tools', () => {
       repositoryId: repoId,
       fullName: 'acme/web',
       reviewDrafts: true,
-      settings: { strictness: 3, reviewDrafts: true },
+      settings: { strictness: 3, reviewDrafts: true, autoReview: ['open', 'push', 'rebase'] },
     });
   });
 

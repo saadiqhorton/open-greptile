@@ -26,6 +26,12 @@ const context: CliContext = {
   stderr: (text) => process.stderr.write(text),
   fetch,
   isTTY: process.stdout.isTTY === true,
+  readStdin: async () => {
+    let text = '';
+    process.stdin.setEncoding('utf8');
+    for await (const chunk of process.stdin) text += chunk;
+    return text;
+  },
 };
 
 const commands: Record<string, CliCommand> = {

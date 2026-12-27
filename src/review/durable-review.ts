@@ -84,6 +84,7 @@ export async function investigateChanges(input: {
   const guidance = await rulesFor(repository, guidanceTree, paths);
   const knowledge = [
     ...(options.knowledge ?? []),
+    ...policy.customContextItems(paths),
     ...await policy.contextFiles(repository, readTree, paths),
     ...await repositoryKnowledge(repository, guidanceTree, canRead),
   ].slice(0, 6).map(({ title, content }) => ({ title: title.slice(0, 120), content: content.slice(0, 2_000) }));

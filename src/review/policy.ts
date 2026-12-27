@@ -47,6 +47,23 @@ const instructionsSchema = z.union([z.string(), z.array(z.string())]).refine(
   { message: `instructions exceed ${instructionsByteLimit} bytes` },
 );
 
+/** A customContext body (RULE-18): non-blank text within the instructions byte cap. */
+const customContextText = z.string().refine((value) => value.trim() !== "", { message: "customContext text cannot be empty" })
+  .refine((value) => Buffer.byteLength(value, "utf8") <= instructionsByteLimit, { message: `customContext text exceeds ${instructionsByteLimit} bytes` });
+/**
+ * Reviewer knowledge a config file or the dashboard scopes to paths (CTX-8..CTX-10, RULE-8, RULE-9).
+ * Rules, files and other context honour `scope`; instructions are the one unscoped item.
+ */
+const customContextSchema = z.object({
+  rules: z.array(z.object({ rule: customContextText, scope: pathScopes.optional() })).max(64).optional(),
+  files: z.array(z.object({
+    path: z.string().max(500),
+    description: z.string().max(600).optional(),
+    scope: pathScopes.optional(),
+  })).max(64).optional(),
+  other: z.array(z.object({ content: customContextText, scope: pathScopes.optional() })).max(64).optional(),
+});
+
 export const reviewSettingsSchema = z.object({
   ignorePatterns: z.string().max(10_000).optional(),
   /** OpenGreptile only: false reviews lockfiles, snapshots and generated files too. */
@@ -63,6 +80,8 @@ export const reviewSettingsSchema = z.object({
     // CFG-20: a read-only flag that stops later config layers from overriding or disabling this rule.
     enforced: z.boolean().optional(),
   })).max(64).optional(),
+  // customContext (CTX-8..CTX-10, RULE-8..RULE-9): scoped rules, documentation files and free-form context.
+  customContext: customContextSchema.optional(),
   summary: summarySettings.optional(),
   // Per-PR filters (P2-03): a matching pattern skips the pull request.
   filters: z.object({
@@ -503,6 +522,11 @@ export class ReviewPolicy {
         });
         if (rule.enforced) enforcedHere.push(key);
       }
+      // customContext.rules (RULE-8): scoped rules with no id, severity or enforced flag.
+      for (const [index, item] of (config.settings.customContext?.rules ?? []).entries()) {
+        if (!matches(relativePath, item.scope)) continue;
+        active.set(config.source + "/customContext/rule/" + index, { source: config.source, content: item.rule, structured: false });
+      }
       for (const key of enforcedHere) enforced.add(key);
     }
     return active;
@@ -593,7 +617,7 @@ export class ReviewPolicy {
     for (const path of paths) {
       for (const dir of directories(path)) {
         const relative = posix.relative(dir, path);
-        for (const file of this.files.get(dir) ?? []) {
+        for (const file of this.contextFileEntries(dir)) {
           if (!matches(relative, file.scope) || posix.isAbsolute(file.path) || file.path.split("/").includes("..")) continue;
           const candidate = posix.join(dir, file.path);
           if (sourceAllowed(candidate) && this.allowed(candidate)) files.set(candidate, file.description ?? "");
@@ -609,5 +633,29 @@ export class ReviewPolicy {
       if (content?.trim()) result.push({ title: description ? path + " — " + description : path, content });
     }
     return result;
+  }
+
+  /** customContext.other free-form context for the paths; each entry is scoped like a rule (CTX-9, CTX-10). */
+  customContextItems(paths: string[]): Array<{ title: string; content: string }> {
+    const grouped = new Map<string, { title: string; content: string }>();
+    for (const path of paths) {
+      for (const config of this.layers(path)) {
+        const relativePath = posix.relative(config.dir, path);
+        for (const [index, item] of (config.settings.customContext?.other ?? []).entries()) {
+          if (!matches(relativePath, item.scope)) continue;
+          grouped.set(config.source + "/customContext/other/" + index, { title: "Custom context from " + config.source, content: item.content });
+        }
+      }
+    }
+    return [...grouped.values()].slice(0, 6);
+  }
+
+  /** The files.json entries and customContext.files entries that a directory's config declares (CTX-8, CTX-11). */
+  private contextFileEntries(dir: string): z.infer<typeof references>["files"] {
+    const configs = [...(dir === "." ? this.defaultLayers : []), this.configs.get(dir)];
+    return [
+      ...(this.files.get(dir) ?? []),
+      ...configs.flatMap((config) => config?.settings.customContext?.files ?? []),
+    ];
   }
 }

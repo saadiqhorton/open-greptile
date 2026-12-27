@@ -76,6 +76,9 @@ function findingsOf(reviewId: string, review: Pick<StoredReview, 'findings' | 'o
   }));
 }
 
+/** A cancelled job is SKIPPED with the reason a created review gives, so clients can tell it apart. */
+const cancellation = (job: Job) => (job.status === 'cancelled' ? { skipReason: 'CANCELLED' as const } : {});
+
 function listItem(job: Job) {
   const status = reviewStatusOf(job);
   const review = loadReview(runKey(job));
@@ -87,6 +90,7 @@ function listItem(job: Job) {
     number: job.number,
     head: job.head,
     createdAt: job.createdAt,
+    ...cancellation(job),
     confidenceScore: resultOf(status, review)?.confidenceScore ?? null,
   };
 }
@@ -102,6 +106,7 @@ function detailOf(job: Job) {
     number: job.number,
     head: job.head,
     createdAt: job.createdAt,
+    ...cancellation(job),
     result: resultOf(status, review),
     findings: findingsOf(job.id, review),
   };

@@ -115,7 +115,8 @@ export function reviewSettingsView(target: ReviewSettingsTarget, effective: Json
     repositoryId: target.repositoryId,
     fullName: `${target.owner}/${target.repo}`,
     reviewDrafts: effective.reviewDrafts === true,
-    settings: effective,
+    // Unset means every automatic event starts a review, so the repository read says so (API-46).
+    settings: { autoReview: ['open', 'push', 'rebase'], ...effective },
   };
 }
 

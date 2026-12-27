@@ -135,11 +135,13 @@ it('CLI-67 rules list asks for ACTIVE, INACTIVE and SUGGESTED and omits child ru
   expect(out.join('')).not.toContain('Child rule');
 });
 
-it('CLI-38 rules create and delete with --dry-run print the request and send nothing', async () => {
+it('CLI-38 rules create, update and delete with --dry-run print the request and send nothing', async () => {
   const { context, out } = setup();
   expect(await rulesCommand(['create', '--body', 'x', '-n'], context)).toBe(0);
+  expect(await rulesCommand(['update', 'rule-1', '--status', 'INACTIVE', '-n'], context)).toBe(0);
   expect(await rulesCommand(['delete', 'rule-1', '--dry-run'], context)).toBe(0);
   expect(seen).toHaveLength(0);
+  expect(out.join('')).toContain(`PATCH ${origin}/v1/custom-rules/rule-1`);
   expect(out.join('')).toContain(`POST ${origin}/v1/custom-rules`);
   expect(out.join('')).toContain('{"body":"x"}');
   expect(out.join('')).toContain(`DELETE ${origin}/v1/custom-rules/rule-1`);

@@ -203,10 +203,13 @@ async function fetchWhoami(context: CliContext, apiBaseUrl: string, apiKey: stri
 }
 
 export const loginCommand: CliCommand = async (argv, context) => {
+  // A bare --api-key (no value, or followed by another flag) takes the key from stdin.
+  const bareKey = argv.findIndex((arg, i) => arg === '--api-key' && (i + 1 === argv.length || argv[i + 1]!.startsWith('--')));
+  const keyFromStdin = bareKey !== -1;
   let values: { 'api-key'?: string; 'api-base-url'?: string };
   try {
     values = parseArgs({
-      args: argv,
+      args: keyFromStdin ? argv.filter((_, i) => i !== bareKey) : argv,
       options: { 'api-key': { type: 'string' }, 'api-base-url': { type: 'string' } },
       strict: true,
       allowPositionals: false,
@@ -216,9 +219,11 @@ export const loginCommand: CliCommand = async (argv, context) => {
     return 2;
   }
 
-  const apiKey = (values['api-key'] ?? context.env.OPENGREPTILE_API_KEY)?.trim();
+  // The first line of stdin is the key; an empty stdin leaves no key and fails below.
+  const stdinKey = keyFromStdin && context.readStdin ? (await context.readStdin()).split(/\r?\n/)[0] : undefined;
+  const apiKey = (keyFromStdin ? stdinKey : (values['api-key'] ?? context.env.OPENGREPTILE_API_KEY))?.trim();
   if (!apiKey) {
-    context.stderr(`Provide the key with --api-key <key> or OPENGREPTILE_API_KEY. Browser sign-in is not available.\n${loginUsage}\n`);
+    context.stderr(`Provide the key with --api-key <key>, pipe it to --api-key, or set OPENGREPTILE_API_KEY. Browser sign-in is not available.\n${loginUsage}\n`);
     return 2;
   }
 

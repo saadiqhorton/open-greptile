@@ -541,6 +541,10 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
     const detail = redact(disposition.detail ?? '');
     const reason = `failed at ${progress.stage}: ${disposition.code}${detail && detail !== disposition.code ? ` — ${detail}` : ''}`;
     saveFailureReason(job.id, reason);
+    // The new head has no passing review, so an approval of an earlier one must not stand (APPR-8).
+    if (disposition.code !== 'stale_revision' && progress.automatic && !job.commentId) {
+      await settleApproval(job, label, undefined, undefined, { repositoryPath: '' }, controller.signal);
+    }
     console.error(
       `Review of ${label} ${reason}. ` +
       (disposition.retry ? 'The coordinator will retry it.' : 'It will not be retried; fix the configuration and rerun.'),

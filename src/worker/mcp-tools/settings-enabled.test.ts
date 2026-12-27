@@ -59,7 +59,7 @@ describe('review settings enabled switch', () => {
       repositoryId: repoId,
       fullName: 'acme/web',
       reviewDrafts: false,
-      settings: { enabled: false },
+      settings: { enabled: false, autoReview: ['open', 'push', 'rebase'] },
     });
     expect(settingsFor('acme', 'web').review).toEqual({ enabled: false });
   });

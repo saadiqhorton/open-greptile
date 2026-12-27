@@ -97,6 +97,14 @@ describe('v1 body size limits (API-18)', () => {
     expect(response.json.type).toBe('payload_too_large');
   });
 
+  it('API-18 returns 413 payload_too_large for a general body over 50,000,000 bytes', async () => {
+    const port = await serve([general]);
+    const body = JSON.stringify({ pad: 'x'.repeat(50_000_000) });
+    const response = await call(port, 'POST', '/v1/general', { headers: bearer(), body });
+    expect(response.status).toBe(413);
+    expect(response.json.type).toBe('payload_too_large');
+  });
+
   it('API-18 does not apply the 2 MB review-settings limit to bodies under it', async () => {
     const port = await serve(reviewSettingsRoutes({ repositories: async () => [] }));
     const body = JSON.stringify({ instructions: 'x'.repeat(1_900_000) });

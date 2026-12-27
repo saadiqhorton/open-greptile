@@ -217,6 +217,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
   const rules = [...await rulesFor(repository, rulesTree, reviewedPaths), ...policy.rules(reviewedPaths), ...[...customRules.values()].slice(0, 20)];
   const knowledge = [
     ...(options.knowledge ?? []),
+    ...policy.customContextItems(reviewedPaths),
     ...await policy.contextFiles(repository, headTree, reviewedPaths),
     ...await repositoryKnowledge(repository, rulesTree, (path) => policy.allowed(path)),
   ].slice(0, 6).map(({ title, content }) => ({ title: title.slice(0, 120), content: content.slice(0, 2000) }));
@@ -333,7 +334,8 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
 
   return {
     ...verifyResult(patches, snippets, result, policy, skipped, skippedLines, options.extras === true, summarySettings),
-    autoApprove: policy.autoApprove(patches.map(({ file }) => file.path)),
+    // Every touched directory has a say, including through ignored files and old rename paths (APPR-15).
+    autoApprove: policy.autoApprove(changes.flatMap(({ path, basePath }) => [path, basePath])),
     knowledgeOverview,
     // The reviewed patch travels with the review so the dashboard can show it, and stays on this worker.
     diff: buildReviewDiff(patches, skipped),

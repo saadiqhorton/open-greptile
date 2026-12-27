@@ -95,3 +95,73 @@ describe("scoped customContext items (RULE-9, CTX-10, CTX-11, CFG-24, CFG-25)", 
       .toEqual(["docs/all.md"]);
   });
 });
+
+describe("customContext rules, files and other context (RULE-8, RULE-18, CTX-8, CTX-9, CFG-25)", () => {
+  it("RULE-8 customContext rules apply to every file without a scope and only to matching files with one", async () => {
+    const { policy } = await loadPolicy({
+      ".opengreptile/config.json": JSON.stringify({
+        customContext: {
+          rules: [{ rule: "Every file custom" }, { rule: "TypeScript custom", scope: ["**/*.ts"] }],
+        },
+      }),
+    });
+    expect(policy.rules(["lib/b.md"]).map((rule) => rule.content)).toEqual(["Every file custom"]);
+    expect(policy.rules(["src/a.ts"]).map((rule) => rule.content).sort()).toEqual(["Every file custom", "TypeScript custom"]);
+  });
+
+  it("RULE-18 a customContext rule needs non-blank text of at most 102400 bytes, otherwise the config is rejected", async () => {
+    const blank = await loadPolicy({
+      ".opengreptile/config.json": JSON.stringify({ customContext: { rules: [{ rule: "   " }] } }),
+    });
+    expect(blank.policy.rules(["src/a.ts"])).toEqual([]);
+
+    const oversized = await loadPolicy({
+      ".opengreptile/config.json": JSON.stringify({ customContext: { rules: [{ rule: "a".repeat(102_401) }] } }),
+    });
+    expect(oversized.policy.rules(["src/a.ts"])).toEqual([]);
+
+    const atLimit = await loadPolicy({
+      ".opengreptile/config.json": JSON.stringify({ customContext: { rules: [{ rule: "a".repeat(102_400) }] } }),
+    });
+    expect(atLimit.policy.rules(["src/a.ts"]).map((rule) => rule.content)).toEqual(["a".repeat(102_400)]);
+  });
+
+  it("CTX-8 customContext files carry a description into the context title and honour their scope", async () => {
+    const { policy, tree, repository } = await loadPolicy({
+      "docs/api.md": "API doc",
+      ".opengreptile/config.json": JSON.stringify({
+        customContext: { files: [{ path: "docs/api.md", description: "API contract", scope: ["src/**"] }] },
+      }),
+    });
+    expect(await policy.contextFiles(repository, tree, ["src/a.ts"])).toEqual([{
+      title: "docs/api.md — API contract",
+      content: "API doc",
+    }]);
+    expect(await policy.contextFiles(repository, tree, ["lib/b.ts"])).toEqual([]);
+  });
+
+  it("CFG-25 a customContext file scope in a nested config is relative to its .opengreptile/ folder", async () => {
+    const { policy, tree, repository } = await loadPolicy({
+      "lib/contract.md": "Lib contract",
+      "lib/.opengreptile/config.json": JSON.stringify({
+        customContext: { files: [{ path: "contract.md", scope: ["src/**"] }] },
+      }),
+    });
+    expect((await policy.contextFiles(repository, tree, ["lib/src/a.ts"])).map((file) => file.title))
+      .toEqual(["lib/contract.md"]);
+    expect(await policy.contextFiles(repository, tree, ["lib/docs/b.md"])).toEqual([]);
+  });
+
+  it("CTX-9 customContext other entries reach the reviewer only for paths their scope matches", async () => {
+    const { policy } = await loadPolicy({
+      ".opengreptile/config.json": JSON.stringify({
+        customContext: {
+          other: [{ content: "Billing owns src/billing", scope: ["src/billing/**"] }, { content: "Global note" }],
+        },
+      }),
+    });
+    expect(policy.customContextItems(["src/billing/x.ts"]).map((item) => item.content).sort())
+      .toEqual(["Billing owns src/billing", "Global note"]);
+    expect(policy.customContextItems(["src/a.ts"]).map((item) => item.content)).toEqual(["Global note"]);
+  });
+});

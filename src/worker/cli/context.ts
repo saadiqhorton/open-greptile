@@ -7,6 +7,8 @@ export interface CliContext {
   stderr: (text: string) => void;
   fetch: typeof fetch;
   isTTY: boolean;
+  /** Reads all of stdin; `login --api-key` uses it when no key value is given. Absent in tests that never pipe input. */
+  readStdin?: () => Promise<string>;
 }
 
 /** A command module's entry point: arguments after the command name in, process exit code out. */
