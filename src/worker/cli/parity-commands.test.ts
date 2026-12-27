@@ -118,7 +118,7 @@ it('CLI-65 rules create, get, update and delete use the /v1/custom-rules routes'
   expect(seen[1]!.url.pathname).toBe('/v1/custom-rules/rule-1');
   expect(await rulesCommand(['update', 'rule-1', '--status', 'INACTIVE'], context)).toBe(0);
   expect(seen[2]).toMatchObject({ method: 'PATCH', body: { status: 'INACTIVE' } });
-  expect(await rulesCommand(['delete', 'rule-1'], context)).toBe(0);
+  expect(await rulesCommand(['delete', 'rule-1', '--force'], context)).toBe(0);
   expect(seen[3]!.method).toBe('DELETE');
   expect(out.join('')).toContain('Deleted rule rule-1.');
 });

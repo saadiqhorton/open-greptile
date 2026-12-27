@@ -119,6 +119,7 @@ describe('MCP-16/39 create_custom_rule', () => {
     expect((error as McpToolError).message).toBe('An organization can have at most 5,000 custom rules.');
     rmSync(join(state.dataDir, 'custom-rules.json'));
   });
+
 });
 
 describe('MCP-17/41 get_custom_rule', () => {
@@ -243,6 +244,13 @@ describe('knowledge tools', () => {
     expect(page.items.map((item) => item.path)).toEqual(['notes.md', 'overview.md']);
   });
 
+  it('MCP-12 list_knowledge_base_documents pages the document paths with limit and offset', async () => {
+    const first = await call('list_knowledge_base_documents', { namespaceId: 'acme/web', limit: 1 }) as { items: Array<{ path: string }>; nextOffset: number | null };
+    expect(first).toEqual({ items: [{ path: 'notes.md' }], nextOffset: 1 });
+    const second = await call('list_knowledge_base_documents', { namespaceId: 'acme/web', limit: 1, offset: 1 }) as { items: Array<{ path: string }>; nextOffset: number | null };
+    expect(second).toEqual({ items: [{ path: 'overview.md' }], nextOffset: null });
+  });
+
   it('MCP-66 get_knowledge_base_document returns a document by path', async () => {
     const document = await call('get_knowledge_base_document', { namespaceId: 'acme/web', path: 'overview.md' }) as { content: string; truncated: string[] };
     expect(document.content).toBe('Overview of the storefront.');
@@ -298,5 +306,10 @@ describe('repository tools', () => {
   it('MCP-54 list_repositories filters names case-insensitively with nameContains', async () => {
     const page = await call('list_repositories', { nameContains: 'ETA' }) as { items: Array<{ name: string }> };
     expect(page.items.map((item) => item.name)).toEqual(['Beta', 'zeta']);
+  });
+
+  it('MCP-54 list_repositories returns defaultBranch and reviewsEnabled for each repository', async () => {
+    const page = await call('list_repositories', { nameContains: 'zeta' }) as { items: Array<Record<string, unknown>> };
+    expect(page.items).toEqual([expect.objectContaining({ name: 'zeta', defaultBranch: null, reviewsEnabled: true })]);
   });
 });

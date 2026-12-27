@@ -46,6 +46,8 @@ export interface PullComment {
   /** When the review that posted the comment was saved; null when that time was never recorded. */
   createdAt: string | null;
   hasSuggestion: boolean;
+  /** The fix code when hasSuggestion is true; null when the finding has no fix. */
+  suggestedCode: string | null;
   isOpenGreptileComment: true;
   addressed: boolean;
   state: FindingState | null;
@@ -122,6 +124,7 @@ async function pullComments(deps: CommentDeps, pull: ResolvedPull): Promise<Pull
         if (seen.has(identity)) return;
         seen.add(identity);
         const state = stateFor(finding.path, finding.title)?.state ?? null;
+        const suggestion = typeof finding.suggestion === 'string' && finding.suggestion.trim() !== '' ? finding.suggestion : null;
         rows.push({
           comment: {
             id: `${reviewId}${run}:${kind}:${index}`,
@@ -134,7 +137,8 @@ async function pullComments(deps: CommentDeps, pull: ResolvedPull): Promise<Pull
             title: finding.title,
             body: finding.body,
             createdAt: savedAt === null ? null : new Date(savedAt).toISOString(),
-            hasSuggestion: typeof finding.suggestion === 'string' && finding.suggestion.trim() !== '',
+            hasSuggestion: suggestion !== null,
+            suggestedCode: suggestion,
             isOpenGreptileComment: true,
             addressed: state === 'addressed',
             state,

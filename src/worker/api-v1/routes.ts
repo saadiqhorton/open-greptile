@@ -18,6 +18,13 @@ type RepositoryQuery = z.infer<typeof repositoryQuery>;
 // github.com/acme/api, optionally with a scheme, `www.` or a `.git` suffix.
 const remoteUrlPattern = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i;
 
+/** The owner and repo a GitHub remote URL names, lowercased; undefined for any other text. */
+export function parseRemoteUrl(text: string): { owner: string; repo: string } | undefined {
+  const match = remoteUrlPattern.exec(text.trim());
+  if (!match) return undefined;
+  return { owner: match[1]!.toLowerCase(), repo: match[2]!.toLowerCase() };
+}
+
 /** Opaque and stable: the GitHub numeric id where known, else a hash of owner/repo. */
 export function repositoryIdFor(entry: V1Repository) {
   if (entry.repositoryId !== undefined) return String(entry.repositoryId);
@@ -75,9 +82,8 @@ export function apiV1Routes(deps: { repositories: () => Promise<V1Repository[]> 
         const wanted = q.name?.toLowerCase();
         let remote: { owner: string; repo: string } | undefined;
         if (q.remoteUrl !== undefined) {
-          const match = remoteUrlPattern.exec(q.remoteUrl.trim());
-          if (!match) throw new ApiProblem(400, 'bad_request', 'Bad request', 'remoteUrl must look like github.com/owner/repo.');
-          remote = { owner: match[1]!.toLowerCase(), repo: match[2]!.toLowerCase() };
+          remote = parseRemoteUrl(q.remoteUrl);
+          if (!remote) throw new ApiProblem(400, 'bad_request', 'Bad request', 'remoteUrl must look like github.com/owner/repo.');
         }
         const sorted = distinctRepositories(await deps.repositories())
           .filter((entry) => wanted === undefined || entry.repo.toLowerCase() === wanted)

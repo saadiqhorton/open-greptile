@@ -203,4 +203,47 @@ describe('comment tools', () => {
     expect(titles.length).toBeGreaterThan(1);
     expect(new Set(comments.map((comment) => comment.id)).size).toBe(comments.length);
   });
+
+  it('FIX-12 carries suggestedCode with the fix when hasSuggestion is true and null otherwise', async () => {
+    const { comments } = await list();
+    expect(byTitle(comments, 'Token leaks into logs')).toMatchObject({ hasSuggestion: true, suggestedCode: 'const token = redact(t);' });
+    expect(byTitle(comments, 'Race')).toMatchObject({ hasSuggestion: true, suggestedCode: 'return 1;' });
+    expect(byTitle(comments, 'Unused import', 'job-9')).toMatchObject({ hasSuggestion: false, suggestedCode: null });
+    expect(byTitle(comments, 'Summary nit')).toMatchObject({ hasSuggestion: false, suggestedCode: null });
+  });
+
+  it('FIX-11 list_merge_request_comments with addressed false returns only the unaddressed comments', async () => {
+    const all = await list();
+    const unaddressed = await list({ addressed: false });
+    expect(unaddressed.comments).toEqual(all.comments.filter((comment) => !comment.addressed));
+    expect(unaddressed.comments.some((comment) => comment.title === 'Race')).toBe(true);
+    expect(unaddressed.comments.some((comment) => comment.title === 'Token leaks into logs')).toBe(false);
+  });
+
+  it('FIX-11 list_merge_request_comments with openGreptileGenerated true and addressed false returns the unaddressed OpenGreptile comments', async () => {
+    const all = await list();
+    const generated = await list({ openGreptileGenerated: true, addressed: false });
+    expect(generated.comments).toEqual(all.comments.filter((comment) => !comment.addressed));
+  });
+
+  it('FIX-13 marks a comment addressed when a later commit touched its file while its thread has no resolved state', async () => {
+    const { comments } = await list();
+    expect(byTitle(comments, 'Unused import', 'job-7')).toMatchObject({ addressed: true, state: null });
+  });
+
+  it('MCP-25 get_merge_request returns the pull request details with reviewAnalysis counts that add up', async () => {
+    const result = (await tool('get_merge_request').handler(pr7)) as {
+      name: string;
+      prNumber: number;
+      title: string;
+      state: string | null;
+      headSha: string | null;
+      comments: PullComment[];
+      reviewAnalysis: { total: number; addressed: number; unaddressed: number; withSuggestions: number };
+    };
+    expect(result).toMatchObject({ name: 'acme/app', prNumber: 7, title: 'Add login', state: 'open', headSha: head });
+    expect(result.reviewAnalysis.total).toBe(result.comments.length);
+    expect(result.reviewAnalysis.addressed + result.reviewAnalysis.unaddressed).toBe(result.reviewAnalysis.total);
+    expect(result.reviewAnalysis.withSuggestions).toBe(result.comments.filter((comment) => !comment.addressed && comment.suggestedCode !== null).length);
+  });
 });

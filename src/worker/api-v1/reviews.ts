@@ -5,6 +5,7 @@ import type { Job, StoredReview } from '../types.ts';
 import { paginate } from './pagination.ts';
 import { ApiProblem } from './problem.ts';
 import type { ApiRoute } from './router.ts';
+import { parseRemoteUrl, repositoryIdFor } from './routes.ts';
 import { createdReviewHeaders, findCreatedReview, findCreatedReviewFindings, listCreatedReviews, retryAfterSince } from './review-create.ts';
 
 // Same key as `runKey` in jobs.ts. Importing jobs.ts would load GitHub, flowcheck and the review
@@ -19,12 +20,16 @@ export type ReviewStatus = (typeof reviewStatuses)[number];
 
 const codeReviewsQuery = z.strictObject({
   status: z.enum(reviewStatuses).optional(),
+  remoteUrl: z.string().min(1).max(2048).optional(),
+  repositoryId: z.string().min(1).max(256).optional(),
   pageSize: z.string().optional(),
   cursor: z.string().max(64).optional(),
 });
 
 const findingsQuery = z.strictObject({
-  reviewId: z.string().min(1).max(256),
+  reviewId: z.string().min(1).max(256).optional(),
+  repositoryId: z.string().min(1).max(256).optional(),
+  mergeRequestKey: z.string().min(1).max(255).optional(),
   pageSize: z.string().optional(),
   cursor: z.string().max(64).optional(),
 });
@@ -76,9 +81,7 @@ function findingsOf(reviewId: string, review: Pick<StoredReview, 'findings' | 'o
   }));
 }
 
-/** A cancelled job is SKIPPED with the reason a created review gives, so clients can tell it apart. */
-const cancellation = (job: Job) => (job.status === 'cancelled' ? { skipReason: 'CANCELLED' as const } : {});
-
+/** API-69: a cancelled job is SKIPPED with CANCELLED; every other review carries null. A filtered job has no reason in the three documented values yet. */
 function listItem(job: Job) {
   const status = reviewStatusOf(job);
   const review = loadReview(runKey(job));
@@ -90,7 +93,7 @@ function listItem(job: Job) {
     number: job.number,
     head: job.head,
     createdAt: job.createdAt,
-    ...cancellation(job),
+    skipReason: job.status === 'cancelled' ? 'CANCELLED' : null,
     confidenceScore: resultOf(status, review)?.confidenceScore ?? null,
   };
 }
@@ -106,10 +109,48 @@ function detailOf(job: Job) {
     number: job.number,
     head: job.head,
     createdAt: job.createdAt,
-    ...cancellation(job),
+    skipReason: job.status === 'cancelled' ? 'CANCELLED' : null,
     result: resultOf(status, review),
     findings: findingsOf(job.id, review),
   };
+}
+
+/**
+ * API-38: the findings of one merge request's reviews, newest review first and each review's
+ * findings in the order it stored them. Jobs and created reviews both count.
+ */
+function mergeRequestFindings(jobs: Job[], repositoryId: string, mergeRequestKey: string) {
+  const runs = [
+    ...jobs
+      .filter((job) => !isCommentReply(job) && repositoryIdFor(job) === repositoryId && String(job.number) === mergeRequestKey)
+      .map((job) => ({ id: job.id, createdAt: job.createdAt, stored: loadReview(runKey(job)) })),
+    ...listCreatedReviews()
+      .filter((review) => review.repositoryId === repositoryId && review.number !== null && String(review.number) === mergeRequestKey)
+      .map((review) => ({ id: review.id, createdAt: Date.parse(review.createdAt), stored: findCreatedReviewFindings(review.id) })),
+  ];
+  return runs
+    .sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id))
+    .flatMap((run) => findingsOf(run.id, run.stored));
+}
+
+/**
+ * API-37 and API-39: a findings request names exactly one selector. A reviewId selects one review;
+ * repositoryId with mergeRequestKey selects a merge request. customRuleId has no data, so it is refused.
+ */
+function findingsSelector(q: FindingsQuery): { reviewId: string } | { repositoryId: string; mergeRequestKey: string } {
+  if (q.reviewId !== undefined) {
+    if (q.repositoryId !== undefined || q.mergeRequestKey !== undefined) {
+      throw new ApiProblem(400, 'bad_request', 'Bad request', 'reviewId cannot be combined with repositoryId or mergeRequestKey.');
+    }
+    return { reviewId: q.reviewId };
+  }
+  if (q.mergeRequestKey !== undefined && q.repositoryId === undefined) {
+    throw new ApiProblem(400, 'bad_request', 'Bad request', 'mergeRequestKey requires repositoryId.');
+  }
+  if (q.repositoryId === undefined || q.mergeRequestKey === undefined) {
+    throw new ApiProblem(400, 'bad_request', 'Bad request', 'Give reviewId, or repositoryId with mergeRequestKey; customRuleId is not supported.');
+  }
+  return { repositoryId: q.repositoryId, mergeRequestKey: q.mergeRequestKey };
 }
 
 /**
@@ -124,19 +165,24 @@ export function reviewRoutes(deps: { jobs: () => Promise<Job[]> }): ApiRoute[] {
       query: codeReviewsQuery,
       handler: async ({ query }) => {
         const q = query as CodeReviewsQuery;
+        // API-32: a remoteUrl that is not a recognised GitHub URL matches nothing, so the page is empty.
+        const remote = q.remoteUrl === undefined ? undefined : parseRemoteUrl(q.remoteUrl);
+        const unrecognisedRemote = q.remoteUrl !== undefined && remote === undefined;
         // Jobs and created reviews share one newest-first list; the id breaks ties so the order is stable across calls.
         const entries = [
-          ...(await deps.jobs()).filter((job) => !isCommentReply(job)).map((job) => ({ id: job.id, createdAt: job.createdAt, status: reviewStatusOf(job), render: () => listItem(job) })),
-          ...listCreatedReviews().map((review) => ({ id: review.id, createdAt: Date.parse(review.createdAt), status: review.status, render: () => review })),
+          ...(await deps.jobs()).filter((job) => !isCommentReply(job)).map((job) => ({ id: job.id, createdAt: job.createdAt, status: reviewStatusOf(job), owner: job.owner, repo: job.repo, repositoryId: repositoryIdFor(job), render: () => listItem(job) })),
+          ...listCreatedReviews().map((review) => ({ id: review.id, createdAt: Date.parse(review.createdAt), status: review.status, owner: review.owner, repo: review.repo, repositoryId: review.repositoryId, render: () => review })),
         ]
           .sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id))
-          .filter((entry) => q.status === undefined || entry.status === q.status);
+          .filter((entry) => q.status === undefined || entry.status === q.status)
+          .filter((entry) => !unrecognisedRemote && (remote === undefined || (entry.owner.toLowerCase() === remote.owner && entry.repo.toLowerCase() === remote.repo)))
+          .filter((entry) => q.repositoryId === undefined || entry.repositoryId === q.repositoryId);
         const page = paginate(entries, {
           pageSize: q.pageSize,
           cursor: q.cursor,
           defaultSize: DEFAULT_PAGE_SIZE,
           max: MAX_PAGE_SIZE,
-          scope: `code-reviews?status=${q.status ?? ''}`,
+          scope: `code-reviews?status=${q.status ?? ''}&remoteUrl=${q.remoteUrl ?? ''}&repositoryId=${q.repositoryId ?? ''}`,
         });
         return { status: 200, body: { items: page.items.map((entry) => entry.render()), nextCursor: page.nextCursor } };
       },
@@ -167,17 +213,29 @@ export function reviewRoutes(deps: { jobs: () => Promise<Job[]> }): ApiRoute[] {
       query: findingsQuery,
       handler: async ({ query }) => {
         const q = query as FindingsQuery;
+        const selector = findingsSelector(q);
+        if ('mergeRequestKey' in selector) {
+          const page = paginate(mergeRequestFindings(await deps.jobs(), selector.repositoryId, selector.mergeRequestKey), {
+            pageSize: q.pageSize,
+            cursor: q.cursor,
+            defaultSize: DEFAULT_PAGE_SIZE,
+            max: MAX_PAGE_SIZE,
+            scope: `findings?repositoryId=${selector.repositoryId}&mergeRequestKey=${selector.mergeRequestKey}`,
+          });
+          return { status: 200, body: { items: page.items, nextCursor: page.nextCursor } };
+        }
+        const reviewId = selector.reviewId;
         // A created review keeps its findings with its record; a job's are in its run's stored review.
-        const created = findCreatedReviewFindings(q.reviewId);
-        const job = created ? undefined : (await deps.jobs()).find((entry) => entry.id === q.reviewId && !isCommentReply(entry));
+        const created = findCreatedReviewFindings(reviewId);
+        const job = created ? undefined : (await deps.jobs()).find((entry) => entry.id === reviewId && !isCommentReply(entry));
         if (!created && !job) throw new ApiProblem(404, 'not_found', 'Not found', 'No code review has this id.');
         const stored = created ?? (job ? loadReview(runKey(job)) : undefined);
-        const page = paginate(findingsOf(q.reviewId, stored), {
+        const page = paginate(findingsOf(reviewId, stored), {
           pageSize: q.pageSize,
           cursor: q.cursor,
           defaultSize: DEFAULT_PAGE_SIZE,
           max: MAX_PAGE_SIZE,
-          scope: `findings?reviewId=${q.reviewId}`,
+          scope: `findings?reviewId=${reviewId}`,
         });
         return { status: 200, body: { items: page.items, nextCursor: page.nextCursor } };
       },

@@ -15,6 +15,7 @@ import { reviewsCommand, findingsCommand } from './cli/reviews.ts';
 import { repositoriesCommand } from './cli/repositories.ts';
 import { rulesCommand } from './cli/rules.ts';
 import { versionCommand } from './cli/version.ts';
+import { installInterruptHandler } from './cli/interrupt.ts';
 
 // Exit codes: 0 = review completed, 1 = review failed or incomplete, 2 = usage error.
 const EXIT_INCOMPLETE = 1;
@@ -54,6 +55,8 @@ const commands: Record<string, CliCommand> = {
   rules: rulesCommand,
   '--version': versionCommand,
 };
+
+installInterruptHandler();
 
 const [command = '', ...commandArgs] = process.argv.slice(2);
 if (Object.hasOwn(commands, command)) {

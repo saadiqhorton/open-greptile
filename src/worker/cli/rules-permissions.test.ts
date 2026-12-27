@@ -73,7 +73,7 @@ it('CLI-65 viewer key lists and gets rules but create update and delete are refu
 
   expect(await rulesCommand(['create', '--body', 'x'], context)).toBe(1);
   expect(await rulesCommand(['update', 'rule-1', '--status', 'INACTIVE'], context)).toBe(1);
-  expect(await rulesCommand(['delete', 'rule-1'], context)).toBe(1);
+  expect(await rulesCommand(['delete', 'rule-1', '--force'], context)).toBe(1);
   expect(seen.slice(2)).toEqual([
     { method: 'POST', pathname: '/v1/custom-rules' },
     { method: 'PATCH', pathname: '/v1/custom-rules/rule-1' },

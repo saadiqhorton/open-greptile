@@ -35,6 +35,7 @@ const mocks = vi.hoisted(() => ({
   flowcheck: vi.fn(),
   eventFor: vi.fn(),
   reviewDefaults: vi.fn((): unknown[] => []),
+  postSkip: vi.fn(),
 }));
 vi.mock('node:fs', () => ({ mkdirSync: vi.fn() }));
 vi.mock('./config.ts', () => ({ dataDir: '/tmp', getProvider: vi.fn() }));
@@ -48,6 +49,7 @@ vi.mock('./github.ts', () => ({
   answerThread: mocks.answerThread,
   reactToPull: vi.fn(async () => {}),
   fetchRepository: mocks.fetch,
+  postSkipComment: mocks.postSkip,
   WorkerError: class extends Error {
     code: string;
     retry: boolean;
@@ -124,12 +126,13 @@ async function repositoryWith(config: unknown) {
 }
 
 /** Runs a queued pull request through the real worker path against a real repository with the given root config. */
-async function processWith(config: unknown, trigger: ReviewTrigger = 'manual') {
+async function processWith(config: unknown, trigger: ReviewTrigger = 'manual', snapshot: Record<string, unknown> = {}) {
   const { directory, head } = await repositoryWith(config);
   mocks.fetch.mockResolvedValue({
     repositoryPath: directory, base: '0'.repeat(40), policyRef: head, head,
     previousDiscussion: { unresolved: [], feedback: [], findings: [], readFailed: false },
     facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Add retries', description: 'Body', draft: false },
+    ...snapshot,
   });
   await processJob({ ...job, head }, trigger);
 }
@@ -215,5 +218,17 @@ describe('automatic review triggers (SET-3, TRIG-1, TRIG-30)', () => {
     await processWith({ autoReview: [] });
     expect(mocks.review).toHaveBeenCalledOnce();
     expect(finishStatuses()).toEqual(['completed']);
+  });
+});
+
+describe('strictness through processJob (OUT-57)', () => {
+
+
+  it('OUT-57 rejects an invalid strictness in the repository config instead of ignoring it', async () => {
+    await processWith({ strictness: 4 }, 'open');
+    expect(mocks.review).not.toHaveBeenCalled();
+    // The faked WorkerError here drops the message; the message itself is asserted on the policy loader.
+    expect(mocks.failureReason).toHaveBeenCalledWith('job', expect.stringContaining('review_failed'));
+    expect(finishStatuses()).not.toContain('completed');
   });
 });

@@ -190,11 +190,20 @@ async function readJSON<T>(repository: Repository, entry: BlobEntry, schema: z.Z
   if (entry.size > 256 * 1024) return undefined;
   const text = await repository.blob(entry);
   if (!text) return undefined;
+  let value: unknown;
   try {
-    return schema.parse(JSON.parse(text));
+    value = JSON.parse(text);
   } catch {
     return undefined;
   }
+  const parsed = schema.safeParse(value);
+  if (parsed.success) return parsed.data;
+  // A strictness outside 1 to 3 is refused aloud (OUT-57). Any other schema problem still only drops the file, so a
+  // typo elsewhere does not stop reviews.
+  if (parsed.error.issues.some((issue) => issue.path.includes("strictness"))) {
+    throw new Error("Review settings are invalid: strictness must be 1, 2 or 3.");
+  }
+  return undefined;
 }
 
 /** Root-anchored .agents/skills and .claude/skills patterns for each skill a skills-lock.json lists. */
