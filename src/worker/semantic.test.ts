@@ -28,6 +28,7 @@ vi.mock('./github.ts', () => ({
 vi.mock('./store.ts', () => ({
   getKnowledge: () => undefined,
   reviewFeedback: () => [],
+  takeReviewInstructions: () => undefined,
   listFeedbackVotes: () => [],
   settingsFor: () => ({}),
   reviewDefaults: () => [],

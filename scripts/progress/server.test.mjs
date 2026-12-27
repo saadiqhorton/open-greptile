@@ -67,3 +67,18 @@ describe('curated recording byte ranges', () => {
     expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes);
   });
 });
+
+describe('curated proof manifest', () => {
+  it('lists the analytics and repositories walkthroughs by id, unavailable until recorded', async () => {
+    const response = await fetch(`${new URL(url).origin}/api/proofs`);
+    expect(response.status).toBe(200);
+    const manifest = await response.json();
+    const ids = manifest.assets.map(asset => asset.id);
+    expect(ids).toEqual(['review', 'settings', 'flowcheck', 'api', 'cli', 'analytics', 'repositories']);
+    expect(manifest.summary.total).toBe(7);
+    const byId = Object.fromEntries(manifest.assets.map(asset => [asset.id, asset]));
+    expect(byId.review.available).toBe(true);
+    expect(byId.analytics.available).toBe(false);
+    expect(byId.repositories.available).toBe(false);
+  });
+});

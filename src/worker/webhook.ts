@@ -171,6 +171,8 @@ export async function receiveWebhook(input: {
   allowedInstallationId: number;
   /** Records that a pull request event, not a person, asked for the review of this head. */
   onReviewEvent?: (event: { owner: string; repo: string; number: number; head: string; trigger: 'open' | 'push' }) => void;
+  /** Records the instructions a person gave with an @-mention (`@bot review this RFC`) for the head they were given on. */
+  onReviewInstructions?: (request: { owner: string; repo: string; number: number; head: string; instructions: string }) => void;
 }) {
   if (input.bytes.length > maxWebhookBytes) return { status: 413 as const };
   if (!signatureValid(input.bytes, input.signature, input.secret)) return { status: 401 as const };
@@ -198,7 +200,7 @@ export async function receiveWebhook(input: {
         commentId: command.commentId,
       });
     }
-    if (command?.command === 'review') await reviewOnMention(command);
+    if (command?.command === 'review') await reviewOnMention(command, input.onReviewInstructions);
     return { status: 204 as const };
   }
   if (input.event === 'pull_request') {
@@ -249,10 +251,19 @@ export async function receiveWebhook(input: {
  * skipped for that head is rerun; otherwise a fresh review is enqueued. The trusted-author check is in projectIssueComment. A problem only
  * logs: the webhook still acknowledges.
  */
-async function reviewOnMention(command: IssueCommentCommand) {
+async function reviewOnMention(
+  command: IssueCommentCommand,
+  onReviewInstructions?: (request: { owner: string; repo: string; number: number; head: string; instructions: string }) => void,
+) {
   try {
     const current = await currentPullLifecycle(command.installationId, command.owner, command.repo, command.number);
     if (current.state !== 'open') return;
+    // The text after the keyword is stored for the review of this head only; comment text never reaches Convex.
+    // A bare mention passes an empty string, which clears instructions an earlier mention left unread.
+    onReviewInstructions?.({
+      owner: command.owner, repo: command.repo, number: command.number,
+      head: current.headSha, instructions: command.instructions ?? '',
+    });
     // The coordinator keeps one job per head, so enqueueing a processed head does nothing: rerun it instead.
     const processed = (await listJobs()).find((job) => job.repositoryId === command.repositoryId &&
       job.number === command.number && job.head === current.headSha && job.commentId === undefined &&

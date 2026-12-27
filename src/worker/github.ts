@@ -15,9 +15,9 @@ import type { Job, PriorDiscussion, PriorFinding, PullRequestComment, StoredRevi
 import { answerReviewQuestion, type Provider } from '../review/index.ts';
 import {
   defaultSummarySettings, githubText, mergeDescription, publicBadgeUrl, renderDescriptionBlock,
-  renderFindingComment, renderSummary, type SummarySettings, unescapeGithubText,
+  renderFindingComment, renderSummary, scoreVerdict, type SummarySettings, unescapeGithubText,
 } from '../review/summary.ts';
-import { applyAutoApproval, decideAutoApproval, readPull, type AutoApproveClient, type PullResponse, type ReviewRecord } from './auto-approve.ts';
+import { applyAutoApproval, decideAutoApproval, readPull, type AutoApprovalInput, type AutoApproveClient, type PullResponse, type ReviewRecord } from './auto-approve.ts';
 
 const git = promisify(execFile);
 const fullSha = /^[a-f0-9]{40}$/i;
@@ -829,23 +829,28 @@ export interface ReviewCheckFacts {
   summary: string;
 }
 
-export function reviewCheckFacts(review: Pick<StoredReview, 'verdict' | 'findings' | 'outsideDiff'> & Partial<Pick<StoredReview, 'confidence' | 'summarySettings'>>): ReviewCheckFacts {
+/** What a check run reads: the verdict, its findings, and the confidence score when the review has one. */
+export type ReviewCheckInput = Pick<StoredReview, 'verdict' | 'findings' | 'outsideDiff'> & Partial<Pick<StoredReview, 'confidence' | 'summarySettings'>>;
+
+export function reviewCheckFacts(review: ReviewCheckInput): ReviewCheckFacts {
   const all = [...review.findings, ...review.outsideDiff];
   const highest = [...all].sort((a, b) => severityRank[a.severity] - severityRank[b.severity])[0]?.severity;
-  // A clean verdict still fails when the repository requires a higher confidence score (OUT-37).
+  // A clean or incomplete verdict still fails when the repository requires a higher confidence score (OUT-37).
   const required = review.summarySettings?.requiredConfidenceScore ?? 0;
-  if (review.verdict === 'clean' && review.confidence !== undefined && review.confidence < required) {
+  if ((review.verdict === 'clean' || review.verdict === 'incomplete') && review.confidence !== undefined && review.confidence < required) {
     return {
       conclusion: 'failure',
       title: `OpenGreptile: confidence ${review.confidence}/5 is below the required ${required}/5`,
-      summary: 'No actionable regressions were found, but this repository requires a higher confidence score to pass.',
+      summary: review.verdict === 'clean'
+        ? 'No actionable regressions were found, but this repository requires a higher confidence score to pass.'
+        : 'Not every changed file could be reviewed, and this repository requires a higher confidence score to pass.',
     };
   }
   if (review.verdict === 'clean') {
     return {
       conclusion: 'success',
       title: 'OpenGreptile: no actionable findings',
-      summary: 'This revision was reviewed and no actionable regressions were found.',
+      summary: `This revision was reviewed and no actionable regressions were found.${review.confidence === undefined ? '' : ` Confidence ${review.confidence}/5: ${scoreVerdict(review.confidence)}.`}`,
     };
   }
   if (review.verdict === 'incomplete') {
@@ -889,7 +894,7 @@ async function existingReviewCheck(client: CheckClient, job: Job) {
 export async function upsertReviewCheck(
   client: CheckClient,
   job: Job,
-  review: Pick<StoredReview, 'verdict' | 'findings' | 'outsideDiff'>,
+  review: ReviewCheckInput,
 ) {
   const facts = reviewCheckFacts(review);
   const details = process.env.PUBLIC_URL
@@ -927,7 +932,7 @@ export async function supersedeReviewCheck(client: CheckClient, job: Job) {
 }
 
 /** Live-mode wrapper: a check-run failure must never fail the review itself. */
-export async function reportReviewCheck(job: Job, review: Pick<StoredReview, 'verdict' | 'findings' | 'outsideDiff'>) {
+export async function reportReviewCheck(job: Job, review: ReviewCheckInput) {
   try {
     const { octokit } = await connection(job);
     const { checks } = publishClient(octokit);
@@ -1021,8 +1026,18 @@ export async function postSkipComment(job: Job, reason: string) {
   }
 }
 
-/** Approves a clean review when its trusted policy enables it. A GitHub failure only logs: the review stands. */
-export async function autoApproveReview(job: Job, review: StoredReview) {
+/**
+ * Settles the bot's approval for an automatic run (APPR-6, APPR-8). The decision uses the
+ * loaded regular review filter. A run with no review (a skip) passes no policy, so the
+ * decision withholds and dismisses any earlier bot approval. A GitHub failure only logs:
+ * the review stands.
+ */
+export async function autoApproveReview(
+  job: Job,
+  review: AutoApprovalInput['review'] | undefined,
+  policy: AutoApprovalInput['policy'],
+  reviewFilter: AutoApprovalInput['reviewFilter'],
+) {
   try {
     const { octokit } = await connection(job);
     const client: AutoApproveClient = {
@@ -1032,12 +1047,17 @@ export async function autoApproveReview(job: Job, review: StoredReview) {
       dismissReview: (query) => octokit.rest.pulls.dismissReview(query),
     };
     const pull = await readPull(client, job);
-    // Filtered pull requests never reach a review, so there is no filter left to apply here.
-    await applyAutoApproval(client, job, decideAutoApproval({ policy: review.autoApprove, review, reviewedHead: job.head, pull, reviewFilter: () => undefined }));
+    // Without a review the decision withholds on `disabled` before it reads this placeholder.
+    const decision = review
+      ? decideAutoApproval({ policy, review, reviewedHead: job.head, pull, reviewFilter })
+      : decideAutoApproval({ policy: undefined, review: noReview, reviewedHead: job.head, pull, reviewFilter });
+    await applyAutoApproval(client, job, decision);
   } catch (error) {
     console.warn(`Auto-approval for ${job.owner}/${job.repo}#${job.number} failed; the review is unaffected: ${redact(errorDetail(error))}`);
   }
 }
+
+const noReview = { verdict: 'incomplete', findings: [], outsideDiff: [] } as unknown as AutoApprovalInput['review'];
 
 /** Reactions mark a review's progress on the PR. They are optional: a failure only logs and never changes the review. */
 export async function reactToPull(job: Job, content: 'eyes' | '+1' | 'confused') {

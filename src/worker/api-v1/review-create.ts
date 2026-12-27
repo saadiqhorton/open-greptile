@@ -69,6 +69,7 @@ const diffText = z
   .min(1)
   .refine((text) => Buffer.byteLength(text, 'utf8') <= maxDiffBytes, `must be at most ${maxDiffBytes} UTF-8 bytes`);
 const commitKeyList = z.array(commitKey).min(1).max(maxDiffCommitKeys);
+const fullCommitId = /^[0-9a-f]{40}$/;
 
 /** Fields every changeType shares. post: true is refused for every type (API-61 is not implemented). */
 const sharedFields = {
@@ -194,7 +195,7 @@ function startReview(record: CreatedReviewRecord, controller: AbortController, d
       // A DIFF review reviews the diff applied to the base commit, so its head is the commit that results.
       const diffHead = diff === null ? commits.head : await deps.applyDiff({ repositoryPath: commits.repositoryPath, base: commits.base, diff, signal });
       if (signal.aborted) return;
-      settle({ status: 'REVIEWING_FILES' });
+      settle({ status: 'REVIEWING_FILES', headSha: diffHead });
       const result = await deps.review({
         owner: record.owner,
         repo: record.repo,
@@ -205,7 +206,7 @@ function startReview(record: CreatedReviewRecord, controller: AbortController, d
         signal,
       });
       if (signal.aborted) return;
-      settle({ status: 'COMPLETED', summary: result.summary });
+      settle({ status: 'COMPLETED', summary: result.summary, confidence: result.confidence, findings: result.findings, outsideDiff: result.outsideDiff });
     } catch (error) {
       if (signal.aborted) return;
       console.error(`Review ${record.id} failed:`, error);
@@ -223,6 +224,10 @@ export function viewCreatedReview(record: CreatedReviewRecord) {
     status: record.status,
     changeType: record.changeType,
     repositoryId: record.repositoryId,
+    owner: record.owner,
+    repo: record.repo,
+    number: record.mergeRequestKey === null ? null : Number(record.mergeRequestKey),
+    head: record.headSha,
     baseCommitKey: record.baseCommitKey,
     headCommitKey: record.headCommitKey,
     sourceBranch: record.sourceBranch,
@@ -231,7 +236,8 @@ export function viewCreatedReview(record: CreatedReviewRecord) {
     tier: 'BASE' as const,
     post: false as const,
     skipReason: record.skipReason,
-    result: record.summary === null ? null : { body: record.summary },
+    confidenceScore: record.confidence,
+    result: record.summary === null ? null : { body: record.summary, ...(record.confidence == null ? {} : { confidenceScore: record.confidence }) },
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   };
@@ -241,6 +247,12 @@ export function viewCreatedReview(record: CreatedReviewRecord) {
 export function findCreatedReview(id: string) {
   const record = findCreatedReviewRecord(id);
   return record ? viewCreatedReview(record) : undefined;
+}
+
+/** The findings a created review stored, or undefined when no created review has this id. */
+export function findCreatedReviewFindings(id: string) {
+  const record = findCreatedReviewRecord(id);
+  return record ? { findings: record.findings, outsideDiff: record.outsideDiff } : undefined;
 }
 
 /** Every created review, newest first. */
@@ -340,6 +352,11 @@ export function reviewCreateRoutes(deps: ReviewCreateDeps): ApiRoute[] {
           status: 'PENDING',
           skipReason: null,
           summary: null,
+          // The head is known now for a pull request and a full-id COMMITS review; a DIFF's head is the commit its diff makes.
+          headSha: pull?.headSha ?? (input.changeType === 'COMMITS' && fullCommitId.test(range.headCommitKey) ? range.headCommitKey : null),
+          confidence: null,
+          findings: [],
+          outsideDiff: [],
           createdAt,
           updatedAt: createdAt,
         };

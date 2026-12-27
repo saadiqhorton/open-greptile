@@ -51,6 +51,7 @@ vi.mock('./github.ts', async (importOriginal) => ({
 vi.mock('./store.ts', () => ({
   getKnowledge: () => undefined,
   reviewFeedback: () => [],
+  takeReviewInstructions: () => undefined,
   listFeedbackVotes: mocks.listFeedbackVotes,
   settingsFor: mocks.settings,
   reviewDefaults: mocks.reviewDefaults,

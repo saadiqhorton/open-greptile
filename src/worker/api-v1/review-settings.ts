@@ -71,10 +71,18 @@ export function readReviewSettings(target: ReviewSettingsTarget): { own: Json; e
 
 /**
  * Applies an RFC 7396 merge patch to the target's own settings. The merged result must satisfy
- * reviewSettingsSchema and the patch may not name any key the schema does not define.
+ * reviewSettingsSchema and the patch may not name any key the schema does not define. `enabled` can be
+ * set but never cleared, and a disabled repository cannot be turned back on through the API (TRIG-30).
  */
 export function applyReviewSettingsPatch(target: ReviewSettingsTarget, patch: Json): ReviewSettings {
-  const merged = mergePatch(readReviewSettings(target).own, patch);
+  if (patch.enabled === null) {
+    throw new ApiProblem(400, 'bad_request', 'Invalid review settings', 'enabled: must be true or false; it cannot be cleared.');
+  }
+  const current = readReviewSettings(target);
+  if (target.kind === 'REPOSITORY' && patch.enabled === true && current.effective.enabled === false) {
+    throw new ApiProblem(400, 'bad_request', 'Repository disabled', 'This repository is disabled; its reviews cannot be turned on through the API. Enable it in the dashboard.');
+  }
+  const merged = mergePatch(current.own, patch);
   const parsed = reviewSettingsSchema.safeParse(merged);
   if (!parsed.success) {
     const detail = parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ');

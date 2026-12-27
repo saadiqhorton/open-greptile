@@ -59,6 +59,7 @@ function rangeFor(filters: AnalyticsFilters, today: Date): { from?: string; to?:
 function searchFor(filters: AnalyticsFilters, today: Date): string {
   const params = new URLSearchParams();
   const range = rangeFor(filters, today);
+  if (filters.period === "all") params.set("all", "true");
   if (range.from) params.set("from", range.from);
   if (range.to) params.set("to", range.to);
   if (filters.repositories.length) params.set("repository", filters.repositories.join(","));

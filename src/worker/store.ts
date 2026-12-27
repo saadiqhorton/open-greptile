@@ -61,6 +61,8 @@ function db() {
   CREATE TABLE IF NOT EXISTS review_pulls (id TEXT PRIMARY KEY, repo TEXT NOT NULL, number INTEGER NOT NULL);
   -- What a webhook event asked for, until the worker claims that head.
   CREATE TABLE IF NOT EXISTS review_triggers (head_key TEXT PRIMARY KEY, trigger TEXT NOT NULL);
+  -- What a person asked the bot to review on a head (@bot review this RFC), until that head's review claims it.
+  CREATE TABLE IF NOT EXISTS review_instructions (head_key TEXT PRIMARY KEY, instructions TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS worker_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `);
   // A preferences table created before the `manual` flag lacks the column, and
@@ -103,6 +105,18 @@ export function saveReviewTrigger(pull: PullHead & { trigger: 'open' | 'push' })
 export function takeReviewTrigger(pull: PullHead): 'open' | 'push' | undefined {
   const row = db().prepare('DELETE FROM review_triggers WHERE head_key = ? RETURNING trigger').get(headKey(pull));
   return row?.trigger === 'open' || row?.trigger === 'push' ? row.trigger : undefined;
+}
+
+/** Worker-local only: the text is never written to Convex. A later mention of the same head replaces it. */
+export function saveReviewInstructions(pull: PullHead & { instructions: string }): void {
+  if (!pull.instructions) db().prepare('DELETE FROM review_instructions WHERE head_key = ?').run(headKey(pull));
+  else db().prepare('INSERT OR REPLACE INTO review_instructions (head_key, instructions) VALUES (?, ?)').run(headKey(pull), pull.instructions);
+}
+
+/** Read once, by the review of that head; a rerun after it starts without the instructions unless asked again. */
+export function takeReviewInstructions(pull: PullHead): string | undefined {
+  const row = db().prepare('DELETE FROM review_instructions WHERE head_key = ? RETURNING instructions').get(headKey(pull));
+  return typeof row?.instructions === 'string' ? row.instructions : undefined;
 }
 
 /** Stored reviews of a pull request other than `id`; the caller adds the review it is about to save. */

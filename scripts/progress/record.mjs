@@ -268,6 +268,35 @@ const scenes = {
       model.close();
     }
   },
+
+  async analytics(page, base) {
+    await page.goto(`${base}/?page=analytics`);
+    await page.getByRole('table', { name: 'Findings in the selected period' }).waitFor();
+    await caption(page, 'New in this PR: Analytics over the reviews the worker stored (demo data)');
+    await choose(page, page.getByRole('combobox', { name: /^Time period/ }), 'all');
+    await caption(page, 'Filter by period, repository, author and severity', 1800);
+    const repositories = page.locator('details.analytics-multi', { has: page.locator('.analytics-multi-label', { hasText: /^Repository$/ }) });
+    await click(page, repositories.locator('summary'));
+    await caption(page, 'Repository is multi-select: tick one or more repositories', 1500);
+    await click(page, repositories.getByRole('group', { name: 'Repository', exact: true }).getByRole('checkbox').first());
+    await page.waitForTimeout(1200);
+    await caption(page, 'Findings table: every finding in the selected period, with its pull request', 3000);
+    await type(page, page.getByLabel('Search findings'), 'rate');
+    await caption(page, 'Search narrows the table as you type', 1500);
+    await click(page, page.getByRole('button', { name: 'Export CSV', exact: true }));
+    await caption(page, 'Export CSV downloads the findings in view', 2500);
+  },
+
+  async repositories(page, base) {
+    await page.goto(`${base}/?page=repositories`);
+    await page.getByRole('heading', { name: 'Repositories', exact: true, level: 1 }).waitFor();
+    await caption(page, 'New in this PR: enable or disable review per repository');
+    await click(page, page.getByRole('button', { name: /^Disable / }).first());
+    await caption(page, 'A disabled repository is not reviewed until it is enabled again', 2500);
+    await click(page, page.getByRole('button', { name: 'Enable all', exact: true }));
+    await caption(page, 'Enable all restores review for every repository', 2500);
+    await page.waitForTimeout(1500);
+  },
 };
 
 await mkdir(out, { recursive: true });

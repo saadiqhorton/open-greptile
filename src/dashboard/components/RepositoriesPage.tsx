@@ -3,9 +3,9 @@ import { errorMessage, request, update } from "../api";
 import type { RepositorySettings, Settings } from "../api";
 import "../repositories.css";
 
-/** A repository is enabled unless its review settings turn reviews off. */
-export function isRepositoryEnabled(repository: RepositorySettings) {
-  return repository.review?.enabled !== false;
+/** A repository is enabled unless its own review settings, or the organization defaults it inherits, turn reviews off. */
+export function isRepositoryEnabled(repository: RepositorySettings, organizationReview: Settings["organizationReview"]) {
+  return (repository.review?.enabled ?? organizationReview?.enabled) !== false;
 }
 
 function keyOf(repository: RepositorySettings) {
@@ -18,6 +18,7 @@ function keyOf(repository: RepositorySettings) {
  */
 export function RepositoriesPage() {
   const [repositories, setRepositories] = useState<RepositorySettings[]>();
+  const [organizationReview, setOrganizationReview] = useState<Settings["organizationReview"]>();
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -26,6 +27,7 @@ export function RepositoriesPage() {
   const load = useCallback(async (signal?: AbortSignal) => {
     const settings = await request<Settings>("/api/settings", { signal });
     setRepositories(settings.repositories);
+    setOrganizationReview(settings.organizationReview);
   }, []);
 
   useEffect(() => {
@@ -68,7 +70,7 @@ export function RepositoriesPage() {
 
   const all = repositories ?? [];
   const selectedRepositories = all.filter((repository) => selected.includes(keyOf(repository)));
-  const disabledRepositories = all.filter((repository) => !isRepositoryEnabled(repository));
+  const disabledRepositories = all.filter((repository) => !isRepositoryEnabled(repository, organizationReview));
 
   return (
     <section className="repositories-page" aria-labelledby="repositories-heading">
@@ -100,7 +102,7 @@ export function RepositoriesPage() {
           <tbody>
             {all.map((repository) => {
               const key = keyOf(repository);
-              const enabled = isRepositoryEnabled(repository);
+              const enabled = isRepositoryEnabled(repository, organizationReview);
               return (
                 <tr key={key}>
                   <td><input type="checkbox" aria-label={`Select ${key}`} disabled={busy} checked={selected.includes(key)} onChange={() => toggleSelected(key)} /></td>

@@ -17,7 +17,7 @@ import {
   clearFailureReason, deletePreference, deleteRepositoryData, getKnowledge, getOverview, getWorkerSetting, listFindingStates,
   listPreferences, loadBadge, loadFailureReason, loadFilterReason, isDurablePreview, loadReview, savePreferences, saveSettings,
   setKnowledge, setWorkerSetting, settingsFor, organizationReviewSettings, reviewDefaults, saveOrganizationReviewSettings,
-  saveReviewTrigger,
+  saveReviewTrigger, saveReviewInstructions,
 } from './store.ts';
 import { reviewFiles } from './review-files.ts';
 import { projectClosedStatus, projectOpenStatus, receiveWebhook } from './webhook.ts';
@@ -52,6 +52,7 @@ import { createApiKey, listApiKeys, revokeApiKey } from './api-v1/keys.ts';
 import { ruleRoutes } from './api-v1/rules.ts';
 import { handleMcpHttp } from './mcp-server.ts';
 import { catalogTools } from './mcp-tools/catalog.ts';
+import { analyticsTools } from './mcp-tools/analytics.ts';
 import { reviewTools } from './mcp-tools/reviews.ts';
 import type { McpDeps } from './mcp-tools/types.ts';
 
@@ -192,7 +193,7 @@ const v1Routes = [
 
 /** The `/mcp` tools read the same repository and job lists as `/v1`. */
 const mcpDeps: McpDeps = { repositories: apiRepositories, jobs: history };
-const mcpTools = [...reviewTools(mcpDeps), ...catalogTools(mcpDeps), ...settingsTools(mcpDeps)];
+const mcpTools = [...reviewTools(mcpDeps), ...catalogTools(mcpDeps), ...settingsTools(mcpDeps), ...analyticsTools(mcpDeps)];
 
 function getRepo(repositories: Array<{ owner: string; repo: string }>, owner: string, repo: string) {
   const match = repositories.find((entry) => repoKey(entry.owner, entry.repo) === repoKey(owner, repo));
@@ -642,6 +643,7 @@ async function webhook(req: IncomingMessage, res: ServerResponse) {
     secret,
     allowedInstallationId: github.data.installationId,
     onReviewEvent: saveReviewTrigger,
+    onReviewInstructions: saveReviewInstructions,
   });
   if ('accessChanged' in outcome) forgetInstalledRepositories();
   if (outcome.status === 204) {

@@ -5,7 +5,7 @@ import type { Job, StoredReview } from '../types.ts';
 import { paginate } from './pagination.ts';
 import { ApiProblem } from './problem.ts';
 import type { ApiRoute } from './router.ts';
-import { createdReviewHeaders, findCreatedReview, listCreatedReviews, retryAfterSince } from './review-create.ts';
+import { createdReviewHeaders, findCreatedReview, findCreatedReviewFindings, listCreatedReviews, retryAfterSince } from './review-create.ts';
 
 // Same key as `runKey` in jobs.ts. Importing jobs.ts would load GitHub, flowcheck and the review
 // engine, so the format is copied here; keep the two in step.
@@ -35,17 +35,25 @@ type FindingsQuery = z.infer<typeof findingsQuery>;
 /**
  * Worker job status to the documented review status. A running job has no stage on the job
  * record, so every running job reports REVIEWING_FILES and GENERATING_SUMMARY is never produced.
- * `cancelled` and `superseded` have no documented equivalent and report null.
+ * `cancelled` and `superseded` never ran to completion, so they report SKIPPED; a retry waits to run again.
  */
 function reviewStatusOf(job: Job): ReviewStatus | null {
   switch (job.status) {
     case 'queued': return 'PENDING';
+    case 'retry': return 'PENDING';
     case 'running': return 'REVIEWING_FILES';
     case 'completed': return 'COMPLETED';
     case 'failed': return 'FAILED';
     case 'filtered': return 'SKIPPED';
+    case 'cancelled':
+    case 'superseded': return 'SKIPPED';
     default: return null;
   }
+}
+
+/** A comment-reply job answers in its thread and never starts a review, so it is not a review. */
+function isCommentReply(job: Job): boolean {
+  return job.commentId !== undefined;
 }
 
 /** `result` is present only on a completed review; `body` is the summary and the score is 0-5 or null. */
@@ -55,7 +63,7 @@ function resultOf(status: ReviewStatus | null, review: StoredReview | undefined)
 }
 
 /** Inline findings, then the ones outside the diff, in the order the review stored them. */
-function findingsOf(reviewId: string, review: StoredReview | undefined) {
+function findingsOf(reviewId: string, review: Pick<StoredReview, 'findings' | 'outsideDiff'> | undefined) {
   if (!review) return [];
   return [...review.findings, ...review.outsideDiff].map((finding) => ({
     reviewId,
@@ -113,7 +121,7 @@ export function reviewRoutes(deps: { jobs: () => Promise<Job[]> }): ApiRoute[] {
         const q = query as CodeReviewsQuery;
         // Jobs and created reviews share one newest-first list; the id breaks ties so the order is stable across calls.
         const entries = [
-          ...(await deps.jobs()).map((job) => ({ id: job.id, createdAt: job.createdAt, status: reviewStatusOf(job), render: () => listItem(job) })),
+          ...(await deps.jobs()).filter((job) => !isCommentReply(job)).map((job) => ({ id: job.id, createdAt: job.createdAt, status: reviewStatusOf(job), render: () => listItem(job) })),
           ...listCreatedReviews().map((review) => ({ id: review.id, createdAt: Date.parse(review.createdAt), status: review.status, render: () => review })),
         ]
           .sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id))
@@ -135,7 +143,7 @@ export function reviewRoutes(deps: { jobs: () => Promise<Job[]> }): ApiRoute[] {
         // Created reviews answer with Retry-After while they run, so clients poll at the documented interval.
         const created = findCreatedReview(params.id);
         if (created) return { status: 200, body: created, headers: createdReviewHeaders(params.id) };
-        const job = (await deps.jobs()).find((entry) => entry.id === params.id);
+        const job = (await deps.jobs()).find((entry) => entry.id === params.id && !isCommentReply(entry));
         if (!job) throw new ApiProblem(404, 'not_found', 'Not found', 'No code review has this id.');
         // API-67: a job still queued or running answers with the same Retry-After a created review does.
         const status = reviewStatusOf(job);
@@ -151,14 +159,17 @@ export function reviewRoutes(deps: { jobs: () => Promise<Job[]> }): ApiRoute[] {
       query: findingsQuery,
       handler: async ({ query }) => {
         const q = query as FindingsQuery;
-        const job = (await deps.jobs()).find((entry) => entry.id === q.reviewId);
-        if (!job) throw new ApiProblem(404, 'not_found', 'Not found', 'No code review has this id.');
-        const page = paginate(findingsOf(job.id, loadReview(runKey(job))), {
+        // A created review keeps its findings with its record; a job's are in its run's stored review.
+        const created = findCreatedReviewFindings(q.reviewId);
+        const job = created ? undefined : (await deps.jobs()).find((entry) => entry.id === q.reviewId && !isCommentReply(entry));
+        if (!created && !job) throw new ApiProblem(404, 'not_found', 'Not found', 'No code review has this id.');
+        const stored = created ?? (job ? loadReview(runKey(job)) : undefined);
+        const page = paginate(findingsOf(q.reviewId, stored), {
           pageSize: q.pageSize,
           cursor: q.cursor,
           defaultSize: DEFAULT_PAGE_SIZE,
           max: MAX_PAGE_SIZE,
-          scope: `findings?reviewId=${job.id}`,
+          scope: `findings?reviewId=${q.reviewId}`,
         });
         return { status: 200, body: { items: page.items, nextCursor: page.nextCursor } };
       },

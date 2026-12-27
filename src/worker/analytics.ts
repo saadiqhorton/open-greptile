@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { AnalyticsReport, BugRow, FindingStatus } from './analytics-types.ts';
 import { normalizeSeverity, severities, type Severity } from '../review/severity.ts';
-import { listFindingStates, loadReview } from './store.ts';
+import { listFeedbackVotes, listFindingStates, loadReview } from './store.ts';
 import { repoKey, type Job } from './types.ts';
 import type { ReviewResult } from '../review/types.ts';
 
@@ -25,6 +25,8 @@ const filterList = z.string().transform((value) => value.split(',')).pipe(z.arra
 const analyticsQuery = z.strictObject({
   from: z.string().refine(isCalendarDate, 'Must be a YYYY-MM-DD date').optional(),
   to: z.string().refine(isCalendarDate, 'Must be a YYYY-MM-DD date').optional(),
+  /** `all=true` starts the range at the earliest job instead of the 30-day default. */
+  all: z.literal('true').optional(),
   repository: filterList.optional(),
   author: filterList.optional(),
   severity: z.enum(severities).optional(),
@@ -40,6 +42,13 @@ export type ReviewLoader = (job: Job) => Pick<ReviewResult, 'findings' | 'outsid
 const storedReview: ReviewLoader = (job) => loadReview(reviewKey(job));
 
 const utcDay = (value: number | string) => new Date(value).toISOString().slice(0, 10);
+
+/** The day of the earliest job, or `to` when there are no jobs, so an all-time range never starts after its end. */
+function earliestDay(jobs: Job[], to: string): string {
+  if (jobs.length === 0) return to;
+  const earliest = utcDay(Math.min(...jobs.map((job) => job.createdAt)));
+  return earliest > to ? to : earliest;
+}
 
 /** What the stored finding states say about one posted finding, keyed by pull request, path and title. */
 interface Mark { status: FindingStatus; security: boolean }
@@ -100,7 +109,7 @@ function findingsOf(job: Job, load: ReviewLoader, marks: Map<string, Mark>): Fla
 export function analyticsReport(jobs: Job[], query: Record<string, string | undefined>, now: Date = new Date(), load: ReviewLoader = storedReview): AnalyticsReport {
   const parsed: ParsedQuery = analyticsQuery.parse(query);
   const to = parsed.to ?? utcDay(now.getTime());
-  const from = parsed.from ?? utcDay(Date.parse(`${to}T00:00:00Z`) - 29 * DAY_MS);
+  const from = parsed.from ?? (parsed.all ? earliestDay(jobs, to) : utcDay(Date.parse(`${to}T00:00:00Z`) - 29 * DAY_MS));
   if (from > to) throw new RangeError('from must not be after to');
 
   const repositoryFilter = parsed.repository && new Set(parsed.repository.map((value) => value.trim().toLowerCase()));
@@ -131,19 +140,22 @@ export function analyticsReport(jobs: Job[], query: Record<string, string | unde
   let tracked = 0;
   let addressed = 0;
   for (const repository of new Set(scoped.map(jobRepository))) {
+    const [owner = '', repo = ''] = repository.split('/');
+    const liked = new Set(listFeedbackVotes(owner, repo).filter((vote) => vote.up > vote.down).map((vote) => vote.url));
     for (const row of listFindingStates(repository)) {
+      // Addressed by a follow-up change (the thread was resolved, or its line changed) or by positive feedback.
+      const isAddressed = row.state === 'addressed' || row.state === 'outdated' || (row.state === 'open' && liked.has(row.url));
       const match = /github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/i.exec(row.url);
       if (!match) continue;
       const repo = repoKey(match[1]!, match[2]!);
       const number = Number(match[3]);
       const mark = markKey(repo, number, row.path, row.title);
       // Rows arrive newest first, so the first one seen for a finding is its latest state.
-      if (!marks.has(mark)) marks.set(mark, { status: row.state === 'addressed' ? 'addressed' : 'open', security: row.category?.trim().toLowerCase() === 'security' });
+      if (!marks.has(mark)) marks.set(mark, { status: isAddressed ? 'addressed' : 'open', security: row.category?.trim().toLowerCase() === 'security' });
 
       const endDate = endedDay.get(pullKey(repo, number));
       if (endDate === undefined) continue;
       if (parsed.severity !== undefined && normalizeSeverity(row.severity) !== parsed.severity) continue;
-      const isAddressed = row.state === 'addressed';
       tracked++;
       if (isAddressed) addressed++;
       const day = addressedByDay.get(endDate)!;

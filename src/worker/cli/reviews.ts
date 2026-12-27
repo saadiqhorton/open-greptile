@@ -5,9 +5,9 @@ import type { CliCommand, CliContext } from './context.ts';
 const reviewStatuses = ['PENDING', 'REVIEWING_FILES', 'GENERATING_SUMMARY', 'COMPLETED', 'FAILED', 'SKIPPED'];
 const pageLimit = 100;
 
-type ReviewDetail = { id: string; status: string; owner: string; repo: string; number: number; head: string; result: { confidenceScore: number | null } | null };
+type ReviewDetail = { id: string; status: string; owner: string; repo: string; number: number | null; head: string | null; result: { confidenceScore: number | null } | null };
 type RepositoryView = { fullName: string };
-export type Review = { id: string; status: string; owner: string; repo: string; number: number; head: string; createdAt: string; confidenceScore: number | null };
+export type Review = { id: string; status: string; owner: string; repo: string; number: number | null; head: string | null; createdAt: string; confidenceScore: number | null };
 type Page<T> = { items: T[]; nextCursor: string | null };
 type Collected<T> = { ok: true; items: T[]; nextCursor: string | null } | { ok: false; message: string };
 
@@ -57,7 +57,8 @@ async function reviewGet(argv: string[], context: CliContext): Promise<number> {
   // The detail endpoint's documented shape; the body is trusted only after the 200 status above.
   const review = result.body as ReviewDetail;
   context.stdout(`Review ${review.id}: ${review.status}\n`);
-  context.stdout(`Pull request: ${review.owner}/${review.repo}#${review.number} at ${review.head}\n`);
+  // A commit review has no pull request number; its head is null until the review checks the commit out.
+  context.stdout(`${review.number === null ? 'Commit' : 'Pull request'}: ${review.owner}/${review.repo}${review.number === null ? '' : `#${review.number}`} at ${review.head ?? '-'}\n`);
   if (review.result) context.stdout(`Confidence: ${review.result.confidenceScore ?? '-'}\n`);
   return 0;
 }
@@ -98,7 +99,7 @@ async function reviewList(argv: string[], context: CliContext): Promise<number> 
   }
   context.stdout('ID\tSTATUS\tSCORE\tREPOSITORY\tHEAD\tCREATED\n');
   for (const review of result.items) {
-    context.stdout(`${review.id}\t${review.status}\t${review.confidenceScore ?? '-'}\t${review.owner}/${review.repo}#${review.number}\t${review.head}\t${review.createdAt}\n`);
+    context.stdout(`${review.id}\t${review.status}\t${review.confidenceScore ?? '-'}\t${review.owner}/${review.repo}${review.number === null ? '' : `#${review.number}`}\t${review.head ?? '-'}\t${review.createdAt}\n`);
   }
   if (result.nextCursor !== null) context.stderr(`More reviews available. Next page: opengreptile review list --cursor ${result.nextCursor}\n`);
   return 0;

@@ -10,6 +10,7 @@ import {
   listFindingStates, listFeedbackVotes, listPreferences, purgeReviewsBefore, reviewFeedback, saveBadge, saveFailureReason, saveFilterReason,
   saveFindingStates, saveOverview, savePreferences, priorReviewCount, saveReview, settingsFor, reviewDefaults,
   takeReviewTrigger,
+  takeReviewInstructions,
 } from './store.ts';
 import { errorDetail, redact } from './redact.ts';
 import { activeRulesFor } from './api-v1/rules.ts';
@@ -18,7 +19,7 @@ import { recordReviewTimings, stageTimer } from './timings.ts';
 import { badgeFacts } from './badge.ts';
 import { runFlowcheckForJob, type FlowcheckHookResult } from './flowcheck-hook.ts';
 import { getFlowcheckService } from './flowcheck-service.ts';
-import { gateApprovalOnFlowcheck } from './auto-approve.ts';
+import { gateApprovalOnFlowcheck, type AutoApprovalInput } from './auto-approve.ts';
 import { resolveRunSettings } from '../flowcheck/run-settings.ts';
 import { keywordIndexPath, semanticRetriever, snapshotKey, updateSemanticIndex } from './semantic.ts';
 import { ReviewEngineError, reviewPreflight, runReview } from '../review/index.ts';
@@ -169,12 +170,48 @@ export type ReviewTrigger = 'open' | 'push' | 'rebase' | 'manual';
  * layers as every other setting (SET-3, TRIG-1, TRIG-30).
  */
 async function automaticSkip(job: Job, snapshot: { repositoryPath: string; policyRef?: string }, trigger: Exclude<ReviewTrigger, 'manual'>, signal: AbortSignal) {
-  const repository = new Repository(snapshot.repositoryPath, signal);
-  const policy = new ReviewPolicy();
-  await policy.load(repository, await repository.tree(snapshot.policyRef ?? job.head), reviewDefaults(job.owner, job.repo));
+  const policy = await loadReviewPolicy(job, snapshot, signal);
   if (!policy.enabled()) return 'automatic reviews are disabled';
   if (!policy.autoReviewAllows(trigger)) return `automatic review on ${trigger} is disabled`;
   return undefined;
+}
+
+async function loadReviewPolicy(job: Job, snapshot: { repositoryPath: string; policyRef?: string }, signal: AbortSignal) {
+  const repository = new Repository(snapshot.repositoryPath, signal);
+  const policy = new ReviewPolicy();
+  await policy.load(repository, await repository.tree(snapshot.policyRef ?? job.head), reviewDefaults(job.owner, job.repo));
+  return policy;
+}
+
+/**
+ * Settles the bot's approval for an automatic publication (APPR-6, APPR-8). An unreadable
+ * policy fails closed: the approval is withheld and any earlier bot approval is dismissed.
+ * Approval never fails the job.
+ */
+async function settleApproval(
+  job: Job,
+  label: string,
+  review: StoredReview | undefined,
+  policy: AutoApprovalInput['policy'],
+  snapshot: { repositoryPath: string; policyRef?: string },
+  signal: AbortSignal,
+) {
+  let reviewFilter: AutoApprovalInput['reviewFilter'] = () => undefined;
+  let decided = review;
+  if (review) {
+    try {
+      const reviewPolicy = await loadReviewPolicy(job, snapshot, signal);
+      reviewFilter = (facts) => reviewPolicy.filter(facts);
+    } catch (error) {
+      console.warn(`Review filters for ${label} could not be read; approval is withheld: ${redact(errorDetail(error))}`);
+      decided = undefined;
+    }
+  }
+  try {
+    await autoApproveReview(job, decided, policy, reviewFilter);
+  } catch (error) {
+    console.warn(`Approval for ${label} could not be settled; the review is unaffected: ${redact(errorDetail(error))}`);
+  }
 }
 
 export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
@@ -244,6 +281,7 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
     if (trigger !== 'manual') {
       const automatic = await automaticSkip(job, snapshot, trigger, controller.signal);
       if (automatic) {
+        if (publicationMode === 'automatic') await settleApproval(job, label, undefined, undefined, snapshot, controller.signal);
         saveFilterReason(job.id, automatic);
         clearFailureReason(job.id);
         await request('finish', { ...lease, status: 'filtered', draft: job.draft === true });
@@ -260,6 +298,7 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
       signal: controller.signal,
     });
     if (skipped) {
+      if (publicationMode === 'automatic') await settleApproval(job, label, undefined, undefined, snapshot, controller.signal);
       // A status comment on a skipped pull request is optional and only posts when the repository opts in (OUT-23, OUT-36, OUT-48).
       if (snapshot.statusComments === true) await postSkipComment(job, skipped);
       saveFilterReason(job.id, skipped);
@@ -300,6 +339,8 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
     const feedback = reviewFeedback(job.owner, job.repo, previousDiscussion.feedback);
     const knowledge = notes ? [{ title: 'Maintainer notes', content: notes }] : [];
     if (feedback.length) knowledge.push({ title: 'Prior review feedback (up/down counts)', content: JSON.stringify(feedback) });
+    const instructions = takeReviewInstructions(job);
+    if (instructions) knowledge.unshift({ title: 'Review instructions', content: instructions });
     const stored = listPreferences(repository);
     const preferenceInput = { findings: listFindingStates(repository), feedback: listFeedbackVotes(job.owner, job.repo) };
     const derived = derivePreferences(preferenceInput);
@@ -440,7 +481,8 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
       console.error(`Flowcheck for ${label} failed; the review is unaffected: ${redact(errorDetail(error))}`);
     }
     // Off unless the repository's trusted policy enables it, and never from a preview.
-    if (publicationMode === 'automatic' && finalReview.autoApprove?.enabled) {
+    // Approval is settled for every automatic publication, so an earlier bot approval is dismissed when this head fails a gate (APPR-8).
+    if (publicationMode === 'automatic') {
       // FLOW-1: with the repository's Flowcheck autoApprove setting on, only a passed run approves.
       // Fails closed: an unreadable setting waits for a passed run too.
       let gated = true;
@@ -451,7 +493,7 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
         console.warn(`Flowcheck settings for ${label} could not be read: ${redact(errorDetail(error))}`);
       }
       const policy = gateApprovalOnFlowcheck(finalReview.autoApprove, gated, flowcheck?.flowcheckStatus);
-      if (policy?.enabled) await autoApproveReview(job, { ...finalReview, autoApprove: policy });
+      await settleApproval(job, label, finalReview, policy, snapshot, controller.signal);
     }
     await request('finish', {
       ...lease, status: 'completed', findingCount, severityCounts, reviewId,

@@ -93,7 +93,7 @@ const scoreVerdicts = [
 ] as const;
 
 /** The 0-5 confidence score's label and suggested action (OUT-10). */
-function scoreVerdict(score: number) {
+export function scoreVerdict(score: number) {
   const rounded = Math.min(5, Math.max(0, Math.round(score)));
   const { label, action } = scoreVerdicts[rounded]!;
   return `**${label}** (${action})`;

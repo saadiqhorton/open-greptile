@@ -50,20 +50,20 @@ export function settingsTools(deps: McpDeps): McpTool[] {
     }),
     defineTool({
       name: 'update_review_settings',
-      description: 'Update organization review settings with JSON merge-patch semantics. Omitted fields stay unchanged; null clears a field back to its default. Repository-level updates are not supported.',
+      description: 'Update review settings with JSON merge-patch semantics. Omitted fields stay unchanged; null clears a field back to its default. Without repositoryId, updates organization settings. With repositoryId, only `enabled` may be changed, and a disabled repository cannot be turned back on.',
       input: {
         repositoryId: repositoryIdInput,
         patch: z.record(z.string(), z.unknown()),
       },
       readOnly: false,
       run: async (args) => {
-        if (args.repositoryId !== undefined) {
-          throw new McpToolError('bad_request', 'Repository-level review settings cannot be updated here: repositories have no enabled setting to change.');
-        }
         if (Object.keys(args.patch).length === 0) {
           throw new McpToolError('bad_request', 'An update must set at least one field.');
         }
-        const target: ReviewSettingsTarget = { kind: 'ORGANIZATION' };
+        if (args.repositoryId !== undefined && Object.keys(args.patch).some((key) => key !== 'enabled')) {
+          throw new McpToolError('bad_request', 'Repository-level updates can only change enabled.');
+        }
+        const target: ReviewSettingsTarget = await resolveReviewTarget(deps.repositories, args.repositoryId);
         applyReviewSettingsPatch(target, args.patch);
         return reviewSettingsView(target, readReviewSettings(target).effective);
       },

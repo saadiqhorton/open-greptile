@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { dataDir } from '../config.ts';
+import type { Finding, InlineFinding } from '../../review/types.ts';
 
 /**
  * Reviews created through POST /v1/code-reviews, kept in DATA_DIR/created-code-reviews.json.
@@ -29,6 +30,12 @@ export type CreatedReviewRecord = {
   status: CreatedReviewStatus;
   skipReason: 'CANCELLED' | null;
   summary: string | null;
+  /** The full commit id the review ran on; null until known (a pull request's head at create, a commit's at checkout). */
+  headSha: string | null;
+  /** The confidence score 0-5 a completed review reports; null until then. */
+  confidence: number | null;
+  findings: InlineFinding[];
+  outsideDiff: Finding[];
   createdAt: string;
   updatedAt: string;
 };
@@ -54,7 +61,14 @@ function readRecords(): CreatedReviewRecord[] {
   if (value?.version !== 1 || !Array.isArray(value.reviews)) throw new Error(`${path} is damaged.`);
   // Tighten a file someone loosened by hand; it holds review inputs an operator may not want shared.
   if ((statSync(path).mode & 0o077) !== 0) chmodSync(path, 0o600);
-  return value.reviews as CreatedReviewRecord[];
+  // Records written before headSha, confidence and findings were kept read as having none.
+  return (value.reviews as CreatedReviewRecord[]).map((review) => ({
+    ...review,
+    headSha: review.headSha ?? null,
+    confidence: review.confidence ?? null,
+    findings: review.findings ?? [],
+    outsideDiff: review.outsideDiff ?? [],
+  }));
 }
 
 function writeRecords(reviews: CreatedReviewRecord[]) {

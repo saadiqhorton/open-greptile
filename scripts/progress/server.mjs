@@ -10,7 +10,7 @@
 // spawned, no process or git state is polled, and no other repository file is exposed.
 //
 // The visual-proof gallery adds two fixed, read-only views: /api/proofs describes exactly
-// five curated walkthrough videos under `.data/parity-progress/evidence/`, and /evidence/<id> serves one
+// seven curated walkthrough videos under `.data/parity-progress/evidence/`, and /evidence/<id> serves one
 // of them. Both are allowlists: a request id is a map key, never a path, so traversal,
 // directory listing and any unlisted file (or a symlink) answer 404. No environment value,
 // directory scan or user-supplied path reaches either route.
@@ -89,6 +89,22 @@ const PROOF_ASSETS = [
     kind: "video",
     title: "The opengreptile command",
     description: "Sign in and review a local branch. Real CLI output against a stand-in model that returns one fixed review.",
+  },
+  {
+    id: "analytics",
+    file: "walkthrough-analytics.webm",
+    mediaType: "video/webm",
+    kind: "video",
+    title: "Analytics: filters, repositories and bugs",
+    description: "Filter by period and repository, read the findings table, then export it as CSV.",
+  },
+  {
+    id: "repositories",
+    file: "walkthrough-repositories.webm",
+    mediaType: "video/webm",
+    kind: "video",
+    title: "Enabling and disabling repositories",
+    description: "Disable one repository, then use Enable all to bring every repository back.",
   },
 ];
 const PROOF_BY_ID = new Map(PROOF_ASSETS.map((asset) => [asset.id, asset]));
