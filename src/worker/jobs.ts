@@ -3,12 +3,12 @@ import { dataDir, defaultProvider, getProvider, mode } from './config.ts';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { answerThread, autoApproveReview, closedPullDiscussion, fetchRepository, postSkipComment, publishReview, reactToPull, reportReviewCheck, supersedeReviewCheckFor, syncSummaryDescription, WorkerError } from './github.ts';
+import { answerThread, autoApproveReview, closedPullDiscussion, fetchRepository, postSkipComment, publishReview, pullRequestCommitFiles, reactToPull, reportReviewCheck, supersedeReviewCheckFor, syncSummaryDescription, WorkerError } from './github.ts';
 import { request } from './remote.ts';
 import {
   getKnowledge, clearFailureReason, clearFilterReason, deleteFindingStatesByPrefix, getWorkerSetting, isPreferenceKeyManual,
   listFindingStates, listFeedbackVotes, listPreferences, purgeReviewsBefore, reviewFeedback, saveBadge, saveFailureReason, saveFilterReason,
-  saveFindingStates, saveOverview, savePreferences, priorReviewCount, saveReview, settingsFor, reviewDefaults,
+  saveFindingStates, saveOverview, savePreferences, priorReviewCount, saveReview, settingsFor, reviewDefaults, loadReview, storedReviewIds,
   takeReviewTrigger,
   saveReviewInstructions, takeReviewInstructions,
 } from './store.ts';
@@ -186,14 +186,14 @@ export function reviewProgress(job: Job) {
 }
 
 /** What started a review. Automatic triggers obey `enabled` and `autoReview`; `manual` (a comment or a dashboard rerun) always runs. */
-export type ReviewTrigger = 'open' | 'push' | 'rebase' | 'manual';
+export type ReviewTrigger = 'open' | 'push' | 'rebase' | 'manual' | 'draft';
 
 /**
  * The reason an automatic trigger may not start a review, or undefined when it may.
  * Reads the repository's own policy so `enabled` and `autoReview` follow the same
  * layers as every other setting (SET-3, TRIG-1, TRIG-30).
  */
-async function automaticSkip(job: Job, snapshot: { repositoryPath: string; policyRef?: string }, trigger: Exclude<ReviewTrigger, 'manual'>, signal: AbortSignal) {
+async function automaticSkip(job: Job, snapshot: { repositoryPath: string; policyRef?: string }, trigger: Exclude<ReviewTrigger, 'manual' | 'draft'>, signal: AbortSignal) {
   const policy = await loadReviewPolicy(job, snapshot, signal);
   if (!policy.enabled()) return 'automatic reviews are disabled';
   if (!policy.autoReviewAllows(trigger)) return `automatic review on ${trigger} is disabled`;
@@ -247,6 +247,39 @@ async function settleApproval(
   } catch (error) {
     console.warn(`Approval for ${label} could not be settled; the review is unaffected: ${redact(errorDetail(error))}`);
   }
+}
+
+/**
+ * FIX-13: an open finding is marked addressed once a commit pushed after the review that flagged it modified its
+ * file. Only the worker's finding state changes; the thread stays unresolved on GitHub. Runs on every review, so the
+ * mark holds for as long as the commit does. Each finding's flagging time is the earliest stored review that carried it.
+ */
+async function addressByLaterCommits(job: Job, repository: string, priorFindings: PriorFinding[], approval: Map<string, number>) {
+  const open = priorFindings.filter((finding) => {
+    const state = findingState(finding, approval.get(finding.url) ?? 0);
+    return state === 'open' || state === 'outdated';
+  });
+  if (open.length === 0) return;
+  const flaggedAt = new Map<string, number>();
+  for (const entry of storedReviewIds()) {
+    if (entry.savedAt === undefined || entry.pull?.repo !== repository || entry.pull.number !== job.number) continue;
+    const review = loadReview(entry.id);
+    for (const finding of [...(review?.findings ?? []), ...(review?.outsideDiff ?? [])]) {
+      const key = findingKey(finding);
+      const earliest = flaggedAt.get(key);
+      if (earliest === undefined || entry.savedAt < earliest) flaggedAt.set(key, entry.savedAt);
+    }
+  }
+  const flagged = open.flatMap((finding) => {
+    const at = flaggedAt.get(findingKey(finding));
+    return at === undefined ? [] : [{ finding, at }];
+  });
+  if (flagged.length === 0) return;
+  const commits = await pullRequestCommitFiles(job, Math.min(...flagged.map(({ at }) => at)));
+  const touched = flagged.filter(({ finding, at }) =>
+    commits.some((commit) => commit.committedAt > at && commit.files.includes(finding.path)));
+  if (touched.length === 0) return;
+  saveFindingStates(repository, touched.map(({ finding }) => ({ ...finding, state: 'addressed' as const })));
 }
 
 export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
@@ -310,12 +343,13 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
     // was promoted to ready is reviewed without the opt-in. When the live pull
     // carries no draft field at all, the intake flag decides, so a draft is never
     // reviewed by accident.
-    const draft = facts?.draft === true || (facts?.draft === undefined && job.draft === true);
+    // A comment asking to review this draft lifts the draft filter for this run only (TRIG-4).
+    const draft = trigger !== 'draft' && (facts?.draft === true || (facts?.draft === undefined && job.draft === true));
     // The check run toggle comes from the base-branch policy, resolved with the snapshot (OUT-22, OUT-35, OUT-47).
     const statusCheck = snapshot.statusCheck !== false;
     // A pushed or newly opened pull request obeys the repository's `enabled` and `autoReview` settings (SET-3, TRIG-1, TRIG-30).
     // A comment or a dashboard rerun is an explicit request and always runs.
-    if (trigger !== 'manual') {
+    if (trigger !== 'manual' && trigger !== 'draft') {
       const automatic = await automaticSkip(job, snapshot, trigger, controller.signal);
       if (automatic) {
         if (publicationMode === 'automatic') await settleApproval(job, label, undefined, undefined, snapshot, controller.signal);
@@ -368,6 +402,10 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
         ...finding,
         state: findingState(finding, approval.get(finding.url) ?? 0),
       })));
+      // FIX-13: a commit pushed after the flagging review may have changed the finding's file; the thread stays unresolved.
+      await addressByLaterCommits(job, repository, priorFindings, approval).catch((error) => {
+        console.warn(`Commits since the earlier reviews of ${label} could not be read; their findings keep their state: ${redact(errorDetail(error))}`);
+      });
     }
     const indexPath = keywordIndexPath(job.owner, job.repo);
     beginStage('index');

@@ -215,8 +215,20 @@ export function analyticsReport(jobs: Job[], query: Record<string, string | unde
     if (pull.title === '' && job.title) pull.title = job.title;
     pulls.set(key, pull);
   }
+
+  // A pull request counts on the day it merged, through any of its reviews, so a review made before the period still counts.
+  // Jobs recorded before merge times were stored fall back to the day their review was created.
+  const mergedPulls = new Set<string>();
+  for (const job of jobs) {
+    if (job.status !== 'completed' || job.pullState !== 'merged') continue;
+    if (repositoryFilter && !repositoryFilter.has(jobRepository(job))) continue;
+    if (authorFilter && !authorFilter.has((job.author ?? '').toLowerCase())) continue;
+    const day = utcDay(job.mergedAt ?? job.createdAt);
+    if (day < from || day > to) continue;
+    mergedPulls.add(pullKey(jobRepository(job), job.number));
+  }
   const activity: PullRequestActivity = {
-    mergedPullRequests: new Set(reviewed.filter((job) => job.pullState === 'merged').map((job) => pullKey(jobRepository(job), job.number))).size,
+    mergedPullRequests: mergedPulls.size,
     days: dates.map((date) => {
       const entries = [...dayPulls.get(date)!.values()];
       return { date, pullRequests: entries.length, reviews: entries.reduce((sum, entry) => sum + entry.reviews, 0), comments: entries.map((entry) => entry.comments) };

@@ -24,6 +24,8 @@ export interface Job {
   installationId: number;
   status: string;
   pullState?: PullRequestState;
+  /** When the pull request merged (ms since epoch), from Convex. Absent for pull requests that have not merged. */
+  mergedAt?: number;
   createdAt: number;
   updatedAt?: number;
   attempts?: number;

@@ -23,6 +23,7 @@ vi.mock('./github.ts', () => ({
   publishReview: vi.fn(),
   answerThread: vi.fn(),
   fetchRepository: mocks.fetchRepository,
+  pullRequestCommitFiles: vi.fn(async () => []),
   WorkerError: class extends Error {},
 }));
 vi.mock('./store.ts', () => ({

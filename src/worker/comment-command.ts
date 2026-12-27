@@ -10,7 +10,7 @@ export class CommentCommandError extends Error {
   }
 }
 
-export type ParsedCommand = { command: 'flowcheck' | 'review' | 'question'; instructions?: string };
+export type ParsedCommand = { command: 'flowcheck' | 'review' | 'question'; instructions?: string; reviewDraft?: true };
 
 export type IssueCommentCommand = ParsedCommand & {
   installationId: number;
@@ -65,11 +65,19 @@ export function parseCommand(body: string, botLogin: string): ParsedCommand | nu
 
   const rest = body.slice(match.index + match[0].length);
   const keyword = /^[ \t]*(flowcheck|review)(?=\s|$)/i.exec(rest);
-  const text = rest.slice(keyword?.[0].length ?? 0).trim();
+  // `review this draft` asks for one review of a draft pull request, regardless of the draft opt-in (TRIG-4).
+  const draftPhrase = keyword?.[1].toLowerCase() === 'review'
+    ? /^[ \t]+this[ \t]+draft(?=\s|$)/i.exec(rest.slice(keyword[0].length))
+    : null;
+  const text = rest.slice((keyword?.[0].length ?? 0) + (draftPhrase?.[0].length ?? 0)).trim();
   const instructions = Array.from(text).slice(0, maxInstructionChars).join('');
   if (!keyword && text.endsWith('?')) return { command: 'question', instructions };
   const command = keyword?.[1].toLowerCase() === 'flowcheck' ? 'flowcheck' : 'review';
-  return instructions ? { command, instructions } : { command };
+  return {
+    command,
+    ...(instructions ? { instructions } : {}),
+    ...(draftPhrase ? { reviewDraft: true as const } : {}),
+  };
 }
 
 export function projectIssueComment(
@@ -116,5 +124,6 @@ export function projectIssueComment(
     author,
     command: command.command,
     ...(command.instructions ? { instructions: command.instructions } : {}),
+    ...(command.reviewDraft ? { reviewDraft: true as const } : {}),
   };
 }

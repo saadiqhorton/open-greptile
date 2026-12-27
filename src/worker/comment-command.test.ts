@@ -46,6 +46,25 @@ describe('parseCommand', () => {
     });
   });
 
+  it('TRIG-4 reads review this draft as one draft review without instructions', () => {
+    expect(parseCommand(`@${bot} review this draft`, bot)).toEqual({ command: 'review', reviewDraft: true });
+  });
+
+  it('TRIG-4 keeps the text after review this draft as instructions', () => {
+    expect(parseCommand(`@${bot} review this draft focus on auth`, bot)).toEqual({
+      command: 'review',
+      instructions: 'focus on auth',
+      reviewDraft: true,
+    });
+  });
+
+  it('TRIG-4 does not read review this drafting as the draft request', () => {
+    expect(parseCommand(`@${bot} review this drafting`, bot)).toEqual({
+      command: 'review',
+      instructions: 'this drafting',
+    });
+  });
+
   it('gives a bare mention with text as review with instructions', () => {
     expect(parseCommand(`please look, @${bot} check the cache`, bot)).toEqual({
       command: 'review',

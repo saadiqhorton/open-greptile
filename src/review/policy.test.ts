@@ -127,6 +127,20 @@ describe("per-PR filters and the draft opt-in (P2-03, P2-04)", () => {
     expect((await load({ ".opengreptile/config.json": {}, "src/.opengreptile/config.json": { reviewDrafts: true } })).reviewDrafts()).toBe(false);
   });
 
+  it("TRIG-26 reads the triggerOnDrafts alias as the draft opt-in", async () => {
+    expect((await load({ ".opengreptile/config.json": { triggerOnDrafts: true } })).reviewDrafts()).toBe(true);
+    expect((await load({ ".opengreptile/config.json": { triggerOnDrafts: false } })).reviewDrafts()).toBe(false);
+  });
+
+  it("TRIG-26 prefers reviewDrafts over triggerOnDrafts in the same config", async () => {
+    expect((await load({ ".opengreptile/config.json": { reviewDrafts: false, triggerOnDrafts: true } })).reviewDrafts()).toBe(false);
+    expect((await load({ ".opengreptile/config.json": { reviewDrafts: true, triggerOnDrafts: false } })).reviewDrafts()).toBe(true);
+  });
+
+  it("TRIG-26 skips drafts when neither key is set", async () => {
+    expect((await load({ ".opengreptile/config.json": { ignorePatterns: "src/**" } })).reviewDrafts()).toBe(false);
+  });
+
   it("ignores a malformed filter block instead of failing the review", async () => {
     const policy = await load({ ".opengreptile/config.json": { filters: { labels: [42] } } });
     expect(policy.filter({ labels: ["42"] })).toBeUndefined();

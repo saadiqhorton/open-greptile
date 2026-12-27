@@ -246,4 +246,42 @@ describe('comment tools', () => {
     expect(result.reviewAnalysis.addressed + result.reviewAnalysis.unaddressed).toBe(result.reviewAnalysis.total);
     expect(result.reviewAnalysis.withSuggestions).toBe(result.comments.filter((comment) => !comment.addressed && comment.suggestedCode !== null).length);
   });
+
+  const mergeRequest = async () => (await tool('get_merge_request').handler(pr7)) as {
+    reviewCompleteness: string;
+    hasNewCommitsSinceReview: boolean;
+    addressedComments: PullComment[];
+    unaddressedComments: PullComment[];
+    reviewAnalysis: { addressed: number; total: number };
+  };
+
+  it('OUT-45 reports reviewCompleteness as the addressed count over the total OpenGreptile comments', async () => {
+    const result = await mergeRequest();
+    expect(result.reviewCompleteness).toBe(`${result.reviewAnalysis.addressed}/${result.reviewAnalysis.total} OpenGreptile comments addressed`);
+  });
+
+  it('OUT-45 splits the comments into addressed and unaddressed lists that together cover every comment', async () => {
+    const result = await mergeRequest();
+    expect(result.addressedComments.every((comment) => comment.addressed)).toBe(true);
+    expect(result.unaddressedComments.every((comment) => !comment.addressed)).toBe(true);
+    expect(result.addressedComments.length + result.unaddressedComments.length).toBe(result.reviewAnalysis.total);
+  });
+
+  it('OUT-45 sets hasNewCommitsSinceReview only when the newest stored review read another head', async () => {
+    // No stored review of this pull request recorded a head yet, so nothing is reported as new.
+    expect((await mergeRequest()).hasNewCommitsSinceReview).toBe(false);
+
+    vi.useFakeTimers();
+    vi.setSystemTime(T2 + 2 * DAY);
+    saveReview('job-9:3', ({ findings: [], outsideDiff: [], commit: { sha: 'b'.repeat(40), url: '', message: '' } }) as unknown as StoredReview, { repo: 'acme/app', number: 7 });
+    vi.useRealTimers();
+    // The current head is the head of job-9, which is 'a' repeated.
+    expect((await mergeRequest()).hasNewCommitsSinceReview).toBe(true);
+
+    vi.useFakeTimers();
+    vi.setSystemTime(T2 + 3 * DAY);
+    saveReview('job-9:4', ({ findings: [], outsideDiff: [], commit: { sha: head, url: '', message: '' } }) as unknown as StoredReview, { repo: 'acme/app', number: 7 });
+    vi.useRealTimers();
+    expect((await mergeRequest()).hasNewCommitsSinceReview).toBe(false);
+  });
 });

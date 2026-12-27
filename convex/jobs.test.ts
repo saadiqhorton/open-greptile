@@ -254,6 +254,23 @@ describe("GitHub delivery and worker leases", () => {
     expect((await worker("rerun", { id: running.id })).status).toBe(409);
   });
 
+  test("STAT-20 history returns the merge time of a merged pull request and no open time", async () => {
+    const { deliver, worker } = setup();
+    await deliver();
+    const running = await (await worker("claim")).json();
+    expect((await worker("finish", {
+      id: running.id, lease: running.lease, status: "completed", findingCount: 0,
+    })).status).toBe(200);
+    const mergedAt = Date.parse("2026-11-28T12:00:01Z");
+    expect((await worker("close", {
+      installationId: 44, repositoryId: 20, number: 17, head: oldestHead,
+      sourceAt: mergedAt, mergedAt,
+    })).status).toBe(200);
+    const [job] = await (await worker("history")).json();
+    expect(job).toMatchObject({ pullState: "merged", mergedAt });
+    expect(job).not.toHaveProperty("openedAt");
+  });
+
   test("queues projected thread reply IDs without retaining comment text", async () => {
     const { deliver, worker, t } = setup();
     const reply = {

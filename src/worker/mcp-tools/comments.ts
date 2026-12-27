@@ -174,6 +174,16 @@ function analysisOf(comments: PullComment[]) {
   };
 }
 
+/** The head the newest stored review read, or undefined when no stored review of this pull request recorded one. */
+function reviewedHead(pull: ResolvedPull): string | undefined {
+  const newest = [...pull.reviews].sort((a, b) => (b.savedAt ?? 0) - (a.savedAt ?? 0) || a.id.localeCompare(b.id));
+  for (const entry of newest) {
+    const sha = loadReview(entry.id)?.commit?.sha;
+    if (sha !== undefined) return sha;
+  }
+  return undefined;
+}
+
 const listCommentsShape = {
   ...pullShape,
   openGreptileGenerated: z.boolean().optional(),
@@ -210,7 +220,7 @@ function listMergeRequestComments(deps: CommentDeps): McpTool {
 function getMergeRequest(deps: CommentDeps): McpTool {
   return {
     name: 'get_merge_request',
-    description: 'Get one pull request keyed by name, remote, defaultBranch and prNumber (remoteUrl optional): its details, its OpenGreptile comments, its code reviews and reviewAnalysis (total, addressed, unaddressed and withSuggestions counts).',
+    description: 'Get one pull request keyed by name, remote, defaultBranch and prNumber (remoteUrl optional): its details, its OpenGreptile comments, its code reviews, reviewAnalysis (total, addressed, unaddressed and withSuggestions counts), reviewCompleteness (for example "2/5 OpenGreptile comments addressed"), hasNewCommitsSinceReview (the reviewed head compared with the current head) and the addressedComments and unaddressedComments lists.',
     input: pullShape,
     readOnly: true,
     handler: async (raw) => {
@@ -239,6 +249,9 @@ function getMergeRequest(deps: CommentDeps): McpTool {
           }];
         });
       const job = pull.job;
+      const revision = reviewedHead(pull);
+      const addressedComments = comments.filter((comment) => comment.addressed);
+      const unaddressedComments = comments.filter((comment) => !comment.addressed);
       return {
         name: `${pull.owner}/${pull.repo}`,
         remote: 'github',
@@ -252,6 +265,11 @@ function getMergeRequest(deps: CommentDeps): McpTool {
         comments,
         codeReviews,
         reviewAnalysis: analysisOf(comments),
+        reviewCompleteness: `${addressedComments.length}/${comments.length} OpenGreptile comments addressed`,
+        // Unknown when no stored review recorded its head or no job is known, so nothing is reported as new.
+        hasNewCommitsSinceReview: job !== undefined && revision !== undefined && revision !== job.head,
+        addressedComments,
+        unaddressedComments,
       };
     },
   };

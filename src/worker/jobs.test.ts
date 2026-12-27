@@ -30,6 +30,9 @@ const mocks = vi.hoisted(() => ({
   isPreferenceKeyManual: vi.fn(),
   purgeReviewsBefore: vi.fn(),
   getWorkerSetting: vi.fn(),
+  storedReviewIds: vi.fn((): unknown[] => []),
+  loadReview: vi.fn(),
+  commitFiles: vi.fn(async (): Promise<unknown[]> => []),
   flowcheck: vi.fn(),
   eventFor: vi.fn(),
   reviewDefaults: vi.fn((): unknown[] => []),
@@ -44,6 +47,7 @@ vi.mock('./github.ts', () => ({
   reportReviewCheck: mocks.reportCheck,
   supersedeReviewCheckFor: mocks.supersedeCheck,
   answerThread: mocks.answerThread,
+  pullRequestCommitFiles: mocks.commitFiles,
   reactToPull: vi.fn(async () => {}),
   fetchRepository: mocks.fetch,
   WorkerError: class extends Error {
@@ -60,6 +64,8 @@ vi.mock('./store.ts', () => ({
   getKnowledge: () => 'Private repo rule',
   reviewFeedback: () => [],
   takeReviewInstructions: () => undefined,
+  storedReviewIds: mocks.storedReviewIds,
+  loadReview: mocks.loadReview,
   listFeedbackVotes: () => [],
   settingsFor: mocks.settings,
   reviewDefaults: mocks.reviewDefaults,
@@ -657,5 +663,97 @@ describe('durable memory wiring', () => {
     mocks.purgeReviewsBefore.mockImplementation(() => { throw new Error('database is locked'); });
     await processJob(job);
     expect(mocks.request).toHaveBeenLastCalledWith('finish', expect.objectContaining({ status: 'completed' }));
+  });
+});
+
+describe('FIX-13 later commits and finding state', () => {
+  const prior = {
+    url: 'https://github.com/acme/app/pull/42#discussion_r1',
+    path: 'src/orders.ts',
+    title: 'A retried order can be charged twice',
+  };
+  const flaggedAt = 1_000;
+  const priorDiscussion = (overrides: Record<string, unknown> = {}) => ({
+    unresolved: [], feedback: [], readFailed: false, findings: [{ ...prior, resolved: false, lineChanged: false, ...overrides }],
+  });
+  const flaggedByStoredReview = (pullNumber = 42) => {
+    mocks.storedReviewIds.mockReturnValue([{ id: 'job-42:1', savedAt: flaggedAt, pull: { repo: 'acme/app', number: pullNumber } }]);
+    mocks.loadReview.mockReturnValue({ findings: [{ path: prior.path, title: prior.title }], outsideDiff: [] });
+  };
+  const addressedRows = () => mocks.saveFindingStates.mock.calls
+    .flatMap(([, rows]) => rows as Array<Record<string, unknown>>)
+    .filter((row) => row.state === 'addressed');
+
+  beforeEach(() => {
+    mocks.fetch.mockResolvedValue({
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), policyRef: '2'.repeat(40), head: job.head,
+      previousDiscussion: priorDiscussion(),
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
+    });
+    mocks.storedReviewIds.mockReturnValue([]);
+    mocks.commitFiles.mockResolvedValue([]);
+  });
+
+  it('FIX-13 marks an open finding addressed when a later commit touched its file', async () => {
+    flaggedByStoredReview();
+    mocks.commitFiles.mockResolvedValue([{ sha: 'c2', committedAt: 2_000, files: [prior.path] }]);
+    await processJob(job);
+
+    expect(mocks.commitFiles).toHaveBeenCalledWith(job, flaggedAt);
+    expect(addressedRows()).toEqual([
+      expect.objectContaining({ url: prior.url, path: prior.path, title: prior.title, resolved: false, state: 'addressed' }),
+    ]);
+    // Only the worker's finding state changes; the thread is never resolved on GitHub.
+    expect(mocks.answerThread).not.toHaveBeenCalled();
+  });
+
+  it('FIX-13 keeps an open finding open when no later commit touched its file', async () => {
+    flaggedByStoredReview();
+    mocks.commitFiles.mockResolvedValue([{ sha: 'c2', committedAt: 2_000, files: ['src/other.ts'] }]);
+    await processJob(job);
+
+    expect(addressedRows()).toEqual([]);
+  });
+
+  it('FIX-13 ignores a commit pushed before the review that flagged the finding', async () => {
+    flaggedByStoredReview();
+    mocks.commitFiles.mockResolvedValue([{ sha: 'c0', committedAt: 500, files: [prior.path] }]);
+    await processJob(job);
+
+    expect(addressedRows()).toEqual([]);
+  });
+
+  it('FIX-13 leaves a resolved finding to its own state without reading commits', async () => {
+    mocks.fetch.mockResolvedValue({
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), policyRef: '2'.repeat(40), head: job.head,
+      previousDiscussion: priorDiscussion({ resolved: true }),
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
+    });
+    flaggedByStoredReview();
+    await processJob(job);
+
+    expect(mocks.commitFiles).not.toHaveBeenCalled();
+  });
+
+  it('FIX-13 reads no commits when no stored review flagged the finding', async () => {
+    await processJob(job);
+
+    expect(mocks.commitFiles).not.toHaveBeenCalled();
+  });
+
+  it('FIX-13 ignores a stored review of another pull request', async () => {
+    flaggedByStoredReview(7);
+    await processJob(job);
+
+    expect(mocks.commitFiles).not.toHaveBeenCalled();
+  });
+
+  it('FIX-13 keeps the review completed when reading the commits fails', async () => {
+    flaggedByStoredReview();
+    mocks.commitFiles.mockRejectedValue(new Error('GitHub is unavailable'));
+    await processJob(job);
+
+    expect(mocks.request).toHaveBeenLastCalledWith('finish', expect.objectContaining({ status: 'completed' }));
+    expect(addressedRows()).toEqual([]);
   });
 });

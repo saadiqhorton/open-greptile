@@ -430,7 +430,7 @@ export function ReviewSettingsFields({ idPrefix, draft, onChange, inheritLabel, 
             <option value="3">{strictnessLabels["3"]}</option>
           </select>
         </label>
-        <label>Draft pull requests
+        <label>Review draft pull requests
           <select value={draft.reviewDrafts} onChange={(event) => set({ reviewDrafts: event.target.value as ReviewSettingsDraft["reviewDrafts"] })}>
             <option value="">{inheritLabel}</option>
             <option value="review">Review drafts</option>

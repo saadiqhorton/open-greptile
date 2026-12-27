@@ -22,6 +22,7 @@ async function jobView(ctx: QueryCtx | MutationCtx, job: Job, leased = false) {
   return {
     id: _id, owner, repo, number, head, installationId, status, createdAt, updatedAt,
     attempts, generation, repositoryId, sourceAt: job.sourceAt, pullState: pull?.state ?? "open",
+    ...(pull?.mergedAt === undefined ? {} : { mergedAt: pull.mergedAt }),
     ...(draft === true ? { draft: true } : {}),
     ...(findingCount === undefined ? {} : { findingCount }),
     ...(severityCounts === undefined ? {} : { severityCounts: normalizeSeverityCounts(severityCounts) }),

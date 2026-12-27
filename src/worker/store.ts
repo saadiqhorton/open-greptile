@@ -97,14 +97,14 @@ export function saveReview(id: string, result: StoredReview, pull?: { repo: stri
 type PullHead = { owner: string; repo: string; number: number; head: string };
 const headKey = (pull: PullHead) => `${pull.owner}/${pull.repo}#${pull.number}@${pull.head}`.toLowerCase();
 
-export function saveReviewTrigger(pull: PullHead & { trigger: 'open' | 'push' }): void {
+export function saveReviewTrigger(pull: PullHead & { trigger: 'open' | 'push' | 'draft' }): void {
   db().prepare('INSERT OR REPLACE INTO review_triggers (head_key, trigger) VALUES (?, ?)').run(headKey(pull), pull.trigger);
 }
 
 /** Read once: a later rerun of the same head is a person asking, and reviews regardless of the trigger settings. */
-export function takeReviewTrigger(pull: PullHead): 'open' | 'push' | undefined {
+export function takeReviewTrigger(pull: PullHead): 'open' | 'push' | 'draft' | undefined {
   const row = db().prepare('DELETE FROM review_triggers WHERE head_key = ? RETURNING trigger').get(headKey(pull));
-  return row?.trigger === 'open' || row?.trigger === 'push' ? row.trigger : undefined;
+  return row?.trigger === 'open' || row?.trigger === 'push' || row?.trigger === 'draft' ? row.trigger : undefined;
 }
 
 /** Worker-local only: the text is never written to Convex. A later mention of the same head replaces it. */

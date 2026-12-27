@@ -171,7 +171,7 @@ export async function receiveWebhook(input: {
   secret: string;
   allowedInstallationId: number;
   /** Records that a pull request event, not a person, asked for the review of this head. */
-  onReviewEvent?: (event: { owner: string; repo: string; number: number; head: string; trigger: 'open' | 'push' }) => void;
+  onReviewEvent?: (event: { owner: string; repo: string; number: number; head: string; trigger: 'open' | 'push' | 'draft' }) => void;
   /** A pull request has closed or merged, so what was left on it can be learned from. */
   onPullClosed?: (pull: { installationId: number; owner: string; repo: string; number: number }) => void;
   /** Records the instructions a person gave with an @-mention (`@bot review this RFC`) for the head they were given on. */
@@ -203,7 +203,7 @@ export async function receiveWebhook(input: {
         commentId: command.commentId,
       });
     }
-    if (command?.command === 'review') await reviewOnMention(command, input.onReviewInstructions);
+    if (command?.command === 'review') await reviewOnMention(command, input.onReviewInstructions, input.onReviewEvent);
     if (command?.command === 'question') await answerQuestion(command, input.onReviewInstructions);
     return { status: 204 as const };
   }
@@ -259,6 +259,7 @@ export async function receiveWebhook(input: {
 async function reviewOnMention(
   command: IssueCommentCommand,
   onReviewInstructions?: (request: { owner: string; repo: string; number: number; head: string; instructions: string }) => void,
+  onReviewEvent?: Parameters<typeof receiveWebhook>[0]['onReviewEvent'],
 ) {
   try {
     const current = await currentPullLifecycle(command.installationId, command.owner, command.repo, command.number);
@@ -268,6 +269,10 @@ async function reviewOnMention(
     // A bare mention passes an empty string, which clears instructions an earlier mention left unread.
     const keepInstructions = (accepted: unknown) => {
       if (accepted === false) return;
+      // `review this draft` lets this one review of a draft through the draft opt-in (TRIG-4).
+      if (command.reviewDraft) {
+        onReviewEvent?.({ owner: command.owner, repo: command.repo, number: command.number, head: current.headSha, trigger: 'draft' });
+      }
       onReviewInstructions?.({
         owner: command.owner, repo: command.repo, number: command.number,
         head: current.headSha, instructions: command.instructions ?? '',

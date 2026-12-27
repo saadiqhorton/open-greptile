@@ -49,6 +49,7 @@ vi.mock('./github.ts', () => ({
   answerThread: mocks.answerThread,
   reactToPull: vi.fn(async () => {}),
   fetchRepository: mocks.fetch,
+  pullRequestCommitFiles: vi.fn(async () => []),
   postSkipComment: mocks.postSkip,
   WorkerError: class extends Error {
     code: string;
@@ -230,5 +231,12 @@ describe('strictness through processJob (OUT-57)', () => {
     // The faked WorkerError here drops the message; the message itself is asserted on the policy loader.
     expect(mocks.failureReason).toHaveBeenCalledWith('job', expect.stringContaining('review_failed'));
     expect(finishStatuses()).not.toContain('completed');
+  });
+});
+
+describe('draft override through processJob (TRIG-4)', () => {
+  it.each([['draft', false], ['manual', true]] as const)('TRIG-4 a %s trigger passes draft %s to the draft filter', async (trigger, draft) => {
+    await processWith({}, trigger, { facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Add retries', description: 'Body', draft: true } });
+    expect(mocks.preflight).toHaveBeenCalledWith(expect.objectContaining({ draft }));
   });
 });

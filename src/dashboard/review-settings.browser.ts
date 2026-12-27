@@ -24,7 +24,7 @@ function repositorySection(page: Page, name: string) {
   return page.locator("article.repository-section").filter({ has: page.getByRole("heading", { name, exact: true }) });
 }
 
-test("organization and repository review settings save through the demo API, survive a reload, clear, and restore the originals", async ({ page, request, baseURL }) => {
+test("TRIG-26 organization and repository review settings save through the demo API, survive a reload, clear, and restore the originals", async ({ page, request, baseURL }) => {
   const origin = new URL(baseURL!).origin;
   const before = await readSettings(request);
   const repository = before.repositories[0];
@@ -38,7 +38,7 @@ test("organization and repository review settings save through the demo API, sur
     const organization = page.locator("#settings-organization-review");
     await expect(organization.getByRole("heading", { name: "Organization defaults" })).toBeVisible();
     await organization.getByLabel("Strictness").selectOption("3");
-    await organization.getByLabel("Draft pull requests").selectOption("skip");
+    await organization.getByLabel("Review draft pull requests").selectOption("skip");
     await organization.getByLabel("Use worker default for comment types").uncheck();
     await organization.getByLabel("Style comments").uncheck();
     await organization.getByLabel("Instructions").fill("Prefer small, reversible changes.");
@@ -72,7 +72,7 @@ test("organization and repository review settings save through the demo API, sur
     await page.reload();
     const organizationAfterReload = page.locator("#settings-organization-review");
     await expect(organizationAfterReload.getByLabel("Strictness")).toHaveValue("3");
-    await expect(organizationAfterReload.getByLabel("Draft pull requests")).toHaveValue("skip");
+    await expect(organizationAfterReload.getByLabel("Review draft pull requests")).toHaveValue("skip");
     await expect(organizationAfterReload.getByLabel("Style comments")).not.toBeChecked();
     await expect(organizationAfterReload.getByLabel("Instructions")).toHaveValue("Prefer small, reversible changes.");
     await expect(organizationAfterReload.getByLabel("Skip labels")).toHaveValue("skip-review\nbot");
@@ -102,7 +102,7 @@ test("organization and repository review settings save through the demo API, sur
     await expect(sectionAfterReload.getByLabel("Strictness")).toHaveValue("1");
     await expect(sectionAfterReload.getByLabel("Logic comments")).not.toBeChecked();
     await expect(sectionAfterReload.getByLabel("Syntax comments")).toBeChecked();
-    await expect(sectionAfterReload.getByLabel("Draft pull requests")).toHaveValue("");
+    await expect(sectionAfterReload.getByLabel("Review draft pull requests")).toHaveValue("");
     await expect(page.locator("#settings-organization-review").getByLabel("Strictness")).toHaveValue("3");
 
     // The repository returns to the organization defaults.

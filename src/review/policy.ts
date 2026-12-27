@@ -102,8 +102,9 @@ export const reviewSettingsSchema = z.object({
   includeBranches: prPatterns.optional(),
   ignoreKeywords: keywordList.optional(),
   includeKeywords: keywordList.optional(),
-  // Draft pull requests are ignored unless this is true (P2-04).
+  // Draft pull requests are ignored unless this is true (P2-04). `triggerOnDrafts` is the documented alias (TRIG-26).
   reviewDrafts: z.boolean().optional(),
+  triggerOnDrafts: z.boolean().optional(),
   // Whether automatic reviews run at all (SET-3, TRIG-30). Comments and dashboard reruns still run.
   enabled: z.boolean().optional(),
   // Which automatic triggers may start a review (TRIG-1): open, push (new commits), rebase (history
@@ -412,9 +413,17 @@ export class ReviewPolicy {
     }, facts);
   }
 
-  /** Draft pull requests are reviewed only when the root config opts in (P2-04). */
+  /**
+   * Draft pull requests are reviewed only when opted in (P2-04). `reviewDrafts` and its alias `triggerOnDrafts`
+   * are read per layer, root config first, then dashboard defaults; `reviewDrafts` wins within a layer (TRIG-26).
+   */
   reviewDrafts(): boolean {
-    return this.rootSetting("reviewDrafts") === true;
+    const layers = [this.configs.get(".")?.settings, ...[...this.defaultLayers].reverse().map(({ settings }) => settings)];
+    for (const settings of layers) {
+      const value = settings?.reviewDrafts ?? settings?.triggerOnDrafts;
+      if (value !== undefined) return value;
+    }
+    return false;
   }
 
   /** Whether automatic reviews run for this repository; unset keeps them on (SET-3, TRIG-30). */
