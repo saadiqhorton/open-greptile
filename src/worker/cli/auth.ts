@@ -219,9 +219,18 @@ export const loginCommand: CliCommand = async (argv, context) => {
     return 2;
   }
 
-  // The first line of stdin is the key; an empty stdin leaves no key and fails below.
-  const stdinKey = keyFromStdin && context.readStdin ? (await context.readStdin()).split(/\r?\n/)[0] : undefined;
-  const apiKey = (keyFromStdin ? stdinKey : (values['api-key'] ?? context.env.OPENGREPTILE_API_KEY))?.trim();
+  // At a terminal the key is asked for when no flag, env var or stdin pipe supplies it (CLI-10). Piped stdin is read as before.
+  const ask = context.stdinIsTTY === true ? context.ask : undefined;
+  const flagOrEnvKey = values['api-key'] ?? context.env.OPENGREPTILE_API_KEY;
+  let rawKey: string | undefined;
+  if (keyFromStdin) {
+    rawKey = ask ? await ask('API key: ') : context.readStdin ? (await context.readStdin()).split(/\r?\n/)[0] : undefined;
+  } else if (flagOrEnvKey === undefined && ask) {
+    rawKey = await ask('API key: ');
+  } else {
+    rawKey = flagOrEnvKey;
+  }
+  const apiKey = rawKey?.trim();
   if (!apiKey) {
     context.stderr(`Provide the key with --api-key <key>, pipe it to --api-key, or set OPENGREPTILE_API_KEY. Browser sign-in is not available.\n${loginUsage}\n`);
     return 2;

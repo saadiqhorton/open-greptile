@@ -72,7 +72,7 @@ const PROOF_ASSETS = [
     mediaType: "video/webm",
     kind: "video",
     title: "Creating a Flowcheck flow",
-    description: "Write a user journey, save it, then visit its configuration and sandbox tabs.",
+    description: "Shows the screens from before the redesign now in progress. Write a user journey, save it, then visit its configuration and sandbox tabs.",
   },
   {
     id: "api",
