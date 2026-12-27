@@ -113,6 +113,21 @@ describe('review settings API', () => {
     expect(response.json.reviewDrafts).toBe(false);
   });
 
+  it('API-46 repository read includes autoReview and reviewDrafts from the repository layer', async () => {
+    saveSettings({ owner: 'acme', repo: 'web', review: { autoReview: ['open'] } });
+    const port = await serve();
+    const response = await call(port, 'GET', `/v1/review-settings?repositoryId=${encodeURIComponent(repoId)}`, { headers: bearer(newSecret()) });
+    expect(response.status).toBe(200);
+    expect(response.json).toMatchObject({ level: 'REPOSITORY', reviewDrafts: false, settings: { autoReview: ['open'] } });
+  });
+
+  it('API-46 cannot read team-level settings directly, so a teamId selector is refused as unknown_field', async () => {
+    const port = await serve();
+    const response = await call(port, 'GET', `/v1/review-settings?teamId=team-1`, { headers: bearer(newSecret()) });
+    expect(response.status).toBe(400);
+    expect(response.json.type).toBe('unknown_field');
+  });
+
   it('API-46 GET returns 404 for a repositoryId that matches no repository', async () => {
     const port = await serve();
     const response = await call(port, 'GET', '/v1/review-settings?repositoryId=missing', { headers: bearer(newSecret()) });

@@ -48,6 +48,11 @@ describe('settings command', () => {
     expect((await run('set', 'apiBaseUrl', 'http://127.0.0.1:8080')).code).toBe(0);
   });
 
+  it('CLI-76 settings path prints the settings file location and takes no operands', async () => {
+    expect(await run('path')).toMatchObject({ code: 0, stdout: `${join(configDir, 'settings.json')}\n` });
+    expect((await run('path', 'extra')).code).toBe(2);
+  });
+
   it('CLI-89 apiBaseUrl rejects non-URL, non-http and path-bearing values with exit 2', async () => {
     for (const bad of ['og.example.com', 'ftp://og.example.com', 'https://og.example.com/api']) {
       const result = await run('set', 'apiBaseUrl', bad);

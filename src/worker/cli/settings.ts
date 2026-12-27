@@ -224,6 +224,11 @@ export const settingsCommand: CliCommand = async (argv, context) => {
         if (json) context.stdout(`${JSON.stringify(viewOf(key, saved))}\n`);
         return 0;
       }
+      case 'path': {
+        if (operands.length > 0) return usage(context, 'settings path takes no operands');
+        context.stdout(`${join(context.configDir, settingsFileName)}\n`);
+        return 0;
+      }
       default:
         return usage(context, verb === undefined ? 'missing settings subcommand' : `unknown settings subcommand ${verb}`);
     }

@@ -53,6 +53,7 @@ import { ruleRoutes } from './api-v1/rules.ts';
 import { handleMcpHttp } from './mcp-server.ts';
 import { catalogTools } from './mcp-tools/catalog.ts';
 import { analyticsTools } from './mcp-tools/analytics.ts';
+import { findingTools } from './mcp-tools/findings.ts';
 import { reviewTools } from './mcp-tools/reviews.ts';
 import type { McpDeps } from './mcp-tools/types.ts';
 
@@ -193,7 +194,7 @@ const v1Routes = [
 
 /** The `/mcp` tools read the same repository and job lists as `/v1`. */
 const mcpDeps: McpDeps = { repositories: apiRepositories, jobs: history };
-const mcpTools = [...reviewTools(mcpDeps), ...catalogTools(mcpDeps), ...settingsTools(mcpDeps), ...analyticsTools(mcpDeps)];
+const mcpTools = [...reviewTools(mcpDeps), ...catalogTools(mcpDeps), ...settingsTools(mcpDeps), ...analyticsTools(mcpDeps), ...findingTools(mcpDeps)];
 
 function getRepo(repositories: Array<{ owner: string; repo: string }>, owner: string, repo: string) {
   const match = repositories.find((entry) => repoKey(entry.owner, entry.repo) === repoKey(owner, repo));

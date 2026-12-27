@@ -144,6 +144,17 @@ describe('remote CLI rows', () => {
     expect(await statusFor('FAILED')).toBe(4);
   });
 
+  it('CLI-22 review status exits 5 when the review was cancelled, and 1 for any other skip', async () => {
+    const { context } = setup();
+    const { dir, sha } = gitRepo('git@github.com:acme/api.git');
+    const statusFor = (fields: { status: string; skipReason: string | null }) => {
+      reply = () => ({ status: 200, body: { items: [review({ head: sha, ...fields })], nextCursor: null } });
+      return reviewsCommand(['status', '--repo', dir], context);
+    };
+    expect(await statusFor({ status: 'SKIPPED', skipReason: 'CANCELLED' })).toBe(5);
+    expect(await statusFor({ status: 'SKIPPED', skipReason: null })).toBe(1);
+  });
+
   it('CLI-62 review status takes --commit and prints the review as --json', async () => {
     const { context, out } = setup();
     const { dir, sha } = gitRepo('https://github.com/acme/api.git');

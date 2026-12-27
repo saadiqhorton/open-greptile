@@ -86,9 +86,28 @@ const formSettingKeys = [
   "updateSummaryOnly",
   "requiredConfidenceScore",
   "commentHeader",
+  "autoApprove",
 ];
 const formFilterKeys = ["labels", "authors", "baseBranches"];
 const formSummaryKeys = [...summarySectionIds, "badge", "target"];
+const approvalListKeys = ["includePaths", "excludePaths", "includeAuthors", "excludeAuthors", "includeBranches", "excludeBranches", "labels", "disabledLabels", "includeRepositories", "excludeRepositories"] as const;
+const approvalKeywordKeys = ["includeKeywords", "ignoreKeywords"] as const;
+const approvalFilterKeys = [...approvalListKeys, ...approvalKeywordKeys] as const;
+type ApprovalFilterKey = (typeof approvalFilterKeys)[number];
+const approvalFilterLabels: Record<ApprovalFilterKey, string> = {
+  includePaths: "Approve only PRs that touch these paths",
+  excludePaths: "Never approve PRs that touch these paths",
+  includeAuthors: "Approve only these authors",
+  excludeAuthors: "Never approve these authors",
+  includeBranches: "Approve only these base branches",
+  excludeBranches: "Never approve these base branches",
+  labels: "Approve only with these labels",
+  disabledLabels: "Never approve with these labels",
+  includeRepositories: "Approve only these repositories",
+  excludeRepositories: "Never approve these repositories",
+  includeKeywords: "Approve only when the title or description has",
+  ignoreKeywords: "Never approve when the title or description has",
+};
 
 type SummarySectionDraft = { enabled: "" | "shown" | "hidden"; collapsed: "" | "collapsed" | "expanded" };
 type SummaryTargetSetting = NonNullable<NonNullable<ReviewSettings["summary"]>["target"]>;
@@ -117,6 +136,9 @@ export interface ReviewSettingsDraft {
   updateSummaryOnly: "" | "on" | "off";
   requiredConfidenceScore: "" | "0" | "1" | "2" | "3" | "4" | "5";
   commentHeader: string;
+  autoApprove: "" | "on" | "off";
+  /** Auto-approve filters, one entry per line (keywords as typed). */
+  approval: Record<ApprovalFilterKey, string>;
   /** Greptile section keys. Each field is inherited, or set to yes or no. */
   greptile: Record<GreptileSectionKey, GreptileSectionDraft>;
   /** Top-level list settings, one entry per line. */
@@ -131,6 +153,11 @@ function toLines(list: string[] | undefined): string {
 
 function fromLines(text: string): string[] {
   return text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
+}
+
+/** Saved approval filter values as form text: lists one per line, keywords as saved. */
+function approvalText(value: string | string[] | undefined): string {
+  return Array.isArray(value) ? value.join("\n") : value ?? "";
 }
 
 /** Copies an object without the given keys. */
@@ -211,6 +238,8 @@ export function draftFromSettings(settings?: ReviewSettings): ReviewSettingsDraf
     updateSummaryOnly: onOffState(settings?.updateSummaryOnly),
     requiredConfidenceScore: settings?.requiredConfidenceScore === undefined ? "" : String(settings.requiredConfidenceScore) as ReviewSettingsDraft["requiredConfidenceScore"],
     commentHeader: settings?.commentHeader ?? "",
+    autoApprove: onOffState(settings?.autoApprove?.enabled),
+    approval: Object.fromEntries(approvalFilterKeys.map((key) => [key, approvalText(settings?.autoApprove?.filters?.[key])])) as Record<ApprovalFilterKey, string>,
     greptile: Object.fromEntries(greptileSectionKeys.map((key) => [key, greptileDraft(settings?.[key])])) as Record<GreptileSectionKey, GreptileSectionDraft>,
     preserved: settings ?? {},
   };
@@ -288,6 +317,18 @@ export function settingsFromDraft(draft: ReviewSettingsDraft): { settings?: Revi
   if (draft.updateSummaryOnly) settings.updateSummaryOnly = draft.updateSummaryOnly === "on";
   if (draft.requiredConfidenceScore) settings.requiredConfidenceScore = Number(draft.requiredConfidenceScore);
   if (draft.commentHeader.trim()) settings.commentHeader = draft.commentHeader;
+  const approval: NonNullable<ReviewSettings["autoApprove"]> = omit<NonNullable<ReviewSettings["autoApprove"]>>(draft.preserved.autoApprove, ["enabled", "filters"]);
+  const approvalFilters: NonNullable<NonNullable<ReviewSettings["autoApprove"]>["filters"]> = {};
+  for (const key of approvalListKeys) {
+    const list = fromLines(draft.approval[key]);
+    if (list.length) approvalFilters[key] = list;
+  }
+  for (const key of approvalKeywordKeys) {
+    if (draft.approval[key].trim()) approvalFilters[key] = draft.approval[key];
+  }
+  if (draft.autoApprove) approval.enabled = draft.autoApprove === "on";
+  if (Object.keys(approvalFilters).length) approval.filters = approvalFilters;
+  if (Object.keys(approval).length) settings.autoApprove = approval;
   for (const key of greptileSectionKeys) {
     const value: GreptileSectionSetting = {};
     for (const field of greptileFields) {
@@ -437,6 +478,23 @@ export function ReviewSettingsFields({ idPrefix, draft, onChange, inheritLabel, 
           </label>
         ))}
         <p className="flowcheck-settings-hint publication-hint" id={id("lists-hint")}>One per line. Labels, authors and branches are case-insensitive globs. Keywords match the title or description, ignoring case. An empty field uses the {inherit}.</p>
+      </fieldset>
+
+      <fieldset className="flowcheck-settings" disabled={disabled} id="settings-auto-approve">
+        <legend>Auto-approve</legend>
+        <label>Auto-approve clean reviews
+          <select value={draft.autoApprove} onChange={(event) => set({ autoApprove: event.target.value as ReviewSettingsDraft["autoApprove"] })}>
+            <option value="">Inherit</option>
+            <option value="on">On</option>
+            <option value="off">Off</option>
+          </select>
+        </label>
+        {approvalFilterKeys.map((key) => (
+          <label key={key}>{approvalFilterLabels[key]}
+            <textarea rows={2} aria-describedby={id("approval-hint")} value={draft.approval[key]} onChange={(event) => set({ approval: { ...draft.approval, [key]: event.target.value } })} />
+          </label>
+        ))}
+        <p className="flowcheck-settings-hint publication-hint" id={id("approval-hint")}>Auto-approval needs the Confidence Score section shown and a clean 5/5 review. One entry per line; globs are case-insensitive. Include lists need a match; exclude lists must not match. Leave a field empty to inherit.</p>
       </fieldset>
 
       <fieldset className="flowcheck-settings" disabled={disabled}>

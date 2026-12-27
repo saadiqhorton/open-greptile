@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { MatchedFilter, PullRequestFacts } from '../review/filters.ts';
+import { globMatch, type MatchedFilter, type PullRequestFacts } from '../review/filters.ts';
 import type { ReviewResult } from '../review/types.ts';
 import type { Job } from './types.ts';
 import type { FlowcheckHookResult } from './flowcheck-hook.ts';
@@ -10,28 +10,89 @@ export type RiskLevel = (typeof riskLevels)[number];
 
 const riskRank = (level: RiskLevel) => riskLevels.indexOf(level);
 
+const globList = z.array(z.string().max(300)).max(64);
+const keywordText = z.string().max(10_000);
+
+/**
+ * `autoApprove.filters` (APPR-16, APPR-22 to APPR-29). Include lists need at least one match; exclude lists
+ * need none. Branch, author, label and repository globs compare case-insensitively; keywords are substrings
+ * of the title and description, one per line. Path entries match a glob, the exact path, or anything beneath
+ * a directory entry; every changed file (both sides of a rename) is checked.
+ */
+export const autoApproveFiltersSchema = z.object({
+  includePaths: globList.optional(),
+  excludePaths: globList.optional(),
+  includeAuthors: globList.optional(),
+  excludeAuthors: globList.optional(),
+  includeBranches: globList.optional(),
+  excludeBranches: globList.optional(),
+  labels: globList.optional(),
+  disabledLabels: globList.optional(),
+  includeKeywords: keywordText.optional(),
+  ignoreKeywords: keywordText.optional(),
+  includeRepositories: globList.optional(),
+  excludeRepositories: globList.optional(),
+});
+export type AutoApproveFilterSet = z.infer<typeof autoApproveFiltersSchema>;
+
 /** `autoApprove` settings. Unknown keys (such as `instructions`, APPR-17) are stripped. */
 export const autoApprovePolicySchema = z.object({
   enabled: z.boolean().optional(),
   riskCeiling: z.enum(riskLevels).optional(),
+  filters: autoApproveFiltersSchema.optional(),
 });
 export type AutoApprovePolicy = z.infer<typeof autoApprovePolicySchema>;
+
+/**
+ * The policy a decision reads. `filters` is one layer's object; `filterSets` holds several layers' objects that
+ * all must pass (the stricter-wins form, APPR-14 and APPR-15).
+ */
+export interface ApprovalPolicy {
+  enabled?: boolean;
+  riskCeiling?: RiskLevel;
+  filters?: AutoApproveFilterSet;
+  filterSets?: AutoApproveFilterSet[];
+}
 
 export interface ResolvedAutoApprovePolicy {
   enabled: boolean;
   riskCeiling: RiskLevel;
+  filterSets?: AutoApproveFilterSet[];
+}
+
+function filterSetsOf(policy: ApprovalPolicy | undefined): AutoApproveFilterSet[] {
+  return [...(policy?.filterSets ?? []), ...(policy?.filters ? [policy.filters] : [])];
+}
+
+/**
+ * Stricter-wins across the layers of one scope (APPR-14): the dashboard default and each config file. Every
+ * field a layer sets counts: `enabled` needs every set value true, the lowest riskCeiling wins, and every
+ * filter object applies. A field no layer sets stays unset.
+ */
+export function mergeAutoApprovePolicies(layers: ReadonlyArray<AutoApprovePolicy | undefined>): ApprovalPolicy | undefined {
+  const defined = layers.filter((layer): layer is AutoApprovePolicy => layer !== undefined);
+  if (defined.length === 0) return undefined;
+  const enabled = defined.flatMap((layer) => (layer.enabled === undefined ? [] : [layer.enabled]));
+  const ceilings = defined.flatMap((layer) => (layer.riskCeiling === undefined ? [] : [riskRank(layer.riskCeiling)]));
+  const filterSets = defined.flatMap((layer) => (layer.filters === undefined ? [] : [layer.filters]));
+  return {
+    ...(enabled.length ? { enabled: enabled.every(Boolean) } : {}),
+    ...(ceilings.length ? { riskCeiling: riskLevels[Math.min(...ceilings)] ?? 'critical' } : {}),
+    ...(filterSets.length ? { filterSets } : {}),
+  };
 }
 
 /**
  * Strictest-wins across config scopes (APPR-15). Enabled only when every scope sets
- * `enabled: true`; the lowest riskCeiling wins. A scope without the setting counts as
+ * `enabled: true`; the lowest riskCeiling wins; every scope's filters apply. A scope without the setting counts as
  * disabled with no cap.
  */
-export function strictestAutoApprovePolicy(scopes: ReadonlyArray<AutoApprovePolicy | undefined>): ResolvedAutoApprovePolicy {
+export function strictestAutoApprovePolicy(scopes: ReadonlyArray<ApprovalPolicy | undefined>): ResolvedAutoApprovePolicy {
   if (scopes.length === 0) return { enabled: false, riskCeiling: 'critical' };
   const enabled = scopes.every((scope) => scope?.enabled === true);
   const lowest = Math.min(...scopes.map((scope) => riskRank(scope?.riskCeiling ?? 'critical')));
-  return { enabled, riskCeiling: riskLevels[lowest] ?? 'critical' };
+  const filterSets = scopes.flatMap(filterSetsOf);
+  return { enabled, riskCeiling: riskLevels[lowest] ?? 'critical', ...(filterSets.length ? { filterSets } : {}) };
 }
 
 /** The pull request as GitHub reports it now, read fresh before any decision or write. */
@@ -41,10 +102,14 @@ export interface PullSnapshot {
   merged: boolean;
   draft: boolean;
   facts: PullRequestFacts;
+  /** `owner/repo` of the pull request. */
+  repository?: string;
+  /** Changed file paths, both sides of a rename. Undefined when the file list was not read. */
+  paths?: string[];
 }
 
 export interface AutoApprovalInput {
-  policy: AutoApprovePolicy | undefined;
+  policy: ApprovalPolicy | undefined;
   review: Pick<ReviewResult, 'verdict' | 'confidence' | 'findings' | 'outsideDiff' | 'coverage'>;
   /** The head the review ran on (`job.head`). */
   reviewedHead: string;
@@ -69,6 +134,7 @@ export type WithholdReason =
   | 'head_moved'
   | 'blocked_label'
   | 'filtered'
+  | 'approval_filtered'
   | 'risk_unassessed'
   | 'risk_above_ceiling';
 
@@ -81,7 +147,7 @@ export type AutoApprovalDecision =
  * the Flowcheck result and proceeds only on a `passed` run; any other outcome, or no result at all,
  * withholds it by disabling this decision's policy. When the setting is off the run is ignored.
  */
-export function gateApprovalOnFlowcheck<Policy extends AutoApprovePolicy>(
+export function gateApprovalOnFlowcheck<Policy extends ApprovalPolicy>(
   policy: Policy | undefined,
   flowcheckAutoApprove: boolean,
   status: FlowcheckHookResult['flowcheckStatus'] | undefined,
@@ -90,7 +156,56 @@ export function gateApprovalOnFlowcheck<Policy extends AutoApprovePolicy>(
   return status === 'passed' ? policy : { ...policy, enabled: false };
 }
 
-/** Pure decision (APPR-2, 4, 5, 6, 7, 9, 13, 18). The first failing rule decides. */
+const ci = (pattern: string, value: string) => globMatch(pattern.toLowerCase(), value.toLowerCase());
+
+/** A list field passes when an include list has a match among `values` and no exclude pattern matches any of them. */
+function listPasses(values: readonly string[], includes: readonly string[] | undefined, excludes: readonly string[] | undefined) {
+  const included = !includes?.length || values.some((value) => includes.some((pattern) => ci(pattern, value)));
+  return included && !values.some((value) => excludes?.some((pattern) => ci(pattern, value)));
+}
+
+/** A path entry covers the exact path, a glob match, or everything beneath a directory entry (APPR-24). */
+function pathMatches(pattern: string, file: string) {
+  const directory = pattern.replace(/\/+$/, '');
+  return globMatch(pattern, file) || (directory !== '' && (file === directory || file.startsWith(`${directory}/`)));
+}
+
+function keywordLines(text: string | undefined) {
+  return (text ?? '').split(/\r?\n/).map((line) => line.trim().toLowerCase()).filter(Boolean);
+}
+
+/**
+ * True when one filter set passes for this pull request (APPR-16, APPR-22 to APPR-29). Unknown changed files
+ * fail a path filter closed.
+ */
+export function approvalFiltersPass(filters: AutoApproveFilterSet, pull: PullSnapshot): boolean {
+  const labels = pull.facts.labels ?? [];
+  const author = pull.facts.author ?? '';
+  const branch = pull.facts.baseBranch ?? '';
+  const text = `${pull.facts.title ?? ''}\n${pull.facts.description ?? ''}`.toLowerCase();
+
+  const repositoryPasses = listPasses([pull.repository ?? ''], filters.includeRepositories, filters.excludeRepositories);
+  const labelsPass = listPasses(labels, filters.labels, filters.disabledLabels);
+  const authorsPass = listPasses([author], filters.includeAuthors, filters.excludeAuthors);
+  const branchesPass = listPasses([branch], filters.includeBranches, filters.excludeBranches);
+  const includeKeywords = keywordLines(filters.includeKeywords);
+  const keywordsPass = (!includeKeywords.length || includeKeywords.some((keyword) => text.includes(keyword)))
+    && !keywordLines(filters.ignoreKeywords).some((keyword) => text.includes(keyword));
+
+  const includePaths = filters.includePaths ?? [];
+  const excludePaths = filters.excludePaths ?? [];
+  const files = pull.paths;
+  const pathsPass = (() => {
+    if (includePaths.length === 0 && excludePaths.length === 0) return true;
+    if (files === undefined) return false;
+    if (includePaths.length > 0 && (files.length === 0 || !files.every((file) => includePaths.some((pattern) => pathMatches(pattern, file))))) return false;
+    return !files.some((file) => excludePaths.some((pattern) => pathMatches(pattern, file)));
+  })();
+
+  return repositoryPasses && labelsPass && authorsPass && branchesPass && keywordsPass && pathsPass;
+}
+
+/** Pure decision (APPR-2, 4, 5, 6, 7, 9, 13, 16, 18, 22-29). The first failing rule decides. */
 export function decideAutoApproval(input: AutoApprovalInput): AutoApprovalDecision {
   const withhold = (reason: WithholdReason): AutoApprovalDecision => ({ approve: false, reason, input });
   const { policy, review, pull } = input;
@@ -108,6 +223,7 @@ export function decideAutoApproval(input: AutoApprovalInput): AutoApprovalDecisi
   const labels = (pull.facts.labels ?? []).map((label) => label.toLowerCase());
   if (withholdingLabels.some((label) => labels.includes(label))) return withhold('blocked_label');
   if (input.reviewFilter(pull.facts)) return withhold('filtered');
+  if (!filterSetsOf(policy).every((filters) => approvalFiltersPass(filters, pull))) return withhold('approval_filtered');
 
   const ceiling = policy.riskCeiling ?? 'critical';
   if (ceiling !== 'critical') {
@@ -139,22 +255,36 @@ export interface ReviewRecord {
   user?: { login?: string | null } | null;
 }
 
-/** The GitHub calls auto-approve needs. The real client must paginate `listReviews`. */
+export interface ChangedFileRecord {
+  filename: string;
+  previous_filename?: string | null;
+}
+
+/** The GitHub calls auto-approve needs. The real client must paginate `listReviews` and `listFiles`. */
 export interface AutoApproveClient {
   getPull(query: { owner: string; repo: string; pull_number: number }): Promise<PullResponse>;
   listReviews(query: { owner: string; repo: string; pull_number: number }): Promise<ReviewRecord[]>;
+  /** Changed files; read only when the policy has path filters. Without it, path filters withhold. */
+  listFiles?(query: { owner: string; repo: string; pull_number: number }): Promise<ChangedFileRecord[]>;
   createReview(query: { owner: string; repo: string; pull_number: number; commit_id: string; event: 'APPROVE' }): Promise<unknown>;
   dismissReview(query: { owner: string; repo: string; pull_number: number; review_id: number; message: string }): Promise<unknown>;
 }
 
-/** Reads the pull request now, mapped to the fields a decision needs. */
-export async function readPull(client: AutoApproveClient, job: Pick<Job, 'owner' | 'repo' | 'number'>): Promise<PullSnapshot> {
-  const { data } = await client.getPull({ owner: job.owner, repo: job.repo, pull_number: job.number });
+/** Reads the pull request now, mapped to the fields a decision needs. The file list is read only for path filters. */
+export async function readPull(client: AutoApproveClient, job: Pick<Job, 'owner' | 'repo' | 'number'>, policy?: ApprovalPolicy): Promise<PullSnapshot> {
+  const params = { owner: job.owner, repo: job.repo, pull_number: job.number };
+  const { data } = await client.getPull(params);
+  const pathFilters = filterSetsOf(policy).some((filters) => (filters.includePaths?.length ?? 0) + (filters.excludePaths?.length ?? 0) > 0);
+  const paths = pathFilters && client.listFiles
+    ? (await client.listFiles(params)).flatMap((file) => [file.filename, file.previous_filename].filter((name): name is string => Boolean(name)))
+    : undefined;
   return {
     headSha: data.head?.sha,
     open: data.state === 'open',
     merged: Boolean(data.merged_at),
     draft: data.draft !== false,
+    repository: `${job.owner}/${job.repo}`,
+    paths,
     facts: {
       labels: (data.labels ?? []).map((label) => label?.name ?? '').filter(Boolean),
       author: data.user?.login ?? undefined,
@@ -186,7 +316,7 @@ export async function applyAutoApproval(
   const botLogin = process.env.GITHUB_BOT_LOGIN?.toLowerCase();
   if (!botLogin) return { approved: false, reason: 'no_bot_identity', dismissed: 0 };
 
-  const fresh = await readPull(client, job);
+  const fresh = await readPull(client, job, decision.input.policy);
   const effective = decision.approve ? decideAutoApproval({ ...decision.input, pull: fresh }) : decision;
   const params = { owner: job.owner, repo: job.repo, pull_number: job.number };
 

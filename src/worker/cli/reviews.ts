@@ -10,7 +10,7 @@ const pageLimit = 100;
 
 type ReviewDetail = { id: string; status: string; owner: string; repo: string; number: number | null; head: string | null; result: { body: string; confidenceScore: number | null } | null; findings: Finding[] };
 type RepositoryView = { fullName: string };
-export type Review = { id: string; status: string; owner: string; repo: string; number: number | null; head: string | null; createdAt: string; confidenceScore: number | null };
+export type Review = { id: string; status: string; owner: string; repo: string; number: number | null; head: string | null; createdAt: string; confidenceScore: number | null; skipReason?: string | null };
 type Page<T> = { items: T[]; nextCursor: string | null };
 type Collected<T> = { ok: true; items: T[]; nextCursor: string | null } | { ok: false; message: string };
 
@@ -135,7 +135,7 @@ async function reviewList(argv: string[], context: CliContext): Promise<number> 
   return 0;
 }
 
-/** Exit codes: 0 completed, 1 no review, no GitHub origin, signed out, or skipped, 2 usage or not a commit, 3 still running, 4 failed. */
+/** Exit codes: 0 completed, 1 no review, no GitHub origin, signed out, or skipped, 2 usage or not a commit, 3 still running, 4 failed, 5 cancelled. */
 async function reviewStatus(argv: string[], context: CliContext): Promise<number> {
   const parsed = parse(argv, { json: { type: 'boolean' }, commit: { type: 'string' }, repo: { type: 'string' } });
   if (!parsed || parsed.positionals.length !== 0) return usage(context, 'usage: opengreptile review status [--commit SHA] [--repo PATH] [--json]');
@@ -171,6 +171,7 @@ async function reviewStatus(argv: string[], context: CliContext): Promise<number
   else context.stdout(`Review ${review.id} for ${sha}: ${review.status}\n`);
   if (review.status === 'COMPLETED') return 0;
   if (review.status === 'FAILED') return 4;
+  if (review.status === 'SKIPPED' && review.skipReason === 'CANCELLED') return 5;
   if (review.status === 'SKIPPED') return 1;
   return 3;
 }

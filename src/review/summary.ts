@@ -365,6 +365,11 @@ export function renderSummary(
         ...(finding.suggestion ? [`  **Suggested fix:** ${githubText(finding.suggestion)}`] : []),
       ].join("\n")).join("\n"));
     }
+    // Unresolved threads from earlier reviews link to their own comments; they belong to the findings section (OUT-13).
+    if (review.unresolved?.length) {
+      blocks.push("### Unresolved from earlier reviews\n\n" + review.unresolved.map((item) =>
+        `- ${githubText(item.path)} · [${githubText(item.title)}](<${item.url}>)`).join("\n"));
+    }
     lines.push(sectionBlock("findings", "<h3>Important Files Changed</h3>", blocks.join("\n\n"), settings.sections.findings));
   }
 
@@ -378,10 +383,6 @@ export function renderSummary(
     }
   }
 
-  if (review.unresolved?.length) {
-    lines.push(`### Unresolved from earlier reviews\n\n${review.unresolved.map((item) =>
-      `- ${githubText(item.path)} · [${githubText(item.title)}](<${item.url}>)`).join("\n")}`);
-  }
   if (review.checks?.length) {
     lines.push(`### CI at review time\n\n${review.checks.slice(0, 6).map((item) =>
       `- [${githubText(item.name)}](<${item.url}>) · ${githubText(item.conclusion ?? item.status)}`).join("\n")}`);

@@ -1051,8 +1051,9 @@ export async function autoApproveReview(
       listReviews: async (query) => await octokit.paginate(octokit.rest.pulls.listReviews, { ...query, per_page: 100 }) as ReviewRecord[],
       createReview: (query) => octokit.rest.pulls.createReview(query),
       dismissReview: (query) => octokit.rest.pulls.dismissReview(query),
+      listFiles: async (query) => await octokit.paginate(octokit.rest.pulls.listFiles, { ...query, per_page: 100 }),
     };
-    const pull = await readPull(client, job);
+    const pull = await readPull(client, job, policy);
     // Without a review the decision withholds on `disabled` before it reads this placeholder.
     const decision = review
       ? decideAutoApproval({ policy, review, reviewedHead: job.head, pull, reviewFilter })

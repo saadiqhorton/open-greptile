@@ -7,7 +7,7 @@ import { globMatch, matchFilter, type ListFilterField, type MatchedFilter, type 
 import type { BlobEntry, Repository } from "./git.ts";
 import { defaultSummarySettings, summarySectionIds, type SummarySectionId, type SummarySettings, type SummaryTarget } from "./summary.ts";
 import { normalizeSeverity, severityRank, type Severity } from "./severity.ts";
-import { autoApprovePolicySchema, strictestAutoApprovePolicy, type ResolvedAutoApprovePolicy } from "../worker/auto-approve.ts";
+import { autoApprovePolicySchema, mergeAutoApprovePolicies, strictestAutoApprovePolicy, type ResolvedAutoApprovePolicy } from "../worker/auto-approve.ts";
 
 const pathScopes = z.array(z.string().max(300)).max(64);
 const prPatterns = z.array(z.string().max(300)).max(64);
@@ -525,10 +525,14 @@ export class ReviewPolicy {
    * nearest config that applies to a reviewed file. A nested config therefore
    * wins for a review that changes files beneath it.
    */
-  /** Each path takes its nearest setting; across paths the strictest wins (APPR-15). */
+  /**
+   * Each path merges its layers stricter-wins: the dashboard default and every config file (APPR-14). Across paths
+   * the strictest wins (APPR-15). Approval also needs the Confidence Score section on, since the 5/5 score comes from it (APPR-3).
+   */
   autoApprove(paths: string[]): ResolvedAutoApprovePolicy {
-    return strictestAutoApprovePolicy((paths.length ? paths : [""]).map((path) =>
-      this.layers(path).findLast((config) => config.settings.autoApprove !== undefined)?.settings.autoApprove));
+    const resolved = strictestAutoApprovePolicy((paths.length ? paths : [""]).map((path) =>
+      mergeAutoApprovePolicies(this.layers(path).map(({ settings }) => settings.autoApprove))));
+    return this.summary(paths).sections.confidence.enabled ? resolved : { ...resolved, enabled: false };
   }
 
   summary(paths: string[]): SummarySettings {
