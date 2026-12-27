@@ -39,7 +39,7 @@ test("the Flowcheck item leaves the sidebar while every repository has it off an
     await turnOn.click();
     await expect(page).toHaveURL(/page=flowcheck/);
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Flowcheck");
-    await expect(page.getByRole("tab", { name: "Configuration" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("tab", { name: "Settings", exact: true })).toHaveAttribute("aria-selected", "true");
     await expect(flowcheckNav).toHaveCount(0);
 
     // The direct URL still opens the configuration while the item is hidden.

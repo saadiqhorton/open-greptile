@@ -33,6 +33,8 @@ export const journeyDraftSchema = z.object({
   description: text(2000),
   goal: text(2000),
   startingPoint: text(2000).optional(),
+  folder: z.string().trim().max(60).refine((value) => !/[\u0000-\u001f\u007f]/.test(value)).optional()
+    .transform((value) => (value === undefined || value === '' ? undefined : value)),
   steps: z.array(journeyStepSchema).min(1).max(100),
 }).strict();
 

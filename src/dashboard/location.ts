@@ -2,12 +2,12 @@ import { useCallback, useEffect, useState } from "react";
 import type { Severity } from "../review/severity.ts";
 
 export type Page = "reviews" | "flowcheck" | "settings" | "setup" | "analytics" | "repositories";
-export type FlowcheckTab = "configuration" | "environments" | "flows";
+export type FlowcheckTab = "attention" | "runs" | "environments" | "configuration" | "flows";
 export type ReviewTab = "overview" | "review" | "diff" | "tour" | "chat" | "live" | "flowcheck";
 
 /**
  * Dashboard state kept in the URL search params:
- * - `?page=flowcheck&tab=configuration|environments|flows&repo=owner/repo` for Flowcheck
+ * - `?page=flowcheck&tab=attention|runs|environments|configuration|flows&repo=owner/repo` for Flowcheck (configuration is the surface Settings tab; flows shows the flow chosen with `&flow=<id>`)
  * - `?page=analytics` for Analytics, `?page=settings` for settings, or `?page=setup` for Setup (reviews is the default)
  * - `?review=<job id>` for the selected review
  * - `&tab=diff|tour|chat|flowcheck` for the review tab (review is the default)
@@ -27,7 +27,7 @@ export interface DashboardLocation {
 }
 
 const tabs: ReviewTab[] = ["overview", "review", "diff", "tour", "chat", "live", "flowcheck"];
-const flowcheckTabs: FlowcheckTab[] = ["configuration", "environments", "flows"];
+const flowcheckTabs: FlowcheckTab[] = ["attention", "runs", "environments", "configuration", "flows"];
 const jobId = /^[\w-]{1,100}$/;
 const repositoryName = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
 const locationToken = /^[\w.-]{1,100}$/;
@@ -57,7 +57,7 @@ export function readLocation(search = window.location.search): DashboardLocation
     const repo = params.get("repo") ?? "";
     return {
       page,
-      tab: flowcheckTabs.includes(tab as FlowcheckTab) ? tab as FlowcheckTab : "configuration",
+      tab: flowcheckTabs.includes(tab as FlowcheckTab) ? tab as FlowcheckTab : "attention",
       ...(repositoryName.test(repo) ? { repo } : {}),
     };
   }
@@ -96,7 +96,7 @@ export function locationSearch(location: DashboardLocation): string {
   const params = new URLSearchParams();
   if (location.page === "flowcheck") {
     params.set("page", "flowcheck");
-    params.set("tab", flowcheckTabs.includes(location.tab as FlowcheckTab) ? location.tab : "configuration");
+    params.set("tab", flowcheckTabs.includes(location.tab as FlowcheckTab) ? location.tab : "attention");
     if (location.repo && repositoryName.test(location.repo)) params.set("repo", location.repo);
   } else if (location.page === "settings" || location.page === "setup" || location.page === "analytics" || location.page === "repositories") {
     params.set("page", location.page);

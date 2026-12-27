@@ -178,7 +178,7 @@ test("flowcheck include-in-auto-approve override persists", async ({ page, reque
   const next = originalOverrides.autoApprove !== true;
   try {
     await page.goto("/?page=flowcheck");
-    await page.getByRole("tab", { name: "Configuration" }).click();
+    await page.getByRole("tab", { name: "Settings", exact: true }).click();
     await chooseAllRepositories(page);
     await page.getByLabel("Include results in auto-approve").setChecked(next);
     await page.getByRole("button", { name: "Save Flowcheck settings" }).click();
@@ -188,7 +188,7 @@ test("flowcheck include-in-auto-approve override persists", async ({ page, reque
       .toBe(next);
 
     await page.reload();
-    await page.getByRole("tab", { name: "Configuration" }).click();
+    await page.getByRole("tab", { name: "Settings", exact: true }).click();
     await chooseAllRepositories(page);
     await expect(page.getByLabel("Include results in auto-approve")).toBeChecked({ checked: next });
   } finally {

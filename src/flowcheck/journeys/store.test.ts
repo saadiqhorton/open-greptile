@@ -75,6 +75,18 @@ describe('journeyDraftSchema', () => {
     expect(journeyDraftSchema.safeParse(draft({ startingPoint: 'a'.repeat(2001) })).success).toBe(false);
   });
 
+  it('FLOW-FOLDER empty/whitespace folder is dropped', () => {
+    expect(journeyDraftSchema.parse(draft({ folder: '   ' })).folder).toBeUndefined();
+    expect(journeyDraftSchema.parse(draft({ folder: '' })).folder).toBeUndefined();
+    expect(JSON.stringify(journeyDraftSchema.parse(draft({ folder: '  ' })))).not.toContain('folder');
+  });
+
+  it('FLOW-FOLDER a 61-character folder is rejected', () => {
+    expect(journeyDraftSchema.safeParse(draft({ folder: 'a'.repeat(60) })).success).toBe(true);
+    expect(journeyDraftSchema.safeParse(draft({ folder: 'a'.repeat(61) })).success).toBe(false);
+    expect(journeyDraftSchema.safeParse(draft({ folder: 'Billing\u0007' })).success).toBe(false);
+  });
+
   it('enforces step and check limits', () => {
     const step = { action: 'Click', checks: [] as string[] };
     expect(journeyDraftSchema.safeParse(draft({ steps: [] })).success).toBe(false);
@@ -164,6 +176,22 @@ describe('JourneyStore journeys', () => {
     const updated = db.update(created.id, draft({ title: 'Renamed' }), 500);
     expect(updated).toMatchObject({ id: created.id, title: 'Renamed', origin: 'generated', author: 'model', createdAt: 100, updatedAt: 500 });
     expect(db.get(created.id)).toEqual(updated);
+  });
+
+  it('FLOW-FOLDER folder round-trips', () => {
+    const db = open();
+    const created = db.create('acme', 'web', draft({ folder: '  Billing  ' }), { origin: 'custom', author: 'a', now: 1 });
+    expect(created.folder).toBe('Billing');
+    expect(db.get(created.id)?.folder).toBe('Billing');
+    expect(db.list('acme', 'web')[0].folder).toBe('Billing');
+  });
+
+  it('FLOW-FOLDER update without folder clears it', () => {
+    const db = open();
+    const created = db.create('acme', 'web', draft({ folder: 'Billing' }), { origin: 'custom', author: 'a', now: 1 });
+    const updated = db.update(created.id, draft(), 2);
+    expect(updated?.folder).toBeUndefined();
+    expect(db.get(created.id)?.folder).toBeUndefined();
   });
 
   it('returns undefined when updating an unknown journey', () => {

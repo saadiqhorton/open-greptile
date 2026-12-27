@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import {
   ApiError,
@@ -200,10 +201,22 @@ export function FlowcheckFlows({
   repositories,
   chosenRepository,
   onRepositoryChange,
+  rail,
+  showDetail = true,
+  onOpenFlows,
+  openFlowRequest,
 }: {
   repositories: Repository[];
   chosenRepository?: string;
   onRepositoryChange?: (value: string) => void;
+  /** When set, the flow tree is drawn into this element (the Flowcheck page rail) and this component renders only the detail pane. */
+  rail?: HTMLElement | null;
+  /** The detail pane is hidden while another Flowcheck tab is in front; the tree and the open flow stay as they are. */
+  showDetail?: boolean;
+  /** Called when a flow is chosen or a new one is started, so the page can bring the flow pane to the front. */
+  onOpenFlows?: () => void;
+  /** A flow id another tab asked to open. A new object each time, so the same flow can be asked for twice. */
+  openFlowRequest?: { id: string };
 }) {
   const uid = useId();
   const [repoKey, setRepoKey] = useState("");
@@ -225,6 +238,7 @@ export function FlowcheckFlows({
   const [notice, setNotice] = useState("");
   const [actionError, setActionError] = useState("");
   const [busyProposal, setBusyProposal] = useState<string | null>(null);
+  const [closedFolders, setClosedFolders] = useState<ReadonlySet<string>>(new Set());
 
   useEffect(() => {
     if (owner === undefined || name === undefined) return;
@@ -248,6 +262,19 @@ export function FlowcheckFlows({
   const journey = journeys.find((item) => item.id === selectedId);
   const needle = query.trim().toLowerCase();
   const visible = journeys.filter((item) => item.title.toLowerCase().includes(needle));
+
+  const lastRequest = useRef<{ id: string } | undefined>(undefined);
+  useEffect(() => {
+    if (!openFlowRequest || lastRequest.current === openFlowRequest || !view || view.status !== "ready") return;
+    lastRequest.current = openFlowRequest;
+    if (!view.journeys.some((item) => item.id === openFlowRequest.id)) return;
+    setSelectedId(openFlowRequest.id);
+    setTab("instructions");
+    setEditor(null);
+    setConfirming(false);
+    setNotice("");
+    setActionError("");
+  }, [openFlowRequest, view]);
 
   const deepLink = window.location.search;
   const openedLink = useRef("");
@@ -294,6 +321,7 @@ export function FlowcheckFlows({
   }
 
   function chooseJourney(id: string) {
+    onOpenFlows?.();
     setSelectedId(id);
     setTab("instructions");
     setConfirming(false);
@@ -302,6 +330,7 @@ export function FlowcheckFlows({
   }
 
   function startNew() {
+    onOpenFlows?.();
     setNotice("");
     setActionError("");
     setConfirming(false);
@@ -554,6 +583,157 @@ export function FlowcheckFlows({
     );
   }
 
+  const searching = needle.length > 0;
+  const folders = new Map<string, Journey[]>();
+  const ungrouped: Journey[] = [];
+  for (const item of visible) {
+    const folder = item.folder?.trim();
+    if (!folder) ungrouped.push(item);
+    else folders.set(folder, [...(folders.get(folder) ?? []), item]);
+  }
+  const folderNames = [...folders.keys()].sort((a, b) => a.localeCompare(b));
+  function flowButton(item: Journey) {
+    return (
+      <li key={item.id}>
+        <button
+          type="button"
+          aria-current={item.id === selectedId ? "true" : undefined}
+          disabled={editing}
+          onClick={() => chooseJourney(item.id)}
+        >
+          <strong>{item.title}</strong>
+          <span>
+            {originLabels[item.origin]} · {item.steps.length} {item.steps.length === 1 ? "step" : "steps"}
+          </span>
+        </button>
+      </li>
+    );
+  }
+
+  const list = (
+    <aside className={rail ? "flowcheck-flows-list flowcheck-flows-rail" : "flowcheck-flows-list"} aria-label="Flow list">
+      <div className="flowcheck-flows-toolbar">
+        {chosenRepository === undefined && <label>
+          Repository
+          <select value={key} disabled={editing} onChange={(event) => chooseRepository(event.target.value)}>
+            {repositories.map((item) => (
+              <option key={keyOf(item)} value={keyOf(item)}>
+                {keyOf(item)}
+              </option>
+            ))}
+          </select>
+        </label>}
+        <label>
+          Search flows
+          <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Title" />
+        </label>
+        <button type="button" className="button primary" onClick={startNew} disabled={editing}>New flow</button>
+      </div>
+
+      {!view && <p className="flowcheck-loading" role="status">Loading flows…</p>}
+      {view?.status === "error" && (
+        <div>
+          <p className="flowcheck-error" role="alert">{view.message}</p>
+          <button type="button" className="button" onClick={reload}>Try again</button>
+        </div>
+      )}
+      {view?.status === "ready" && journeys.length === 0 && (
+        <div className="feature-empty">
+          <strong>No flows yet</strong>
+          <p>Use New flow to write the first journey for this repository.</p>
+        </div>
+      )}
+      {view?.status === "ready" && journeys.length > 0 && visible.length === 0 && (
+        <p className="flowcheck-quiet">No flows match your search.</p>
+      )}
+      {view?.status === "ready" && visible.length > 0 && (
+        <ul className="flowcheck-flows-items flowcheck-tree" aria-label="Flows">
+          {folderNames.map((folder) => {
+            const open = searching || !closedFolders.has(folder);
+            const members = folders.get(folder) ?? [];
+            return (
+              <li key={`folder:${folder}`} className="flowcheck-tree-folder">
+                <button
+                  type="button"
+                  className="flowcheck-tree-folder-button"
+                  aria-expanded={open}
+                  onClick={() => setClosedFolders((current) => {
+                    const next = new Set(current);
+                    if (next.has(folder)) next.delete(folder);
+                    else next.add(folder);
+                    return next;
+                  })}
+                >
+                  <strong>{folder}</strong>
+                  <span>{members.length}</span>
+                </button>
+                {open && <ul className="flowcheck-flows-items" aria-label={`Flows in ${folder}`}>{members.map(flowButton)}</ul>}
+              </li>
+            );
+          })}
+          {ungrouped.length > 0 && folderNames.length > 0 && <li className="flowcheck-tree-label">Ungrouped flows</li>}
+          {ungrouped.map(flowButton)}
+        </ul>
+      )}
+
+      <section className="flowcheck-flows-approval" aria-labelledby={approvalId}>
+        <h3 id={approvalId}>
+          Waiting for approval <span className="flowcheck-count">{proposals.length}</span>
+        </h3>
+        {proposals.length === 0 ? (
+          <p className="flowcheck-quiet">Nothing is waiting.</p>
+        ) : (
+          <ul>
+            {proposals.map((proposal) => (
+              <li key={proposal.id}>
+                <div>
+                  <strong>{proposal.draft.title}</strong>
+                  <span className="flowcheck-quiet">PR #{proposal.prNumber}</span>
+                </div>
+                <div className="flowcheck-flows-actions">
+                  <button
+                    type="button"
+                    className="button"
+                    aria-label={`Approve ${proposal.draft.title}`}
+                    disabled={busyProposal !== null}
+                    onClick={() => approve(proposal)}
+                  >
+                    {busyProposal === proposal.id ? "Approving…" : "Approve"}
+                  </button>
+                  <button
+                    type="button"
+                    className="button"
+                    aria-label={`Dismiss ${proposal.draft.title}`}
+                    disabled={busyProposal !== null}
+                    onClick={() => dismiss(proposal)}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </aside>
+  );
+
+  if (rail) {
+    return (
+      <>
+        {createPortal(list, rail)}
+        {showDetail && (
+          <section className="flowcheck-flows flowcheck-flows-pane" aria-labelledby={headingId}>
+            <h2 id={headingId} className="sr-only">Flow</h2>
+            {notice && <p className="message" role="status">{notice}</p>}
+            {actionError && <p className="message error-message" role="alert">{actionError}</p>}
+            <div className="flowcheck-flows-detail">{detail}</div>
+          </section>
+        )}
+      </>
+    );
+  }
+
   return (
     <section className="flowcheck-flows" aria-labelledby={headingId}>
       <h2 id={headingId}>Flows</h2>
@@ -563,102 +743,7 @@ export function FlowcheckFlows({
       {notice && <p className="message" role="status">{notice}</p>}
       {actionError && <p className="message error-message" role="alert">{actionError}</p>}
       <div className="flowcheck-flows-body">
-        <aside className="flowcheck-flows-list" aria-label="Flow list">
-          <div className="flowcheck-flows-toolbar">
-            {chosenRepository === undefined && <label>
-              Repository
-              <select value={key} disabled={editing} onChange={(event) => chooseRepository(event.target.value)}>
-                {repositories.map((item) => (
-                  <option key={keyOf(item)} value={keyOf(item)}>
-                    {keyOf(item)}
-                  </option>
-                ))}
-              </select>
-            </label>}
-            <label>
-              Search flows
-              <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Title" />
-            </label>
-            <button type="button" className="button primary" onClick={startNew} disabled={editing}>New flow</button>
-          </div>
-
-          {!view && <p className="flowcheck-loading" role="status">Loading flows…</p>}
-          {view?.status === "error" && (
-            <div>
-              <p className="flowcheck-error" role="alert">{view.message}</p>
-              <button type="button" className="button" onClick={reload}>Try again</button>
-            </div>
-          )}
-          {view?.status === "ready" && journeys.length === 0 && (
-            <div className="feature-empty">
-              <strong>No flows yet</strong>
-              <p>Use New flow to write the first journey for this repository.</p>
-            </div>
-          )}
-          {view?.status === "ready" && journeys.length > 0 && visible.length === 0 && (
-            <p className="flowcheck-quiet">No flows match your search.</p>
-          )}
-          {view?.status === "ready" && visible.length > 0 && (
-            <ul className="flowcheck-flows-items" aria-label="Flows">
-              {visible.map((item) => (
-                <li key={item.id}>
-                  <button
-                    type="button"
-                    aria-current={item.id === selectedId ? "true" : undefined}
-                    disabled={editing}
-                    onClick={() => chooseJourney(item.id)}
-                  >
-                    <strong>{item.title}</strong>
-                    <span>
-                      {originLabels[item.origin]} · {item.steps.length} {item.steps.length === 1 ? "step" : "steps"}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-
-          <section className="flowcheck-flows-approval" aria-labelledby={approvalId}>
-            <h3 id={approvalId}>
-              Waiting for approval <span className="flowcheck-count">{proposals.length}</span>
-            </h3>
-            {proposals.length === 0 ? (
-              <p className="flowcheck-quiet">Nothing is waiting.</p>
-            ) : (
-              <ul>
-                {proposals.map((proposal) => (
-                  <li key={proposal.id}>
-                    <div>
-                      <strong>{proposal.draft.title}</strong>
-                      <span className="flowcheck-quiet">PR #{proposal.prNumber}</span>
-                    </div>
-                    <div className="flowcheck-flows-actions">
-                      <button
-                        type="button"
-                        className="button"
-                        aria-label={`Approve ${proposal.draft.title}`}
-                        disabled={busyProposal !== null}
-                        onClick={() => approve(proposal)}
-                      >
-                        {busyProposal === proposal.id ? "Approving…" : "Approve"}
-                      </button>
-                      <button
-                        type="button"
-                        className="button"
-                        aria-label={`Dismiss ${proposal.draft.title}`}
-                        disabled={busyProposal !== null}
-                        onClick={() => dismiss(proposal)}
-                      >
-                        Dismiss
-                      </button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-        </aside>
-
+        {list}
         <div className="flowcheck-flows-detail">{detail}</div>
       </div>
     </section>
@@ -679,6 +764,7 @@ function FlowEditor({ editor, onChange, onSave, onCancel }: FlowEditorProps) {
   const descriptionId = fieldId("description");
   const goalId = fieldId("goal");
   const startingPointId = fieldId("startingPoint");
+  const folderId = fieldId("folder");
 
   function describe(id: string, error: string | undefined): string | undefined {
     return error ? `${id}-error` : undefined;
@@ -743,6 +829,22 @@ function FlowEditor({ editor, onChange, onSave, onCancel }: FlowEditorProps) {
           onChange={(event) => onChange({ ...form, startingPoint: event.target.value })}
         />
         {errors.startingPoint && <p className="flowcheck-field-error" id={describe(startingPointId, errors.startingPoint)}>{errors.startingPoint}</p>}
+      </div>
+
+      <div className="flowcheck-field">
+        <label htmlFor={folderId}>Folder (optional)</label>
+        <input
+          id={folderId}
+          type="text"
+          value={form.folder}
+          disabled={saving}
+          maxLength={flowLimits.folder}
+          aria-invalid={errors.folder ? true : undefined}
+          aria-describedby={describe(folderId, errors.folder)}
+          onChange={(event) => onChange({ ...form, folder: event.target.value })}
+        />
+        <p className="flowcheck-field-hint">Flows with the same folder name are grouped in the list.</p>
+        {errors.folder && <p className="flowcheck-field-error" id={describe(folderId, errors.folder)}>{errors.folder}</p>}
       </div>
 
       <fieldset disabled={saving}>

@@ -148,7 +148,7 @@ test("Flowcheck is configured per repository and its sandbox is visible in envir
     // The label wraps the select, so its text includes the options; the control's accessible name is what identifies it.
     const picker = page.getByRole("combobox", { name: "Repository", exact: true });
     await expect(picker).toHaveValue(repo);
-    await expect(page.getByRole("tab", { name: "Configuration" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("tab", { name: "Settings", exact: true })).toHaveAttribute("aria-selected", "true");
 
     // Configuration: a repository follows the organization until it overrides a setting.
     const configuration = page.locator(".flowcheck-configuration");
@@ -200,7 +200,7 @@ test("Flowcheck is configured per repository and its sandbox is visible in envir
     await expect(enabled).toBeDisabled();
 
     // Environments: the sandbox state comes from the mocked transport, never from Docker.
-    const environmentsTab = page.getByRole("tab", { name: "Environments" });
+    const environmentsTab = page.getByRole("tab", { name: "Environment", exact: true });
     await environmentsTab.click();
     await expect(environmentsTab).toHaveAttribute("aria-selected", "true");
     const sandbox = page.locator(".flowcheck-sandbox");
@@ -231,7 +231,7 @@ test("Flowcheck is configured per repository and its sandbox is visible in envir
     await expect.poll(async () => (await environmentOf()).config.setupScript).toBe(setupScript);
 
     await page.reload();
-    await expect(page.getByRole("tab", { name: "Environments" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("tab", { name: "Environment", exact: true })).toHaveAttribute("aria-selected", "true");
     await environment.getByRole("tab", { name: "Build settings" }).click();
     await expect(buildPanel.getByRole("textbox", { name: "Setup script", exact: true })).toHaveValue(setupScript);
 
@@ -263,7 +263,7 @@ test("Flowcheck is configured per repository and its sandbox is visible in envir
     });
 
     await page.reload();
-    await expect(page.getByRole("tab", { name: "Environments" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("tab", { name: "Environment", exact: true })).toHaveAttribute("aria-selected", "true");
     await environment.getByRole("tab", { name: "Review settings" }).click();
     await expect(panel.getByRole("textbox", { name: "Setup instructions", exact: true })).toHaveValue(instructions);
     await expect(panel.getByRole("group", { name: "Network policy", exact: true }).getByRole("radio", { name: "Custom", exact: true })).toBeChecked();

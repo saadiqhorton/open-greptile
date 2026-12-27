@@ -113,7 +113,7 @@ export function App() {
   }, [navigate]);
   const showPage = (next: typeof page) => {
     if (next === page) return;
-    navigate(next === "reviews" ? { page: "reviews", review: lastReview.current, tab: "review" } : next === "flowcheck" ? { page: "flowcheck", tab: "configuration", repo: location.repo } : { page: next, tab: "review" });
+    navigate(next === "reviews" ? { page: "reviews", review: lastReview.current, tab: "review" } : next === "flowcheck" ? { page: "flowcheck", tab: "attention", repo: location.repo } : { page: next, tab: "review" });
   };
   const selectFlowcheckTab = useCallback((tab: FlowcheckTab) => {
     navigate({ page: "flowcheck", tab, repo: location.repo }, "replace");
@@ -211,7 +211,7 @@ export function App() {
               windowLimit={maxLimit}
               onConnect={() => showPage(history.worker.demo || history.worker.configured ? "settings" : "setup")}
             /> : !error && <BoardSkeleton />
-          ) : page === "setup" ? <SetupPage onChanged={() => void refresh()} /> : page === "flowcheck" ? <FlowcheckPage tab={location.tab as FlowcheckTab} repo={location.repo} onTabChange={selectFlowcheckTab} onRepositoryChange={selectFlowcheckRepository} /> : page === "analytics" ? <AnalyticsPage /> : <WorkerSettings worker={history?.worker} refresh={refresh} flowcheckHidden={!flowcheckShown} onOpenFlowcheck={() => showPage("flowcheck")} />}
+          ) : page === "setup" ? <SetupPage onChanged={() => void refresh()} /> : page === "flowcheck" ? <FlowcheckPage tab={location.tab as FlowcheckTab} repo={location.repo} onTabChange={selectFlowcheckTab} onRepositoryChange={selectFlowcheckRepository} /> : page === "analytics" ? <AnalyticsPage /> : <WorkerSettings worker={history?.worker} refresh={refresh} flowcheckHidden={!flowcheckShown} onOpenFlowcheck={() => navigate({ page: "flowcheck", tab: "configuration", repo: location.repo })} />}
         </div>
       </main>
     </div>

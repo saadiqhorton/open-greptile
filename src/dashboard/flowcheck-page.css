@@ -1,24 +1,33 @@
 /* Flowcheck page (components/FlowcheckPage.tsx). Tokens from styles.css only.
-   The page owns the repository choice, so every tab below reads the same repository and the tabs stay put. */
-.flowcheck-page { flex: none; align-self: center; width: min(100%, 1328px); min-width: 0; display: grid; gap: 16px; padding: 16px 24px 24px; }
+   A tree rail on the left (the flow tree draws itself into it) and the chosen repository's tabs on the right. */
+.flowcheck-page { flex: none; width: 100%; min-width: 0; display: grid; grid-template-columns: minmax(240px, 300px) minmax(0, 1fr); align-items: start; min-height: calc(100vh - 41px); }
 /* The body takes its content's height, so the page's bottom padding scrolls with it instead of being clipped by a shrinking flex item. */
 .workspace[data-page="flowcheck"] .workspace-body { flex: none; }
+.flowcheck-rail { position: sticky; top: 0; align-self: start; display: grid; align-content: start; gap: 12px; min-width: 0; max-height: 100vh; overflow-y: auto; padding: 16px 12px; border-right: 1px solid var(--line); }
+.flowcheck-rail-title { font-size: 15px; font-weight: 600; color: var(--text); padding: 0 4px; }
+.flowcheck-rail-body { min-width: 0; }
+/* In the rail the list is plain: the rail already is the panel. */
+.flowcheck-rail .flowcheck-flows-list { padding: 0; border: 0; background: transparent; }
+.flowcheck-main { min-width: 0; display: grid; gap: 16px; padding: 16px 24px 24px; align-content: start; }
 .flowcheck-page-repository { width: min(100%, 320px); min-width: 0; display: grid; gap: 6px; color: var(--text-2); font-size: 12px; }
 .flowcheck-page-repository select { width: 100%; min-width: 0; }
 .flowcheck-page-tabs { display: flex; gap: 16px; border-bottom: 1px solid var(--line); min-width: 0; overflow-x: auto; }
-.flowcheck-page-tabs button { height: 36px; padding: 0; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; color: var(--text-3); background: transparent; font: inherit; }
+.flowcheck-page-tabs button { height: 36px; padding: 0; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; color: var(--text-3); background: transparent; font: inherit; white-space: nowrap; }
 .flowcheck-page-tabs button[aria-selected="true"] { border-bottom-color: var(--text); color: var(--text); }
 .flowcheck-page-tabs button:focus-visible { outline: 2px solid var(--line-strong); outline-offset: 2px; }
-.flowcheck-page-panel { min-width: 0; padding-top: 16px; }
+.flowcheck-page-panel { min-width: 0; padding-top: 4px; }
 .flowcheck-page-panel > .flowcheck-sandbox { margin-bottom: 16px; }
 .flowcheck-page-status { display: grid; justify-items: start; gap: 8px; margin: 0; color: var(--text-3); font-size: 12px; line-height: 1.5; }
 .flowcheck-page-status > .message { margin: 0; }
+.flowcheck-flows-pane { padding: 0; }
 
 @media (max-width: 900px) {
-  .flowcheck-page { padding: 12px; }
+  .flowcheck-page { grid-template-columns: minmax(0, 1fr); min-height: 0; }
+  .flowcheck-rail { position: static; max-height: none; border-right: 0; border-bottom: 1px solid var(--line); }
+  .flowcheck-main { padding: 12px; }
 }
 
 @media (max-width: 420px) {
-  .flowcheck-page { gap: 12px; }
+  .flowcheck-main { gap: 12px; }
   .flowcheck-page-repository { width: 100%; }
 }

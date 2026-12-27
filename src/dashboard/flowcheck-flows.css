@@ -82,3 +82,12 @@
   .flowcheck-flows { padding: 12px; }
   .flowcheck-flows-list, .flowcheck-flows-detail { padding: 10px; }
 }
+
+/* Flow tree: folders group flows in the Flowcheck rail. */
+.flowcheck-tree { gap: 2px; }
+.flowcheck-tree-folder { display: grid; gap: 2px; }
+.flowcheck-tree-folder > ul { margin: 0 0 4px; padding: 0 0 0 12px; border-left: 1px solid var(--line); margin-left: 10px; }
+.flowcheck-flows-items .flowcheck-tree-folder-button { grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.flowcheck-tree-folder-button strong { font-weight: 600; }
+.flowcheck-tree-folder-button[aria-expanded="false"] { color: var(--text-2); }
+.flowcheck-tree-label { padding: 10px 10px 2px; color: var(--text-3); font-size: 12px; list-style: none; }

@@ -398,6 +398,8 @@ export interface JourneyDraft {
   description: string;
   goal: string;
   startingPoint?: string;
+  /** Optional group name shown as a folder in the dashboard tree. Trimmed, up to 60 characters, no control characters. Empty or missing means ungrouped. */
+  folder?: string;
   /** 1 to 100 steps. */
   steps: JourneyStep[];
 }

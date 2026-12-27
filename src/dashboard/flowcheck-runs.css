@@ -1,0 +1,28 @@
+.flowcheck-runs-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.flowcheck-runs-table th {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-3);
+  font-weight: 500;
+  text-align: left;
+}
+
+.flowcheck-runs-table td {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-2);
+  text-align: left;
+}
+
+.flowcheck-runs-table td:first-child {
+  color: var(--text);
+}
+
+.flowcheck-runs-table .flowcheck-quiet {
+  margin-left: 8px;
+}

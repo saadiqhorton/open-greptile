@@ -19,6 +19,7 @@ function filledForm(overrides: Partial<FlowForm> = {}): FlowForm {
     description: "A visitor signs in and reaches the dashboard.",
     goal: "The dashboard greets the signed-in user.",
     startingPoint: "",
+    folder: "",
     steps: [{ id: 1, action: "Open the sign-in page", checks: "The form is visible\nThe button says Sign in" }],
     ...overrides,
   };
@@ -45,6 +46,16 @@ describe("validateFlowForm", () => {
         steps: [{ action: "Open the page", checks: ["The form is visible", "The button says Sign in"] }],
       },
     });
+  });
+
+  it("FLOW-FOLDER draft includes the trimmed folder", () => {
+    const result = validateFlowForm(filledForm({ folder: "  Billing  " }));
+    expect(result.ok && result.draft.folder).toBe("Billing");
+  });
+
+  it("FLOW-FOLDER over-long folder gives an error", () => {
+    expect(validateFlowForm(filledForm({ folder: "x".repeat(flowLimits.folder) })).ok).toBe(true);
+    expect(validateFlowForm(filledForm({ folder: "x".repeat(flowLimits.folder + 1) }))).toMatchObject({ ok: false, errors: { folder: expect.any(String) } });
   });
 
   it("leaves starting point out of the draft when it is blank", () => {

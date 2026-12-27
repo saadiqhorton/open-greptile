@@ -7,6 +7,7 @@ export const flowLimits = {
   description: 2000,
   goal: 2000,
   startingPoint: 2000,
+  folder: 60,
   action: 1000,
   check: 500,
   checksPerStep: 20,
@@ -26,6 +27,7 @@ export interface FlowForm {
   description: string;
   goal: string;
   startingPoint: string;
+  folder: string;
   steps: FlowFormStep[];
 }
 
@@ -35,7 +37,7 @@ export type FlowFormErrors = Record<string, string>;
 export type FlowFormResult = { ok: true; draft: JourneyDraft } | { ok: false; errors: FlowFormErrors };
 
 export function emptyFlowForm(): FlowForm {
-  return { title: "", description: "", goal: "", startingPoint: "", steps: [{ id: 1, action: "", checks: "" }] };
+  return { title: "", description: "", goal: "", startingPoint: "", folder: "", steps: [{ id: 1, action: "", checks: "" }] };
 }
 
 export function flowFormFromDraft(draft: JourneyDraft): FlowForm {
@@ -44,6 +46,7 @@ export function flowFormFromDraft(draft: JourneyDraft): FlowForm {
     description: draft.description,
     goal: draft.goal,
     startingPoint: draft.startingPoint ?? "",
+    folder: draft.folder ?? "",
     steps: draft.steps.map((step, index) => ({ id: index + 1, action: step.action, checks: step.checks.join("\n") })),
   };
 }
@@ -87,6 +90,7 @@ export function validateFlowForm(form: FlowForm): FlowFormResult {
   const description = form.description.trim();
   const goal = form.goal.trim();
   const startingPoint = form.startingPoint.trim();
+  const folder = form.folder.trim();
 
   if (title === "") errors.title = "Enter a title.";
   else if (title.length > flowLimits.title) errors.title = `Use ${flowLimits.title} characters or fewer.`;
@@ -95,6 +99,7 @@ export function validateFlowForm(form: FlowForm): FlowFormResult {
   if (goal === "") errors.goal = "Say what a passing run shows.";
   else if (goal.length > flowLimits.goal) errors.goal = `Use ${flowLimits.goal} characters or fewer.`;
   if (startingPoint.length > flowLimits.startingPoint) errors.startingPoint = `Use ${flowLimits.startingPoint} characters or fewer.`;
+  if (folder.length > flowLimits.folder) errors.folder = `Use ${flowLimits.folder} characters or fewer.`;
 
   if (form.steps.length < 1 || form.steps.length > flowLimits.steps) errors.steps = `Use 1 to ${flowLimits.steps} steps.`;
 
@@ -116,6 +121,7 @@ export function validateFlowForm(form: FlowForm): FlowFormResult {
       description,
       goal,
       ...(startingPoint === "" ? {} : { startingPoint }),
+      ...(folder === "" ? {} : { folder }),
       steps,
     },
   };
@@ -127,7 +133,7 @@ export function validateFlowForm(form: FlowForm): FlowFormResult {
  */
 export function formErrorKey(form: FlowForm, field: string | undefined): string | undefined {
   if (!field) return undefined;
-  const top = /(?:^|\.)(title|description|goal|startingPoint)$/.exec(field);
+  const top = /(?:^|\.)(title|description|goal|startingPoint|folder)$/.exec(field);
   if (top) return top[1];
   if (/(?:^|\.)steps$/.test(field)) return "steps";
   const step = /(?:^|\.)steps\.(\d+)\.(action|checks)(?:\.\d+)?$/.exec(field);
