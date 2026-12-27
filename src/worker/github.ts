@@ -1032,6 +1032,32 @@ export async function postSkipComment(job: Job, reason: string) {
   }
 }
 
+/** Hidden prefix of the answer to a question asked by mention; one answer per asking comment. */
+const questionAnswerPrefix = '<!-- open-greptile-answer';
+
+/** Posts a chat answer as a PR comment, at most once per asking comment (a redelivery finds the first). */
+export async function postQuestionAnswerWith(
+  client: Pick<SkipCommentClient, 'listComments' | 'createComment'>,
+  target: { owner: string; repo: string; number: number; commentId: number },
+  answer: string,
+) {
+  const issue = { owner: target.owner, repo: target.repo, issue_number: target.number };
+  const marker = `${questionAnswerPrefix}:${target.commentId} -->`;
+  const existing = await client.listComments({ ...issue, per_page: 100 });
+  if (existing.some((comment) => comment.body?.includes(marker))) return false;
+  await client.createComment({ ...issue, body: `${marker}\n\n${githubText(answer)}` });
+  return true;
+}
+
+/** Live-mode poster for a question answer; the caller owns error handling. */
+export async function postQuestionAnswer(
+  target: { installationId: number; owner: string; repo: string; number: number; commentId: number },
+  answer: string,
+) {
+  const { octokit } = await installationClient(target.installationId);
+  return postQuestionAnswerWith(skipCommentClient(octokit), target, answer);
+}
+
 /**
  * Settles the bot's approval for an automatic run (APPR-6, APPR-8). The decision uses the
  * loaded regular review filter. A run with no review (a skip) passes no policy, so the

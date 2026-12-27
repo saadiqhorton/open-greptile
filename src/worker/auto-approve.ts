@@ -40,6 +40,8 @@ export const autoApprovePolicySchema = z.object({
   enabled: z.boolean().optional(),
   riskCeiling: z.enum(riskLevels).optional(),
   filters: autoApproveFiltersSchema.optional(),
+  /** Org risk definitions (APPR-21). Read only from dashboard defaults; a config file's value is ignored. */
+  riskDefinitions: z.string().max(10_000).optional(),
 });
 export type AutoApprovePolicy = z.infer<typeof autoApprovePolicySchema>;
 
@@ -110,7 +112,7 @@ export interface PullSnapshot {
 
 export interface AutoApprovalInput {
   policy: ApprovalPolicy | undefined;
-  review: Pick<ReviewResult, 'verdict' | 'confidence' | 'findings' | 'outsideDiff' | 'coverage'>;
+  review: Pick<ReviewResult, 'verdict' | 'confidence' | 'findings' | 'outsideDiff' | 'coverage' | 'riskLevel'>;
   /** The head the review ran on (`job.head`). */
   reviewedHead: string;
   pull: PullSnapshot;
@@ -227,8 +229,9 @@ export function decideAutoApproval(input: AutoApprovalInput): AutoApprovalDecisi
 
   const ceiling = policy.riskCeiling ?? 'critical';
   if (ceiling !== 'critical') {
-    if (input.riskLevel === undefined) return withhold('risk_unassessed');
-    if (riskRank(input.riskLevel) > riskRank(ceiling)) return withhold('risk_above_ceiling');
+    const riskLevel = input.riskLevel ?? review.riskLevel;
+    if (riskLevel === undefined) return withhold('risk_unassessed');
+    if (riskRank(riskLevel) > riskRank(ceiling)) return withhold('risk_above_ceiling');
   }
 
   return { approve: true, input };

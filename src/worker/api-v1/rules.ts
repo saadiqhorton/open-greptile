@@ -304,6 +304,7 @@ export function ruleRoutes(): ApiRoute[] {
     {
       method: 'GET',
       path: '/v1/custom-rules',
+      permission: 'custom-rules:read',
       query: listQuery,
       handler: async ({ query }) => {
         const q = query as ListQuery;
@@ -327,6 +328,7 @@ export function ruleRoutes(): ApiRoute[] {
     {
       method: 'GET',
       path: '/v1/custom-rules/:id',
+      permission: 'custom-rules:read',
       handler: async ({ params }) => {
         const rule = findStoredRule(params.id);
         if (!rule) throw notFound();

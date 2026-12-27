@@ -11,6 +11,7 @@ import { answerReviewQuestion, modelReview, type ModelResponse } from "./provide
 import { severityRank, severityWeight } from "./severity.ts";
 import { defaultSummarySettings } from "./summary.ts";
 import type { Finding, InlineFinding, ReviewerProgress, ReviewOptions, ReviewResult } from "./types.ts";
+import { riskLevels } from "../worker/auto-approve.ts";
 
 export { answerReviewQuestion } from "./providers.ts";
 export { ReviewEngineError } from "./types.ts";
@@ -215,7 +216,10 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
   }
   // Capped like the repository's own rules, so a large rule store cannot flood the prompt.
   const rules = [...await rulesFor(repository, rulesTree, reviewedPaths), ...policy.rules(reviewedPaths), ...[...customRules.values()].slice(0, 20)];
+  // Organization risk definitions come first so the six-item cap never drops them (APPR-21).
+  const riskDefinitions = policy.riskDefinitions();
   const knowledge = [
+    ...(riskDefinitions ? [{ title: "Risk definitions", content: riskDefinitions }] : []),
     ...(options.knowledge ?? []),
     ...policy.customContextItems(reviewedPaths),
     ...await policy.contextFiles(repository, headTree, reviewedPaths),
@@ -383,6 +387,9 @@ function mergeResponses(responses: ModelResponse[]): ModelResponse {
       "Reviewed the changed source and relevant repository context.",
     findings: responses.flatMap(({ findings }) => findings),
     reviewReadiness: Math.min(5, ...responses.map(({ reviewReadiness }) => reviewReadiness)),
+    // One unassessed batch leaves the whole review unassessed; otherwise the highest batch level stands (APPR-20).
+    riskLevel: responses.some(({ riskLevel }) => riskLevel == null) ? null
+      : riskLevels[Math.max(...responses.map(({ riskLevel }) => riskLevels.indexOf(riskLevel!)))],
     diagram: responses.find(({ diagram }) => diagram)?.diagram ?? null,
     draftTests: responses.find(({ draftTests }) => draftTests)?.draftTests ?? null,
   };
@@ -632,6 +639,8 @@ function verifyResult(
     findings,
     outsideDiff,
     filesReviewed: patches.length,
+    // Undefined when the model gave no level, so a risk ceiling withholds approval (APPR-18).
+    riskLevel: response.riskLevel ?? undefined,
     // The renderer (GitHub) and the dashboard decide whether the source is safe
     // and small enough to draw; oversized or unsafe source degrades to text.
     diagram: (extras || summarySettings.sections.diagram.enabled) &&

@@ -2,7 +2,7 @@ import type { ReviewDiff } from "./diff.ts";
 import type { Severity } from "./severity.ts";
 import type { SummarySettings } from "./summary.ts";
 import type { ReviewSettings } from "./policy.ts";
-import type { ResolvedAutoApprovePolicy } from "../worker/auto-approve.ts";
+import type { ResolvedAutoApprovePolicy, RiskLevel } from "../worker/auto-approve.ts";
 
 /**
  * How hard a reasoning model thinks before it answers. Sent only where the provider
@@ -63,6 +63,8 @@ export interface ReviewResult {
   findings: InlineFinding[];
   outsideDiff: Finding[];
   filesReviewed: number;
+  /** The model's risk of what the code does (APPR-20). Undefined when unassessed; a risk ceiling then withholds approval. */
+  riskLevel?: RiskLevel;
   diagram?: string;
   draftTests?: string;
   knowledgeOverview?: string;

@@ -10,7 +10,7 @@ export class CommentCommandError extends Error {
   }
 }
 
-export type ParsedCommand = { command: 'flowcheck' | 'review'; instructions?: string };
+export type ParsedCommand = { command: 'flowcheck' | 'review' | 'question'; instructions?: string };
 
 export type IssueCommentCommand = ParsedCommand & {
   installationId: number;
@@ -65,9 +65,10 @@ export function parseCommand(body: string, botLogin: string): ParsedCommand | nu
 
   const rest = body.slice(match.index + match[0].length);
   const keyword = /^[ \t]*(flowcheck|review)(?=\s|$)/i.exec(rest);
-  const command = keyword?.[1].toLowerCase() === 'flowcheck' ? 'flowcheck' : 'review';
   const text = rest.slice(keyword?.[0].length ?? 0).trim();
   const instructions = Array.from(text).slice(0, maxInstructionChars).join('');
+  if (!keyword && text.endsWith('?')) return { command: 'question', instructions };
+  const command = keyword?.[1].toLowerCase() === 'flowcheck' ? 'flowcheck' : 'review';
   return instructions ? { command, instructions } : { command };
 }
 

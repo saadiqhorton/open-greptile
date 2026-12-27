@@ -90,3 +90,27 @@ test("APPR-22 to APPR-29: the organization approval filters save as lists and ke
     await saveOrganization(request, origin, original);
   }
 });
+
+test("APPR-19 and APPR-21: the risk cap and risk definitions save as organization defaults and read back after a reload", async ({ page, request }) => {
+  const origin = new URL(process.env.DASHBOARD_DEMO_URL ?? "http://127.0.0.1:4317").origin;
+  const original = await readOrganization(request);
+
+  try {
+    await page.goto("/?page=settings");
+    const organization = page.locator("#settings-organization-review");
+    await organization.getByRole("combobox", { name: /^Cap risk level/ }).selectOption({ label: "Medium" });
+    await organization.getByLabel("Risk definitions").fill("Anything touching payments is high risk.");
+    await organization.getByRole("button", { name: "Save organization defaults" }).click();
+    await expect(organization.getByRole("status")).toHaveText("Organization defaults saved.");
+    const saved = (await readOrganization(request))?.autoApprove;
+    expect(saved?.riskCeiling).toBe("medium");
+    expect(saved?.riskDefinitions).toBe("Anything touching payments is high risk.");
+
+    await page.reload();
+    const reloaded = page.locator("#settings-organization-review");
+    await expect(reloaded.getByRole("combobox", { name: /^Cap risk level/ })).toHaveValue("medium");
+    await expect(reloaded.getByLabel("Risk definitions")).toHaveValue("Anything touching payments is high risk.");
+  } finally {
+    await saveOrganization(request, origin, original);
+  }
+});

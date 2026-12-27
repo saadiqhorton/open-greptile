@@ -26,11 +26,11 @@ export const apiKeyFileName = 'api-keys.json';
 export const apiKeyRoles: readonly ApiKeyRole[] = ['VIEWER', 'MEMBER', 'ADMIN'];
 
 /** Named permissions a role grants. A route names the one it needs; see requirePermission. */
-export type ApiPermission = 'reviews:create' | 'custom-rules:manage' | 'repos:manage' | 'review-settings:manage' | 'organization:admin';
+export type ApiPermission = 'reviews:create' | 'custom-rules:read' | 'custom-rules:manage' | 'repos:manage' | 'review-settings:manage' | 'organization:admin';
 const rolePermissions: Record<ApiKeyRole, readonly ApiPermission[]> = {
-  VIEWER: [],
-  MEMBER: ['reviews:create', 'custom-rules:manage'],
-  ADMIN: ['reviews:create', 'custom-rules:manage', 'repos:manage', 'review-settings:manage', 'organization:admin'],
+  VIEWER: ['custom-rules:read'],
+  MEMBER: ['reviews:create', 'custom-rules:read', 'custom-rules:manage'],
+  ADMIN: ['reviews:create', 'custom-rules:read', 'custom-rules:manage', 'repos:manage', 'review-settings:manage', 'organization:admin'],
 };
 
 /** Viewers only read; members also create reviews and manage custom rules; admins hold every permission. */

@@ -144,6 +144,10 @@ export interface ReviewSettingsDraft {
   autoApprove: "" | "on" | "off";
   /** Auto-approve filters, one entry per line (keywords as typed). */
   approval: Record<ApprovalFilterKey, string>;
+  /** Highest risk level an automatic approval may cover; empty inherits the policy default (Critical). */
+  riskCeiling: "" | "low" | "medium" | "high" | "critical";
+  /** Organization risk definitions, free text. */
+  riskDefinitions: string;
   /** Greptile section keys. Each field is inherited, or set to yes or no. */
   greptile: Record<GreptileSectionKey, GreptileSectionDraft>;
   /** Top-level list settings, one entry per line. */
@@ -284,6 +288,8 @@ export function draftFromSettings(settings?: ReviewSettings): ReviewSettingsDraf
     commentHeader: settings?.commentHeader ?? "",
     autoApprove: onOffState(settings?.autoApprove?.enabled),
     approval: Object.fromEntries(approvalFilterKeys.map((key) => [key, approvalText(settings?.autoApprove?.filters?.[key])])) as Record<ApprovalFilterKey, string>,
+    riskCeiling: (settings?.autoApprove?.riskCeiling ?? "") as ReviewSettingsDraft["riskCeiling"],
+    riskDefinitions: settings?.autoApprove?.riskDefinitions ?? "",
     greptile: Object.fromEntries(greptileSectionKeys.map((key) => [key, greptileDraft(settings?.[key])])) as Record<GreptileSectionKey, GreptileSectionDraft>,
     customContext: customContextDraft(settings?.customContext),
     preserved: settings ?? {},
@@ -378,7 +384,7 @@ export function settingsFromDraft(draft: ReviewSettingsDraft): { settings?: Revi
   if (draft.updateSummaryOnly) settings.updateSummaryOnly = draft.updateSummaryOnly === "on";
   if (draft.requiredConfidenceScore) settings.requiredConfidenceScore = Number(draft.requiredConfidenceScore);
   if (draft.commentHeader.trim()) settings.commentHeader = draft.commentHeader;
-  const approval: NonNullable<ReviewSettings["autoApprove"]> = omit<NonNullable<ReviewSettings["autoApprove"]>>(draft.preserved.autoApprove, ["enabled", "filters"]);
+  const approval: NonNullable<ReviewSettings["autoApprove"]> = omit<NonNullable<ReviewSettings["autoApprove"]>>(draft.preserved.autoApprove, ["enabled", "filters", "riskCeiling", "riskDefinitions"]);
   const approvalFilters: NonNullable<NonNullable<ReviewSettings["autoApprove"]>["filters"]> = {};
   for (const key of approvalListKeys) {
     const list = fromLines(draft.approval[key]);
@@ -389,6 +395,8 @@ export function settingsFromDraft(draft: ReviewSettingsDraft): { settings?: Revi
   }
   if (draft.autoApprove) approval.enabled = draft.autoApprove === "on";
   if (Object.keys(approvalFilters).length) approval.filters = approvalFilters;
+  if (draft.riskCeiling) approval.riskCeiling = draft.riskCeiling;
+  if (draft.riskDefinitions.trim()) approval.riskDefinitions = draft.riskDefinitions.trim();
   if (Object.keys(approval).length) settings.autoApprove = approval;
   for (const key of greptileSectionKeys) {
     const value: GreptileSectionSetting = {};
@@ -563,6 +571,18 @@ export function ReviewSettingsFields({ idPrefix, draft, onChange, inheritLabel, 
             <option value="on">On</option>
             <option value="off">Off</option>
           </select>
+        </label>
+        <label>Cap risk level
+          <select value={draft.riskCeiling} onChange={(event) => set({ riskCeiling: event.target.value as ReviewSettingsDraft["riskCeiling"] })}>
+            <option value="">Inherit</option>
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+            <option value="critical">Critical</option>
+          </select>
+        </label>
+        <label>Risk definitions
+          <textarea rows={4} maxLength={10_000} value={draft.riskDefinitions} onChange={(event) => set({ riskDefinitions: event.target.value })} />
         </label>
         {approvalFilterKeys.map((key) => (
           <label key={key}>{approvalFilterLabels[key]}

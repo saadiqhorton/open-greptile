@@ -568,6 +568,15 @@ export class ReviewPolicy {
     return this.summary(paths).sections.confidence.enabled ? resolved : { ...resolved, enabled: false };
   }
 
+  /** Organization risk definitions (APPR-21). Read only from dashboard defaults, so a repository file cannot change them. */
+  riskDefinitions(): string | undefined {
+    for (const { settings } of [...this.defaultLayers].reverse()) {
+      const text = settings.autoApprove?.riskDefinitions?.trim();
+      if (text) return text;
+    }
+    return undefined;
+  }
+
   summary(paths: string[]): SummarySettings {
     const result = defaultSummarySettings();
     // The root config always applies, including a review with no reviewable

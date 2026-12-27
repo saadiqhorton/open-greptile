@@ -1,11 +1,12 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { currentPullLifecycle, invalidatePullRequestSummary } from './github.ts';
-import { cancelActiveReviewForPull } from './jobs.ts';
+import { currentPullLifecycle, invalidatePullRequestSummary, postQuestionAnswer } from './github.ts';
+import { cancelActiveReviewForPull, runKey } from './jobs.ts';
 import { projectIssueComment, type IssueCommentCommand } from './comment-command.ts';
 import { startFlowcheckForPull } from './flowcheck-hook.ts';
 import { getFlowcheckService } from './flowcheck-service.ts';
 import { listJobs, request } from './remote.ts';
-import { clearFailureReason } from './store.ts';
+import { clearFailureReason, loadReview } from './store.ts';
+import { answerForReview } from './chat.ts';
 import { errorDetail, redact } from './redact.ts';
 
 const maxWebhookBytes = 1_048_576;
@@ -203,6 +204,7 @@ export async function receiveWebhook(input: {
       });
     }
     if (command?.command === 'review') await reviewOnMention(command, input.onReviewInstructions);
+    if (command?.command === 'question') await answerQuestion(command, input.onReviewInstructions);
     return { status: 204 as const };
   }
   if (input.event === 'pull_request') {
@@ -292,6 +294,40 @@ async function reviewOnMention(
   } catch (error) {
     console.warn(
       `The review of ${command.owner}/${command.repo}#${command.number} could not be requested from a mention ` +
+      `(${redact(errorDetail(error))}).`,
+    );
+  }
+}
+
+/**
+ * A question mention is answered from the completed review of the current head and posted as a PR comment.
+ * With no completed review for that head the question goes to the review path as its instructions. A problem only logs.
+ */
+async function answerQuestion(
+  command: IssueCommentCommand,
+  onReviewInstructions?: (request: { owner: string; repo: string; number: number; head: string; instructions: string }) => void,
+) {
+  try {
+    const current = await currentPullLifecycle(command.installationId, command.owner, command.repo, command.number);
+    if (current.state !== 'open') return;
+    const job = (await listJobs()).find((item) => item.repositoryId === command.repositoryId &&
+      item.number === command.number && item.head === current.headSha && item.commentId === undefined &&
+      item.status === 'completed');
+    const review = job ? loadReview(runKey(job)) : undefined;
+    if (!job || !review) {
+      await reviewOnMention({ ...command, command: 'review' }, onReviewInstructions);
+      return;
+    }
+    const answer = await answerForReview(job, review, { question: command.instructions ?? '' }, new AbortController().signal);
+    const after = await currentPullLifecycle(command.installationId, command.owner, command.repo, command.number);
+    if (after.state !== 'open' || after.headSha !== current.headSha) return;
+    await postQuestionAnswer({
+      installationId: command.installationId, owner: command.owner, repo: command.repo,
+      number: command.number, commentId: command.commentId,
+    }, answer);
+  } catch (error) {
+    console.warn(
+      `The question on ${command.owner}/${command.repo}#${command.number} could not be answered ` +
       `(${redact(errorDetail(error))}).`,
     );
   }
