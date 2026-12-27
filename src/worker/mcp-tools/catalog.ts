@@ -23,7 +23,6 @@ import {
 } from '../api-v1/rules-store.ts';
 import { getKnowledge, getOverview } from '../store.ts';
 import { readReviewSettings } from '../api-v1/review-settings.ts';
-import type { Job } from '../types.ts';
 import { McpToolError, type McpDeps, type McpTool } from './types.ts';
 
 /** Status filter applied when none is given: IGNORED rules are left out (MCP-40). */
@@ -34,13 +33,10 @@ const repositoryScanCap = 2_000;
 const searchDeadlineMs = 15_000;
 const snippetsPerDocument = 3;
 
-/** The MCP-54 fields a listed repository adds: its review switch, and the base branch of its newest job as its default branch (null before any job). */
-function repositoryDetails(entry: V1Repository, jobs: Job[]) {
+/** Whether reviews are on for a listed repository. Needs no job history, so the list works while it is unreachable. */
+function repositoryDetails(entry: V1Repository) {
   const { effective } = readReviewSettings({ kind: 'REPOSITORY', repositoryId: repositoryIdFor(entry), owner: entry.owner, repo: entry.repo });
-  const newest = jobs
-    .filter((job) => job.owner.toLowerCase() === entry.owner.toLowerCase() && job.repo.toLowerCase() === entry.repo.toLowerCase())
-    .sort((a, b) => b.createdAt - a.createdAt)[0];
-  return { defaultBranch: newest?.baseBranch ?? null, reviewsEnabled: effective.enabled !== false };
+  return { reviewsEnabled: effective.enabled !== false };
 }
 
 /** Knowledge documents a repository has, each present only when its content is non-empty. */
@@ -254,9 +250,8 @@ function repositoryTools(deps: McpDeps): McpTool[] {
           .filter((entry) => wanted === undefined || entry.repo.toLowerCase().includes(wanted))
           .sort((a, b) => a.repo.toLowerCase().localeCompare(b.repo.toLowerCase()) || a.owner.toLowerCase().localeCompare(b.owner.toLowerCase()));
         const start = args.page * args.limit;
-        const jobs = await deps.jobs();
         return {
-          items: sorted.slice(start, start + args.limit).map((entry) => ({ ...repositoryView(entry), ...repositoryDetails(entry, jobs) })),
+          items: sorted.slice(start, start + args.limit).map((entry) => ({ ...repositoryView(entry), ...repositoryDetails(entry) })),
           page: args.page,
           limit: args.limit,
           hasMore: start + args.limit < sorted.length,

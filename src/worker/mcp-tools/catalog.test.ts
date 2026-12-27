@@ -308,8 +308,8 @@ describe('repository tools', () => {
     expect(page.items.map((item) => item.name)).toEqual(['Beta', 'zeta']);
   });
 
-  it('MCP-54 list_repositories returns defaultBranch and reviewsEnabled for each repository', async () => {
+  it('MCP-54 list_repositories returns reviewsEnabled for each repository', async () => {
     const page = await call('list_repositories', { nameContains: 'zeta' }) as { items: Array<Record<string, unknown>> };
-    expect(page.items).toEqual([expect.objectContaining({ name: 'zeta', defaultBranch: null, reviewsEnabled: true })]);
+    expect(page.items).toEqual([expect.objectContaining({ name: 'zeta', reviewsEnabled: true })]);
   });
 });

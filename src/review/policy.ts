@@ -185,6 +185,9 @@ function scopedConfig(dir: string, source: string, settings: ReviewSettings): Sc
   };
 }
 
+/** A setting a person wrote that no retry can fix. */
+export class InvalidSettingsError extends Error {}
+
 async function readJSON<T>(repository: Repository, entry: BlobEntry, schema: z.ZodType<T>): Promise<T | undefined> {
   // Room for instructions at their 102,400-byte cap after JSON escaping (CFG-14).
   if (entry.size > 256 * 1024) return undefined;
@@ -201,7 +204,7 @@ async function readJSON<T>(repository: Repository, entry: BlobEntry, schema: z.Z
   // A strictness outside 1 to 3 is refused aloud (OUT-57). Any other schema problem still only drops the file, so a
   // typo elsewhere does not stop reviews.
   if (parsed.error.issues.some((issue) => issue.path.includes("strictness"))) {
-    throw new Error("Review settings are invalid: strictness must be 1, 2 or 3.");
+    throw new InvalidSettingsError("Review settings are invalid: strictness must be 1, 2 or 3.");
   }
   return undefined;
 }

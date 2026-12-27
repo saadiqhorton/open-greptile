@@ -24,7 +24,7 @@ import { resolveRunSettings } from '../flowcheck/run-settings.ts';
 import { keywordIndexPath, semanticRetriever, snapshotKey, updateSemanticIndex } from './semantic.ts';
 import { ReviewEngineError, reviewPreflight, runReview } from '../review/index.ts';
 import { Repository } from '../review/git.ts';
-import { ReviewPolicy } from '../review/policy.ts';
+import { InvalidSettingsError, ReviewPolicy } from '../review/policy.ts';
 import { severityCounts as countSeverities } from '../review/severity.ts';
 import { repoKey, type FindingState, type Job, type LearnedPreference, type PriorFinding, type ReviewProgress, type ReviewStageName, type StoredReview } from './types.ts';
 import { derivePreferences, isRederivedKey, learnedSuppression, withoutSuppressed, type DerivedPreference } from '../review/preferences.ts';
@@ -550,7 +550,8 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
     if (controller.signal.aborted) return;
     const disposition = error instanceof WorkerError ? error
       : error instanceof ReviewEngineError ? new WorkerError(error.code, ['provider_unavailable', 'provider_quota'].includes(error.code), error.detail)
-      : new WorkerError(error instanceof Error && error.message === 'provider_unavailable' ? 'provider_unavailable' : 'review_failed', true, errorDetail(error));
+      // A bad setting fails the same way every time, so it is not retried.
+      : new WorkerError(error instanceof Error && error.message === 'provider_unavailable' ? 'provider_unavailable' : 'review_failed', !(error instanceof InvalidSettingsError), errorDetail(error));
     if (disposition.code === 'job_changed') return;
     // The operator-facing reason: which stage, which code, and the provider's or
     // API's own message. Secrets are stripped; the coordinator only gets the code.
