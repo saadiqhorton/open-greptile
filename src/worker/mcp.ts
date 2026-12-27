@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { installedRepositories, pullRequestCommitFiles } from './github.ts';
 import { listJobs } from './remote.ts';
 import { runKey } from './jobs.ts';
-import { loadReview } from './store.ts';
+import { loadReview, withPullDetails } from './store.ts';
 import { createMcpServer } from './mcp-server.ts';
 import { catalogTools } from './mcp-tools/catalog.ts';
 import { reviewTools } from './mcp-tools/reviews.ts';
@@ -16,7 +16,7 @@ import type { McpDeps, McpTool } from './mcp-tools/types.ts';
 
 const deps: McpDeps = {
   repositories: () => installedRepositories().catch(() => []),
-  jobs: listJobs,
+  jobs: async () => withPullDetails(await listJobs()),
 };
 
 const localTools: McpTool[] = [

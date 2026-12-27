@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { dataDir } from './config.ts';
 import { migrateReviewSeverities } from '../review/severity.ts';
-import { repoKey, type FindingState, type FindingStateRow, type LearnedPreference, type RepoSettings, type StoredReview } from './types.ts';
+import { repoKey, type FindingState, type FindingStateRow, type Job, type LearnedPreference, type RepoSettings, type StoredReview } from './types.ts';
 import type { ReviewSettings } from '../review/policy.ts';
 import type { BadgeFacts } from './badge.ts';
 import type { StageTimings } from './timings.ts';
@@ -59,6 +59,10 @@ function db() {
   CREATE TABLE IF NOT EXISTS review_times (id TEXT PRIMARY KEY, saved_at INTEGER NOT NULL);
   -- Which pull request each review belongs to, for the footer's review count.
   CREATE TABLE IF NOT EXISTS review_pulls (id TEXT PRIMARY KEY, repo TEXT NOT NULL, number INTEGER NOT NULL);
+  -- Title, author and base branch of a reviewed pull request. The coordinator does not keep them.
+  CREATE TABLE IF NOT EXISTS pull_details (
+    repo TEXT NOT NULL, number INTEGER NOT NULL, title TEXT, author TEXT, base_branch TEXT, PRIMARY KEY (repo, number)
+  );
   -- What a webhook event asked for, until the worker claims that head.
   CREATE TABLE IF NOT EXISTS review_triggers (head_key TEXT PRIMARY KEY, trigger TEXT NOT NULL);
   -- What a person asked the bot to review on a head (@bot review this RFC), until that head's review claims it.
@@ -100,6 +104,28 @@ export function saveReview(id: string, result: StoredReview, pull?: { repo: stri
   // Written together so every stored review can be reached by retention.
   database.prepare('INSERT OR REPLACE INTO review_times (id, saved_at) VALUES (?, ?)').run(id, Date.now());
   if (pull) database.prepare('INSERT OR REPLACE INTO review_pulls (id, repo, number) VALUES (?, ?, ?)').run(id, pull.repo, pull.number);
+}
+
+type PullDetails = { title?: string; author?: string; baseBranch?: string };
+
+export function savePullDetails(repo: string, number: number, details: PullDetails): void {
+  db().prepare('INSERT OR REPLACE INTO pull_details (repo, number, title, author, base_branch) VALUES (?, ?, ?, ?, ?)')
+    .run(repoName(repo), number, details.title ?? null, details.author ?? null, details.baseBranch ?? null);
+}
+
+/** Jobs with the pull request details the worker recorded while reviewing them; a job's own values win. */
+export function withPullDetails(jobs: Job[]): Job[] {
+  const select = db().prepare('SELECT title, author, base_branch FROM pull_details WHERE repo = ? AND number = ?');
+  return jobs.map((job) => {
+    const row = select.get(repoName(`${job.owner}/${job.repo}`), job.number);
+    if (!row) return job;
+    return {
+      ...(row.title === null ? {} : { title: String(row.title) }),
+      ...(row.author === null ? {} : { author: String(row.author) }),
+      ...(row.base_branch === null ? {} : { baseBranch: String(row.base_branch) }),
+      ...job,
+    };
+  });
 }
 
 type PullHead = { owner: string; repo: string; number: number; head: string };
@@ -480,6 +506,7 @@ export function deleteRepositoryData(repo: string): {
   // The tombstones go with the preferences they belong to: a data deletion is
   // not a partial forget, so nothing may keep a key suppressed afterwards.
   database.prepare('DELETE FROM preferences_deleted WHERE repo = ?').run(name);
+  database.prepare('DELETE FROM pull_details WHERE repo = ?').run(name);
   return {
     reviews,
     states: count('DELETE FROM finding_states WHERE repo = ?'),

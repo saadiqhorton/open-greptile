@@ -1045,8 +1045,12 @@ export async function postQuestionAnswerWith(
 ) {
   const issue = { owner: target.owner, repo: target.repo, issue_number: target.number };
   const marker = `${questionAnswerPrefix}:${target.commentId} -->`;
+  const expectedBot = process.env.GITHUB_BOT_LOGIN?.toLowerCase();
   const existing = await client.listComments({ ...issue, per_page: 100 });
-  if (existing.some((comment) => comment.body?.includes(marker))) return false;
+  // A participant can quote the marker, so only the bot's own comment counts as the answer.
+  const answered = existing.some((comment) => comment.body?.includes(marker) &&
+    (!expectedBot || comment.user?.login?.toLowerCase() === expectedBot));
+  if (answered) return false;
   await client.createComment({ ...issue, body: `${marker}\n\n${githubText(answer)}` });
   return true;
 }

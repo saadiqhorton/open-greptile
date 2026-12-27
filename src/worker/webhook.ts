@@ -5,7 +5,9 @@ import { projectIssueComment, type IssueCommentCommand } from './comment-command
 import { startFlowcheckForPull } from './flowcheck-hook.ts';
 import { getFlowcheckService } from './flowcheck-service.ts';
 import { listJobs, request } from './remote.ts';
-import { takeReviewTrigger, clearFailureReason, loadReview } from './store.ts';
+import { takeReviewTrigger, clearFailureReason, loadReview, settingsFor, storedReviewIds } from './store.ts';
+import { mode } from './config.ts';
+import type { Job } from './types.ts';
 import { answerForReview } from './chat.ts';
 import { errorDetail, redact } from './redact.ts';
 
@@ -204,7 +206,8 @@ export async function receiveWebhook(input: {
       });
     }
     if (command?.command === 'review') await reviewOnMention(command, input.onReviewInstructions, input.onReviewEvent);
-    if (command?.command === 'question') await answerQuestion(command, input.onReviewInstructions);
+    // Not awaited: GitHub gives a delivery ten seconds, and an answer can take longer. It logs its own failures.
+    if (command?.command === 'question') void answerQuestion(command, input.onReviewInstructions);
     return { status: 204 as const };
   }
   if (input.event === 'pull_request') {
@@ -319,6 +322,34 @@ async function reviewOnMention(
   }
 }
 
+/** Questions being answered now, so a redelivery that arrives meanwhile does not post a second answer. */
+const answering = new Set<number>();
+const answerTimeoutMs = 5 * 60_000;
+
+/** The review of this head: the listed job's, else a stored one, since the coordinator lists only the newest jobs. */
+async function reviewOfHead(command: IssueCommentCommand, head: string) {
+  const listed = (await listJobs()).find((item) => item.repositoryId === command.repositoryId &&
+    item.number === command.number && item.head === head && item.commentId === undefined && item.status === 'completed');
+  const review = listed ? loadReview(runKey(listed)) : undefined;
+  if (listed && review) return { job: listed, review };
+  const repo = `${command.owner}/${command.repo}`.toLowerCase();
+  const stored = storedReviewIds()
+    .filter((entry) => entry.pull?.repo.toLowerCase() === repo && entry.pull.number === command.number)
+    .sort((a, b) => (b.savedAt ?? 0) - (a.savedAt ?? 0));
+  for (const { id } of stored) {
+    const older = loadReview(id);
+    if (older?.commit?.sha !== head) continue;
+    const separator = id.lastIndexOf(':');
+    const job: Job = {
+      id: id.slice(0, separator), generation: Number(id.slice(separator + 1)), installationId: command.installationId,
+      repositoryId: command.repositoryId, owner: command.owner, repo: command.repo, number: command.number, head,
+      status: 'completed', createdAt: 0, updatedAt: 0, attempts: 0,
+    };
+    return { job, review: older };
+  }
+  return undefined;
+}
+
 /**
  * A question mention is answered from the completed review of the current head and posted as a PR comment.
  * With no completed review for that head the question goes to the review path as its instructions. A problem only logs.
@@ -327,18 +358,19 @@ async function answerQuestion(
   command: IssueCommentCommand,
   onReviewInstructions?: (request: { owner: string; repo: string; number: number; head: string; instructions: string }) => void,
 ) {
+  if (answering.has(command.commentId)) return;
+  answering.add(command.commentId);
   try {
     const current = await currentPullLifecycle(command.installationId, command.owner, command.repo, command.number);
     if (current.state !== 'open') return;
-    const job = (await listJobs()).find((item) => item.repositoryId === command.repositoryId &&
-      item.number === command.number && item.head === current.headSha && item.commentId === undefined &&
-      item.status === 'completed');
-    const review = job ? loadReview(runKey(job)) : undefined;
-    if (!job || !review) {
+    const found = await reviewOfHead(command, current.headSha);
+    if (!found) {
       await reviewOnMention({ ...command, command: 'review' }, onReviewInstructions);
       return;
     }
-    const answer = await answerForReview(job, review, { question: command.instructions ?? '' }, new AbortController().signal);
+    // A preview review is private to the dashboard: nothing drawn from it is posted.
+    if ((settingsFor(command.owner, command.repo).mode ?? mode) !== 'automatic') return;
+    const answer = await answerForReview(found.job, found.review, { question: command.instructions ?? '' }, AbortSignal.timeout(answerTimeoutMs));
     const after = await currentPullLifecycle(command.installationId, command.owner, command.repo, command.number);
     if (after.state !== 'open' || after.headSha !== current.headSha) return;
     await postQuestionAnswer({
@@ -350,5 +382,7 @@ async function answerQuestion(
       `The question on ${command.owner}/${command.repo}#${command.number} could not be answered ` +
       `(${redact(errorDetail(error))}).`,
     );
+  } finally {
+    answering.delete(command.commentId);
   }
 }

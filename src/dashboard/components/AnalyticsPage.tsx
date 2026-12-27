@@ -436,9 +436,8 @@ function PullsChart({ days, metric }: { days: PullDay[]; metric: PullMetric }) {
   );
 }
 
-function PullRequestsPanel({ activity, repositories }: { activity: AnalyticsReport["activity"]; repositories: AnalyticsReport["repositories"] }) {
+function PullRequestsPanel({ activity, repositories, metric, onMetric }: { activity: AnalyticsReport["activity"]; repositories: AnalyticsReport["repositories"]; metric: PullMetric; onMetric: (metric: PullMetric) => void }) {
   const metricId = useId();
-  const [metric, setMetric] = useState<PullMetric>("pulls");
   const commentMetric = metric === "medianComments" || metric === "meanComments";
   const topRepositories = [...repositories].sort((a, b) => b.reviews - a.reviews || a.repository.localeCompare(b.repository));
   return (
@@ -447,7 +446,7 @@ function PullRequestsPanel({ activity, repositories }: { activity: AnalyticsRepo
         <h2 id="analytics-pulls-heading">PRs reviewed</h2>
         <label className="analytics-field" htmlFor={metricId}>
           <span>Metric</span>
-          <select id={metricId} value={metric} onChange={(event) => setMetric(event.target.value as PullMetric)}>
+          <select id={metricId} value={metric} onChange={(event) => onMetric(event.target.value as PullMetric)}>
             {pullMetricKeys.map((key) => <option key={key} value={key}>{pullMetricLabels[key]}</option>)}
           </select>
         </label>
@@ -534,6 +533,8 @@ export function AnalyticsPage() {
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ key: string; report?: AnalyticsReport; error?: string }>();
   const [tab, setTab] = useState<AnalyticsTab>("reviews");
+  // Held here because the panel unmounts while a new report loads.
+  const [pullMetric, setPullMetric] = useState<PullMetric>("pulls");
   const tabsId = useId();
 
   const update = (patch: Partial<AnalyticsFilters>) => setFilters((current) => ({ ...current, ...patch }));
@@ -677,7 +678,7 @@ export function AnalyticsPage() {
             <p className="analytics-empty subtle">No reviews or findings in this period. Change the filters to see other activity.</p>
           ) : tab === "reviews" ? (
             <div role="tabpanel" id={`${tabsId}-reviews-panel`} aria-labelledby={`${tabsId}-reviews`} className="analytics-tabpanel">
-              <PullRequestsPanel activity={report.activity} repositories={report.repositories} />
+              <PullRequestsPanel activity={report.activity} repositories={report.repositories} metric={pullMetric} onMetric={setPullMetric} />
 
               <section className="analytics-panel" aria-labelledby="analytics-addressed-heading">
                 <div className="analytics-panel-head"><h2 id="analytics-addressed-heading">Addressed rate over time</h2></div>

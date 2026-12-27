@@ -9,7 +9,7 @@ import {
   getKnowledge, clearFailureReason, clearFilterReason, deleteFindingStatesByPrefix, getWorkerSetting, isPreferenceKeyManual,
   listFindingStates, listFeedbackVotes, listPreferences, purgeReviewsBefore, reviewFeedback, saveBadge, saveFailureReason, saveFilterReason,
   saveFindingStates, saveOverview, savePreferences, priorReviewCount, saveReview, settingsFor, reviewDefaults, loadReview, storedReviewIds,
-  saveReviewTrigger, takeReviewTrigger,
+  savePullDetails, saveReviewTrigger, takeReviewTrigger,
   saveReviewInstructions, takeReviewInstructions,
 } from './store.ts';
 import { errorDetail, redact } from './redact.ts';
@@ -337,6 +337,14 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
     const timer = stageTimer();
     const { previousDiscussion, checks, facts, ...snapshot } = await fetchRepository(job, controller.signal);
     timer.lap('fetch');
+    // The author and branch filters of the API, MCP tools and analytics read these; they must never fail a review.
+    if (facts?.author !== undefined) {
+      try {
+        savePullDetails(repoKey(job.owner, job.repo), job.number, facts);
+      } catch (error) {
+        console.warn(`The pull request details of ${label} could not be saved (${redact(errorDetail(error))}).`);
+      }
+    }
     beginStage('preflight');
     // Per-PR filters and the draft opt-in are decided here, before any index or
     // model work and before anything is published (P2-03, P2-04). A skipped pull

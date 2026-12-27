@@ -6,9 +6,10 @@ const { enqueue, listJobs, clearFailureReason, currentPullLifecycle, loadReview,
   enqueue: vi.fn(), listJobs: vi.fn(), clearFailureReason: vi.fn(), currentPullLifecycle: vi.fn(),
   loadReview: vi.fn(), answerForReview: vi.fn(), postAnswer: vi.fn(),
 }));
+const { settingsFor, storedReviewIds } = vi.hoisted(() => ({ settingsFor: vi.fn(), storedReviewIds: vi.fn() }));
 vi.mock('./remote.ts', () => ({ request: enqueue, listJobs }));
 vi.mock('./jobs.ts', () => ({ cancelActiveReviewForPull: vi.fn(), runKey: (job: { id: string; generation: number }) => `${job.id}:${job.generation}` }));
-vi.mock('./store.ts', () => ({ clearFailureReason, loadReview }));
+vi.mock('./store.ts', () => ({ clearFailureReason, loadReview, settingsFor, storedReviewIds }));
 vi.mock('./chat.ts', () => ({ answerForReview }));
 vi.mock('./flowcheck-hook.ts', () => ({ startFlowcheckForPull: vi.fn() }));
 vi.mock('./flowcheck-service.ts', () => ({
@@ -44,6 +45,8 @@ async function deliverComment(raw: unknown, onReviewInstructions = vi.fn()) {
     bytes: Buffer.from(body), event: 'issue_comment', signature,
     secret: 'webhook-secret', allowedInstallationId: installationId, onReviewInstructions,
   });
+  // The answer is written after the delivery is acknowledged; every stub resolves at once.
+  await new Promise((resolve) => setImmediate(resolve));
   return { result, onReviewInstructions };
 }
 
@@ -62,6 +65,8 @@ beforeEach(() => {
   currentPullLifecycle.mockReset();
   currentPullLifecycle.mockResolvedValue({ state: 'open', headSha: head, updatedAt, mergedAt: null });
   process.env.GITHUB_BOT_LOGIN = 'open-greptile[bot]';
+  settingsFor.mockReturnValue({ mode: 'automatic' });
+  storedReviewIds.mockReturnValue([]);
 });
 afterEach(() => vi.restoreAllMocks());
 
@@ -88,6 +93,26 @@ describe('TRIG-23 question by mention', () => {
     expect(onReviewInstructions).toHaveBeenCalledWith(
       expect.objectContaining({ head, instructions: 'is the cache safe?' }),
     );
+  });
+
+  it('TRIG-23 posts nothing drawn from a preview review', async () => {
+    settingsFor.mockReturnValue({ mode: 'preview' });
+    listJobs.mockResolvedValue([completedJob]);
+    await deliverComment(issueComment(botMention('what does the retry loop do?')));
+    expect(answerForReview).not.toHaveBeenCalled();
+    expect(postAnswer).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
+  it('TRIG-23 answers from a stored review of the head that the coordinator no longer lists', async () => {
+    storedReviewIds.mockReturnValue([{ id: 'job-old:2', savedAt: 1, pull: { repo: 'example/repo', number: 17 } }]);
+    loadReview.mockReturnValue({ summary: 'older review', commit: { sha: head } });
+    await deliverComment(issueComment(botMention('what does the retry loop do?')));
+    expect(answerForReview).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'job-old', generation: 2, head, number: 17 }), expect.objectContaining({ summary: 'older review' }),
+      { question: 'what does the retry loop do?' }, expect.any(AbortSignal),
+    );
+    expect(postAnswer).toHaveBeenCalledOnce();
   });
 
   it('TRIG-23 does not answer a question from an untrusted author', async () => {

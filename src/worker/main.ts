@@ -17,7 +17,7 @@ import {
   clearFailureReason, deletePreference, deleteRepositoryData, getKnowledge, getOverview, getWorkerSetting, listFindingStates,
   listPreferences, loadBadge, loadFailureReason, loadFilterReason, isDurablePreview, loadReview, savePreferences, saveSettings,
   setKnowledge, setWorkerSetting, settingsFor, organizationReviewSettings, reviewDefaults, saveOrganizationReviewSettings,
-  saveReviewTrigger, takeReviewTrigger, saveReviewInstructions,
+  saveReviewTrigger, takeReviewTrigger, withPullDetails, saveReviewInstructions,
 } from './store.ts';
 import { reviewFiles } from './review-files.ts';
 import { DEPLOYMENT_DISCOVERY_PATH, deploymentDiscovery } from './deployment-discovery.ts';
@@ -125,7 +125,7 @@ const apiKeySchema = z.object({
 async function history() {
   if (demo) return demoJobs;
   if (!isConfigured()) return [];
-  const jobs = await listJobs();
+  const jobs = withPullDetails(await listJobs());
   // The reason a job was filtered, and the reason it failed, are worker data: the
   // coordinator stores the outcome and the fixed error code, not the explanation
   // (P2-03, first-run doctor).
@@ -603,8 +603,9 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
       clearFailureReason(id);
       // A redelivered event can leave a trigger for a head that queued nothing; a person's rerun must not consume it.
       const job = (await history()).find((item) => item.id === id);
-      // A rejected rerun must leave a still-queued job's trigger in place.
-      if (await request<boolean>('rerun', { id }) !== false && job) takeReviewTrigger(job);
+      // It is taken before the job can be claimed; a rejected rerun puts it back for a still-queued job.
+      const stale = job && takeReviewTrigger(job);
+      if (await request<boolean>('rerun', { id }) === false && job && stale) saveReviewTrigger({ ...job, trigger: stale });
     }
     return respond(res, 200, { ok: true });
   }

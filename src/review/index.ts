@@ -227,7 +227,11 @@ export async function runReview(options: ReviewOptions & { include?: readonly st
     ...policy.customContextItems(reviewedPaths),
     ...await policy.contextFiles(repository, headTree, reviewedPaths),
     ...await repositoryKnowledge(repository, rulesTree, (path) => policy.allowed(path)),
-  ].slice(0, 6).map(({ title, content }) => ({ title: title.slice(0, 120), content: content.slice(0, 2000) }));
+  ].slice(0, 6).map(({ title, content }) => ({
+    title: title.slice(0, 120),
+    // Settings accepts risk definitions up to its own limit, so they are not cut to the size of a background note.
+    content: content === riskDefinitions ? content : content.slice(0, 2000),
+  }));
   const summarySettings = policy.summary(patches.map(({ file }) => file.path));
   const modelStarted = performance.now();
   const batchProgress = { total: batches.length, completed: 0, active: 0 };

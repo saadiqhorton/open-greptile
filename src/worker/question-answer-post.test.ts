@@ -1,14 +1,14 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { postQuestionAnswerWith } from './github.ts';
 
 const target = { owner: 'example', repo: 'repo', number: 17, commentId: 91 };
 
 function fakeClient() {
-  const comments: { id: number; body: string }[] = [];
+  const comments: { id: number; body: string; user?: { login: string } }[] = [];
   const client = {
     listComments: vi.fn(async () => comments.slice()),
     createComment: vi.fn(async (query: { body: string }) => {
-      comments.push({ id: comments.length + 1, body: query.body });
+      comments.push({ id: comments.length + 1, body: query.body, user: { login: 'open-greptile[bot]' } });
       return {};
     }),
   };
@@ -16,6 +16,14 @@ function fakeClient() {
 }
 
 describe('TRIG-23 question answer posting', () => {
+  beforeAll(() => { process.env.GITHUB_BOT_LOGIN = 'open-greptile[bot]'; });
+
+  it('TRIG-23 posts its answer when another participant quotes the marker', async () => {
+    const { client, comments } = fakeClient();
+    comments.push({ id: 1, body: '<!-- open-greptile-answer:91 -->', user: { login: 'someone' } });
+    expect(await postQuestionAnswerWith(client, target, 'It retries three times.')).toBe(true);
+  });
+
   it('TRIG-23 posts the answer as one marked issue comment per asking comment', async () => {
     const { client } = fakeClient();
     expect(await postQuestionAnswerWith(client, target, 'It retries three times.')).toBe(true);

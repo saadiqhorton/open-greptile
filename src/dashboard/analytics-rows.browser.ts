@@ -300,3 +300,12 @@ test("STAT-3 the see all bugs caught button opens the Bugs Caught tab from the r
   await expect(page.getByRole("tab", { name: "Bugs Caught" })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("table", { name: "Findings in the selected period" })).toBeVisible();
 });
+
+test("STAT-6 the chosen pull request metric survives a change of period", async ({ page }) => {
+  await routeAnalytics(page);
+  await page.goto("/?page=analytics");
+  const chosen = page.getByRole("combobox", { name: "Metric" });
+  await chosen.selectOption("medianComments");
+  await page.getByRole("combobox", { name: /^Time period/ }).selectOption("all");
+  await expect(chosen).toHaveValue("medianComments");
+});
