@@ -17,7 +17,7 @@ import { versionCommand } from './cli/version.ts';
 // Exit codes: 0 = review completed, 1 = review failed or incomplete, 2 = usage error.
 const EXIT_INCOMPLETE = 1;
 const EXIT_USAGE = 2;
-const reviewUsage = 'Usage: npm run review -- --base <ref> [--head <branch>] [--repo .] [--json | --agent | --text] [--color | --no-color] [--context 0-60] [--layout comments|diff] [--width 40-240] [--extras] [--durable-preview [--durable-generation 1]]\n       npm run review -- settings|login|logout|whoami ...';
+const reviewUsage = 'Usage: npm run review -- --base <ref> [--head <branch>] [--repo .] [--json | --agent | --text] [--color | --no-color] [--context 0-60] [--layout comments|diff] [--width 40-240] [--extras] [--durable-preview [--durable-generation 1]]\nCommands:\n  review get <ID> [--json | --agent | --text] [--layout comments|diff] [--context 0-60] [--width 40-240] [--color | --no-color]\n  review list [--status S] [--repository-id ID] [--cursor C] [--json]\n  review status [--commit SHA] [--repo PATH] [--json]\n  findings list --review-id ID [--cursor C] [--json]\n  rules [list|get|create|update|delete] [--json] [-n|--dry-run]\n  settings list|get|set|unset [--json] | settings repositories list|get\n  login [--api-key] | logout | whoami | --version';
 
 const context: CliContext = {
   env: process.env,

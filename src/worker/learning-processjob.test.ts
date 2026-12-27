@@ -146,6 +146,20 @@ describe('learning through processJob', () => {
     expect(header?.title).toBe('Bad total');
   });
 
+  it('LEARN-5 drops a comment type ignored three times from what the run posts, and keeps the rest', async () => {
+    mocks.listFindingStates.mockReturnValue([1, 2, 3].map((id) => ({
+      url: `https://github.com/acme/app/pull/${id}#discussion_r${id}`, path: 'src/a.ts', title: `Spacing ${id}`, severity: 'P2',
+      category: 'style', resolved: false, lineChanged: false, state: 'dismissed', observedAt: 1,
+    })));
+    const nit = { ...finding, severity: 'P2', title: 'Spacing again', category: 'style', line: 14 };
+    mocks.review.mockResolvedValue({ summary: 'Private summary', verdict: 'findings', findings: [finding, nit], outsideDiff: [] });
+
+    await processJob(job);
+
+    expect(mocks.save).toHaveBeenCalledOnce();
+    expect(mocks.save.mock.calls[0]![1].findings.map((entry: { title: string }) => entry.title)).toEqual(['Bad total']);
+  });
+
   it('LEARN-2 reads the repository-wide stored votes, not only this pull request', async () => {
     await processJob(job);
 

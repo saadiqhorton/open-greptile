@@ -10,6 +10,9 @@ type Json = Record<string, unknown>;
 const reviewSettingsQuery = z.strictObject({ repositoryId: z.string().min(1).max(2048).optional() });
 type ReviewSettingsQuery = z.infer<typeof reviewSettingsQuery>;
 
+/** API-18: PATCH /v1/review-settings bodies are limited to 2 MB. */
+const maxReviewSettingsBodyBytes = 2_000_000;
+
 /** The PATCH body is kept raw: the router's schema parse would strip nested unknown keys before they can be rejected. */
 const patchBody = z.record(z.string(), z.unknown());
 
@@ -132,6 +135,7 @@ export function reviewSettingsRoutes(deps: { repositories: () => Promise<V1Repos
       method: 'PATCH',
       path: '/v1/review-settings',
       query: reviewSettingsQuery,
+      bodyLimit: maxReviewSettingsBodyBytes,
       body: patchBody,
       handler: async ({ query, body }) => {
         const q = query as ReviewSettingsQuery;

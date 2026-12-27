@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CliCommand, CliContext } from './context.ts';
 
@@ -102,6 +102,8 @@ export function readSettings(configDir: string): SavedSettings {
     if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
     return {};
   }
+  // POSIX only: tighten a file someone loosened by hand, since it names the deployment the CLI trusts. Windows relies on NTFS permissions.
+  if (process.platform !== 'win32' && (statSync(path).mode & 0o077) !== 0) chmodSync(path, 0o600);
   const raw: unknown = JSON.parse(text);
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error(`${path} must hold a JSON object`);
   const saved: SavedSettings = {};

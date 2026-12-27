@@ -60,6 +60,8 @@ export const reviewSettingsSchema = z.object({
     scope: pathScopes.optional(),
     severity: z.enum(["low", "medium", "high"]).optional(),
     enabled: z.boolean().optional(),
+    // CFG-20: a read-only flag that stops later config layers from overriding or disabling this rule.
+    enforced: z.boolean().optional(),
   })).max(64).optional(),
   summary: summarySettings.optional(),
   // Per-PR filters (P2-03): a matching pattern skips the pull request.
@@ -147,6 +149,7 @@ type ScopedConfig = {
   matcher?: Ignore;
 };
 type ScopedRule = { path: string; appliesTo: string[]; content: string };
+type ActiveEntry = { source: string; content: string; severity?: "low" | "medium" | "high"; structured: boolean };
 
 function scopedConfig(dir: string, source: string, settings: ReviewSettings): ScopedConfig {
   return {
@@ -472,21 +475,49 @@ export class ReviewPolicy {
   }
 
   /**
+   * The instructions and structured rules in force for one path, lowest precedence first.
+   * A later layer overrides a rule by id and removes one with `disabledRules`, except a rule
+   * an earlier layer marked `enforced`: no repository config can override or disable it (CFG-20).
+   */
+  private activeEntries(path: string): Map<string, ActiveEntry> {
+    const active = new Map<string, ActiveEntry>();
+    const enforced = new Set<string>();
+    for (const config of this.layers(path)) {
+      const relativePath = posix.relative(config.dir, path);
+      const instructions = Array.isArray(config.settings.instructions) ? config.settings.instructions.join("\n") : config.settings.instructions ?? "";
+      if (instructions) active.set(config.source + "/instructions", { source: config.source, content: instructions, structured: false });
+      for (const disabled of config.settings.disabledRules ?? []) {
+        if (!enforced.has("id:" + disabled)) active.delete("id:" + disabled);
+      }
+      // Enforced keys join the set after the layer, so same-file rules with one id still resolve as before.
+      const enforcedHere: string[] = [];
+      for (const [index, rule] of (config.settings.rules ?? []).entries()) {
+        if (rule.enabled === false || !matches(relativePath, rule.scope)) continue;
+        const key = rule.id ? "id:" + rule.id : config.source + "/rule/" + index;
+        if (enforced.has(key)) continue;
+        active.set(key, {
+          source: config.source,
+          content: rule.severity ? `[${rule.severity}] ${rule.rule}` : rule.rule,
+          severity: rule.severity,
+          structured: true,
+        });
+        if (rule.enforced) enforcedHere.push(key);
+      }
+      for (const key of enforcedHere) enforced.add(key);
+    }
+    return active;
+  }
+
+  /**
    * The severities of the structured rules that apply to one path, with the same
    * precedence `rules()` uses: a nested config overrides a rule by id or index,
    * `disabledRules` removes one, and a `scope` that does not match is inactive.
    */
   private ruleSeverities(path: string): Severity[] {
-    const active = new Map<string, Severity | undefined>();
-    for (const config of this.layers(path)) {
-      const relativePath = posix.relative(config.dir, path);
-      for (const disabled of config.settings.disabledRules ?? []) active.delete("id:" + disabled);
-      for (const [index, rule] of (config.settings.rules ?? []).entries()) {
-        if (rule.enabled === false || !matches(relativePath, rule.scope)) continue;
-        active.set(rule.id ? "id:" + rule.id : config.source + "/rule/" + index, normalizeSeverity(rule.severity));
-      }
-    }
-    return [...active.values()].filter((severity): severity is Severity => severity !== undefined);
+    return [...this.activeEntries(path).values()]
+      .filter((entry) => entry.structured)
+      .map((entry) => normalizeSeverity(entry.severity))
+      .filter((severity): severity is Severity => severity !== undefined);
   }
 
   /**
@@ -539,26 +570,7 @@ export class ReviewPolicy {
   rules(paths: string[]): ScopedRule[] {
     const grouped = new Map<string, ScopedRule>();
     for (const path of paths) {
-      const activeRules = new Map<string, { source: string; content: string }>();
-      for (const config of this.layers(path)) {
-        const relativePath = posix.relative(config.dir, path);
-        const instructions = Array.isArray(config.settings.instructions) ? config.settings.instructions.join("\n") : config.settings.instructions ?? "";
-        if (instructions) {
-          activeRules.set(config.source + "/instructions", {
-            source: config.source,
-            content: instructions,
-          });
-        }
-        for (const disabled of config.settings.disabledRules ?? []) activeRules.delete("id:" + disabled);
-        for (const [index, rule] of (config.settings.rules ?? []).entries()) {
-          if (rule.enabled === false || !matches(relativePath, rule.scope)) continue;
-          activeRules.set(rule.id ? "id:" + rule.id : config.source + "/rule/" + index, {
-            source: config.source,
-            content: rule.severity ? `[${rule.severity}] ${rule.rule}` : rule.rule,
-          });
-        }
-      }
-      for (const rule of activeRules.values()) {
+      for (const rule of this.activeEntries(path).values()) {
         const key = JSON.stringify([rule.source, rule.content]);
         const group = grouped.get(key) ?? { path: rule.source, content: rule.content, appliesTo: [] };
         group.appliesTo.push(path);

@@ -171,6 +171,8 @@ export async function receiveWebhook(input: {
   allowedInstallationId: number;
   /** Records that a pull request event, not a person, asked for the review of this head. */
   onReviewEvent?: (event: { owner: string; repo: string; number: number; head: string; trigger: 'open' | 'push' }) => void;
+  /** A pull request has closed or merged, so what was left on it can be learned from. */
+  onPullClosed?: (pull: { installationId: number; owner: string; repo: string; number: number }) => void;
   /** Records the instructions a person gave with an @-mention (`@bot review this RFC`) for the head they were given on. */
   onReviewInstructions?: (request: { owner: string; repo: string; number: number; head: string; instructions: string }) => void;
 }) {
@@ -218,6 +220,7 @@ export async function receiveWebhook(input: {
         if (!result.ok) return { status: 503 as const };
       }
       if (result.ok) cancelActiveReviewForPull(closed.repositoryId, closed.number);
+      input.onPullClosed?.({ installationId: closed.installationId, owner: closed.owner, repo: closed.repo, number: closed.number });
       return { status: 204 as const };
     }
   }

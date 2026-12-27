@@ -21,6 +21,18 @@ export interface FormatContext {
 
 export type FormatFlagResult = { options: FormatOptions; rest: string[] } | { error: string };
 
+/** A finding as the REST review detail reports it: severity may be unknown, and there is no diff to excerpt. */
+export type FormattableFinding = Omit<Finding, "severity"> & { severity: Severity | null; side?: "RIGHT" | "LEFT" };
+
+/** The review fields the formatter prints. REST details lack some of them, so those are optional and their lines are skipped. */
+export type FormattableReview = Omit<ReviewResult, "findings" | "outsideDiff" | "verdict" | "confidence" | "filesReviewed"> & {
+  verdict?: ReviewResult["verdict"];
+  confidence?: number | null;
+  filesReviewed?: number;
+  findings: FormattableFinding[];
+  outsideDiff: FormattableFinding[];
+};
+
 export const DEFAULT_CONTEXT = 15;
 export const DEFAULT_WIDTH = 100;
 const CONTEXT_RANGE = { min: 0, max: 60 };
@@ -53,14 +65,15 @@ interface CodeLine {
 }
 
 /** Renders a review for the given output mode. Agent and JSON output are never coloured. */
-export function formatReview(result: ReviewResult, options: FormatOptions): string {
+export function formatReview(result: FormattableReview, options: FormatOptions): string {
   if (options.mode === "json") return `${JSON.stringify(result, null, 2)}\n`;
 
   const styler: Styler = options.color && options.mode !== "agent" ? ansiStyler : plainStyler;
   const lines: string[] = [];
   if (options.mode === "agent") lines.push("[agent-driven] OpenGreptile review, plain text");
-  lines.push(`Verdict: ${result.verdict} (confidence ${result.confidence})`);
-  lines.push(`Files reviewed: ${result.filesReviewed}`);
+  if (result.verdict !== undefined) lines.push(`Verdict: ${result.verdict} (confidence ${result.confidence ?? "-"})`);
+  else if (result.confidence !== undefined) lines.push(`Confidence: ${result.confidence ?? "-"}`);
+  if (result.filesReviewed !== undefined) lines.push(`Files reviewed: ${result.filesReviewed}`);
 
   lines.push("", styler("bold", "Summary"), ...wrap(result.summary.trim() || "No summary.", options.width, "  "));
 
@@ -206,13 +219,14 @@ function isIntegerIn(value: unknown, range: { min: number; max: number }): value
 }
 
 function renderFinding(
-  finding: Finding,
+  finding: FormattableFinding,
   side: "RIGHT" | "LEFT" | undefined,
   diff: ReviewDiff | undefined,
   options: FormatOptions,
   styler: Styler,
 ): string[] {
-  const lines = [`  ${styler(SEVERITY_STYLE[finding.severity], finding.severity)} ${finding.path}:${finding.line} ${finding.title}`];
+  const tag = finding.severity === null ? "" : `${styler(SEVERITY_STYLE[finding.severity], finding.severity)} `;
+  const lines = [`  ${tag}${finding.path}:${finding.line} ${finding.title}`];
   const code = excerpt(diff, finding, side, options.context).map((line) => `    ${renderCodeLine(line, options.layout, styler)}`);
 
   const body = wrap(finding.body, options.width, "    ");
@@ -239,7 +253,7 @@ function renderCodeLine(line: CodeLine, layout: FindingLayout, styler: Styler): 
  */
 function excerpt(
   diff: ReviewDiff | undefined,
-  finding: Finding,
+  finding: Pick<Finding, "path" | "line">,
   side: "RIGHT" | "LEFT" | undefined,
   context: number,
 ): CodeLine[] {

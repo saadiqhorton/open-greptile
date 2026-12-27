@@ -3,7 +3,7 @@ import { dataDir, defaultProvider, getProvider, mode } from './config.ts';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { answerThread, autoApproveReview, fetchRepository, postSkipComment, publishReview, reactToPull, reportReviewCheck, supersedeReviewCheckFor, syncSummaryDescription, WorkerError } from './github.ts';
+import { answerThread, autoApproveReview, closedPullDiscussion, fetchRepository, postSkipComment, publishReview, reactToPull, reportReviewCheck, supersedeReviewCheckFor, syncSummaryDescription, WorkerError } from './github.ts';
 import { request } from './remote.ts';
 import {
   getKnowledge, clearFailureReason, clearFilterReason, deleteFindingStatesByPrefix, getWorkerSetting, isPreferenceKeyManual,
@@ -98,6 +98,30 @@ const learningsTitle = 'Learnings from past reviews';
 function findingState(finding: PriorFinding, approval: number): FindingState {
   if (finding.resolved) return approval < 0 ? 'dismissed' : 'addressed';
   return finding.lineChanged ? 'outdated' : 'open';
+}
+
+/**
+ * Records how the bot's comments ended on a closed or merged pull request. A comment nobody resolved, reacted to
+ * or changed the line of was ignored; it is stored as `dismissed`, which preferences count towards suppressing its
+ * type. Comments on an open pull request are never counted as ignored.
+ */
+export async function learnFromClosedPull(
+  pull: { installationId: number; owner: string; repo: string; number: number },
+  read: (job: Job) => Promise<Awaited<ReturnType<typeof closedPullDiscussion>>> = closedPullDiscussion,
+) {
+  const discussion = await read(pull as Job);
+  if (discussion.readFailed) return;
+  const repository = repoKey(pull.owner, pull.repo);
+  const approval = approvalByUrl(discussion.feedback);
+  const reacted = new Set(discussion.feedback.filter(({ up, down }) => up + down > 0).map(({ url }) => url));
+  reviewFeedback(pull.owner, pull.repo, discussion.feedback);
+  deleteFindingStatesByPrefix(repository, `pending:${repository}#${pull.number}:`);
+  saveFindingStates(repository, (discussion.findings ?? []).map((finding) => ({
+    ...finding,
+    state: !finding.resolved && !finding.lineChanged && !reacted.has(finding.url)
+      ? 'dismissed' as const
+      : findingState(finding, approval.get(finding.url) ?? 0),
+  })));
 }
 
 /** Up-votes minus down-votes per finding comment URL, so one thread's reactions follow it. */

@@ -170,7 +170,8 @@ describe('created reviews are visible through the routes and the CLI', () => {
     const out: string[] = [];
     expect(await reviewsCommand(['list', '--status', 'SKIPPED', '--json'], cliContext(out))).toBe(0);
     const listed: { items: { id: string; status: string }[] } = JSON.parse(out.join(''));
-    expect(listed.items.map((item) => [item.id, item.status])).toEqual([['cancelled-1', 'SKIPPED'], ['superseded-1', 'SKIPPED']]);
+    // Both jobs are created in the same instant or a millisecond apart, so their order is not part of the claim.
+    expect(listed.items.map((item) => [item.id, item.status]).sort()).toEqual([['cancelled-1', 'SKIPPED'], ['superseded-1', 'SKIPPED']]);
 
     expect(await dispatch('/v1/code-reviews/comment-1')).toEqual({ ok: false, message: 'Not found' });
     expect(await dispatch('/v1/findings?reviewId=comment-1')).toEqual({ ok: false, message: 'Not found' });

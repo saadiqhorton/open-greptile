@@ -361,6 +361,12 @@ export async function fetchCommitsIntoClone(owner: string, repo: string, shas: s
   return repoPath;
 }
 
+/** The bot's threads on a pull request that has closed, read once so what was left alone can be learned from. */
+export async function closedPullDiscussion(job: Job): Promise<PriorDiscussion> {
+  const { octokit } = await installationClient(job.installationId);
+  return previousDiscussion(job, priorDiscussionClient(octokit));
+}
+
 /** A pull request's current range, for a review requested by its number; undefined when there is none. */
 export async function pullRequestForReview(owner: string, repo: string, number: number) {
   if (!github.success) throw new WorkerError('github_installation_mismatch', false, 'the GitHub App settings are incomplete; run `npm run doctor`');

@@ -14,7 +14,8 @@ export type ApiRoute = {
   handler: (ctx: { key: ApiKeyRecord; params: Record<string, string>; query: unknown; body: unknown }) => Promise<{ status: number; body?: unknown; headers?: Record<string, string> }>;
 };
 
-const defaultBodyLimit = 128_000;
+/** API-18: general JSON bodies on /v1 are limited to 50 MB unless a route sets its own `bodyLimit`. */
+const defaultBodyLimit = 50_000_000;
 const retryAfterSeconds = 5;
 
 /** Checks the bearer key, then routes, then the body and query. Every failure is an RFC 9457 problem. */

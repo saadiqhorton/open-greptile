@@ -8,7 +8,7 @@ import { demoJobs, demoPolicy, demoReview, demoTimings } from './demo.ts';
 import { badgeFacts, BadgeCache, renderBadge, reviewJobFor } from './badge.ts';
 import { defaultBranchHead, fetchCommitsIntoClone, pullRequestForReview, forgetInstalledRepositories, installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, WorkerError } from './github.ts';
 import { repositoryPolicy as policyForRepository } from './policy-source.ts';
-import { cancelActiveReviewForPull, reviewProgress, runKey, runWorker } from './jobs.ts';
+import { cancelActiveReviewForPull, learnFromClosedPull, reviewProgress, runKey, runWorker } from './jobs.ts';
 import { liveModelSnapshotForJob } from './live-model.ts';
 import { listJobs, request } from './remote.ts';
 import { errorDetail, redact } from './redact.ts';
@@ -642,6 +642,9 @@ async function webhook(req: IncomingMessage, res: ServerResponse) {
     signature: req.headers['x-hub-signature-256'] as string ?? '',
     secret,
     allowedInstallationId: github.data.installationId,
+    onPullClosed: (pull) => void learnFromClosedPull(pull).catch((error) => {
+      console.warn(`What was left on ${pull.owner}/${pull.repo}#${pull.number} could not be read (${redact(errorDetail(error))}).`);
+    }),
     onReviewEvent: saveReviewTrigger,
     onReviewInstructions: saveReviewInstructions,
   });

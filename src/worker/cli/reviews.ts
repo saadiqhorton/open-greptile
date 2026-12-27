@@ -1,11 +1,14 @@
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { apiGet, git, githubRepoOf, printJson } from './remote.ts';
 import type { CliCommand, CliContext } from './context.ts';
+import { formatReview, parseFormatFlags, type FormattableFinding, type FormattableReview } from './format.ts';
+import { readSettings, type SavedSettings } from './settings.ts';
+import { isSeverity } from '../../review/severity.ts';
 
 const reviewStatuses = ['PENDING', 'REVIEWING_FILES', 'GENERATING_SUMMARY', 'COMPLETED', 'FAILED', 'SKIPPED'];
 const pageLimit = 100;
 
-type ReviewDetail = { id: string; status: string; owner: string; repo: string; number: number | null; head: string | null; result: { confidenceScore: number | null } | null };
+type ReviewDetail = { id: string; status: string; owner: string; repo: string; number: number | null; head: string | null; result: { body: string; confidenceScore: number | null } | null; findings: Finding[] };
 type RepositoryView = { fullName: string };
 export type Review = { id: string; status: string; owner: string; repo: string; number: number | null; head: string | null; createdAt: string; confidenceScore: number | null };
 type Page<T> = { items: T[]; nextCursor: string | null };
@@ -42,25 +45,52 @@ async function collect<T>(context: CliContext, path: string, query: Record<strin
 }
 
 async function reviewGet(argv: string[], context: CliContext): Promise<number> {
-  const parsed = parse(argv, { json: { type: 'boolean' } });
-  const id = parsed?.positionals[0];
-  if (!parsed || id === undefined || parsed.positionals.length !== 1) return usage(context, 'usage: opengreptile review get <ID> [--json]');
+  let saved: SavedSettings;
+  try {
+    saved = readSettings(context.configDir);
+  } catch {
+    context.stderr(`The settings file in ${context.configDir} is invalid. Fix or remove settings.json.\n`);
+    return 1;
+  }
+  const format = parseFormatFlags(argv, saved, context);
+  if ('error' in format) return usage(context, format.error);
+  const [id, ...extra] = format.rest;
+  if (id === undefined || extra.length !== 0 || id.startsWith('-')) {
+    return usage(context, 'usage: opengreptile review get <ID> [--json | --agent | --text] [--layout comments|diff] [--context 0-60] [--width 40-240] [--color | --no-color]');
+  }
   const result = await apiGet(context, `/v1/code-reviews/${encodeURIComponent(id)}`);
   if (!result.ok) {
     context.stderr(`${result.message}\n`);
     return 1;
   }
-  if (parsed.values.json) {
-    printJson(context, result.body);
-    return 0;
-  }
   // The detail endpoint's documented shape; the body is trusted only after the 200 status above.
   const review = result.body as ReviewDetail;
-  context.stdout(`Review ${review.id}: ${review.status}\n`);
-  // A commit review has no pull request number; its head is null until the review checks the commit out.
-  context.stdout(`${review.number === null ? 'Commit' : 'Pull request'}: ${review.owner}/${review.repo}${review.number === null ? '' : `#${review.number}`} at ${review.head ?? '-'}\n`);
-  if (review.result) context.stdout(`Confidence: ${review.result.confidenceScore ?? '-'}\n`);
+  if (format.options.mode === 'json') {
+    printJson(context, review);
+    return 0;
+  }
+  // A review still running or failed has no result to format yet.
+  if (review.result === null) {
+    context.stdout(`Review ${review.id}: ${review.status}\n`);
+    return 0;
+  }
+  context.stdout(formatReview(toFormattable(review.result, review.findings), format.options));
   return 0;
+}
+
+/**
+ * Maps the REST detail onto the fields the formatter prints. The detail has no verdict, file count or diff,
+ * so those lines are left out, and the diff layout has no code excerpts to show.
+ */
+function toFormattable(result: { body: string; confidenceScore: number | null }, findings: Finding[]): FormattableReview {
+  const mapped: FormattableFinding[] = findings.map((finding) => ({
+    path: finding.filePath,
+    line: finding.lineStart ?? 0,
+    severity: isSeverity(finding.severity) ? finding.severity : null,
+    title: finding.title,
+    body: finding.body,
+  }));
+  return { summary: result.body, confidence: result.confidenceScore, findings: mapped, outsideDiff: [] };
 }
 
 async function reviewList(argv: string[], context: CliContext): Promise<number> {
