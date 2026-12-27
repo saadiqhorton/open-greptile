@@ -29,11 +29,14 @@ import { dateFormat } from "../format";
 import { getFlowcheckRun } from "../flowcheck-api";
 import type { FlowcheckRunDetail } from "../flowcheck-api";
 import type { FlowSelection } from "../flow-viewer-state";
+import { useOnDemandRun } from "../useOnDemandRun";
+import type { OnDemandRunState } from "../useOnDemandRun";
 import { FlowRunViewer } from "./FlowRunViewer";
 import "../flowcheck-flows.css";
 
 type Proposal = JourneysView["proposals"][number];
 type HistoryRun = JourneyHistoryView["runs"][number];
+type DetailTab = "runs" | "instructions" | "settings";
 
 interface Repository {
   owner: string;
@@ -64,6 +67,12 @@ const resultLabels: Record<JourneyResult["status"], string> = {
   incomplete: "Incomplete",
 };
 
+const detailTabs: Array<{ value: DetailTab; label: string }> = [
+  { value: "runs", label: "Runs" },
+  { value: "instructions", label: "Instructions" },
+  { value: "settings", label: "Settings" },
+];
+
 const originLabels: Record<Journey["origin"], string> = {
   custom: "Custom",
   generated: "Generated",
@@ -71,6 +80,34 @@ const originLabels: Record<Journey["origin"], string> = {
 
 function keyOf(item: Repository): string {
   return `${item.owner}/${item.repo}`;
+}
+
+const reasonWordsMap: Record<string, string> = {
+  no_environment: "build the environment first",
+};
+
+function reasonWords(reason: string | undefined): string {
+  if (!reason) return "no reason given";
+  return reasonWordsMap[reason] ?? reason.replace(/_/g, " ");
+}
+
+function runSummary(state: OnDemandRunState, total: number): string {
+  if (state.phase === "starting") return "Starting run";
+  if (state.phase === "running") {
+    const count = state.flowIds.length || total;
+    return `Running ${count} ${count === 1 ? "flow" : "flows"} on the default branch`;
+  }
+  const run = state.run;
+  if (state.phase !== "finished" || !run) return "";
+  if (run.status === "passed") return `Run passed: ${run.passedCount} of ${run.flowCount} flows`;
+  if (run.status === "failed") return `Run failed: ${run.failedCount} of ${run.flowCount} flows failed`;
+  if (run.status === "error") return `Run ended with an error: ${reasonWords(run.reason)}`;
+  return `Run skipped: ${reasonWords(run.reason)}`;
+}
+
+/** A run started from the Flowcheck page has no pull request: its number is 0 and it ran on the default branch. */
+function originOfRun(prNumber: number): string {
+  return prNumber === 0 ? "Default branch" : `PR #${prNumber}`;
 }
 
 function fieldId(key: string): string {
@@ -127,10 +164,10 @@ function FlowHistory({ journeyId, owner, repo }: { journeyId: string; owner: str
               type="button"
               className="flowcheck-run-select"
               aria-current={run.runId === selectedId ? "true" : undefined}
-              aria-label={`View run for PR #${run.prNumber}, ${dateFormat.format(run.finishedAt)}`}
+              aria-label={`View run for ${originOfRun(run.prNumber)}, ${dateFormat.format(run.finishedAt)}`}
               onClick={() => setSelectedId(run.runId)}
             >
-              <strong>PR #{run.prNumber}</strong>
+              <strong>{originOfRun(run.prNumber)}</strong>
               <span className="flowcheck-result" data-status={run.result.status}>{resultLabels[run.result.status]}</span>
               <time dateTime={new Date(run.finishedAt).toISOString()}>{dateFormat.format(run.finishedAt)}</time>
               <span className="flowcheck-run-recording">{run.result.video ? "Recording" : "No recording"}</span>
@@ -170,7 +207,7 @@ function ArchivedRecording({ archived, owner, repo }: { archived: HistoryRun; ow
   const report = detail?.run.report;
   return (
     <section className="flowcheck-history-recording" aria-label="Selected archived run">
-      <h4>PR #{archived.prNumber} · {dateFormat.format(archived.finishedAt)}</h4>
+      <h4>{originOfRun(archived.prNumber)} · {dateFormat.format(archived.finishedAt)}</h4>
       {error ? (
         <>
           <p className="flowcheck-error" role="alert">{error}</p>
@@ -232,13 +269,15 @@ export function FlowcheckFlows({
   const [board, setBoard] = useState<Board | null>(null);
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [tab, setTab] = useState<"instructions" | "history">("instructions");
+  const [tab, setTab] = useState<DetailTab>("instructions");
   const [editor, setEditor] = useState<Editor | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [notice, setNotice] = useState("");
   const [actionError, setActionError] = useState("");
   const [busyProposal, setBusyProposal] = useState<string | null>(null);
   const [closedFolders, setClosedFolders] = useState<ReadonlySet<string>>(new Set());
+  const onDemand = useOnDemandRun(owner ?? "", name ?? "", () => reload());
+  const runBusy = onDemand.state.phase === "starting" || onDemand.state.phase === "running";
 
   useEffect(() => {
     if (owner === undefined || name === undefined) return;
@@ -286,7 +325,7 @@ export function FlowcheckFlows({
     if (!linked) return;
     openedLink.current = deepLink;
     setSelectedId(linked.id);
-    setTab("instructions");
+    setTab(params.get("edit") === "1" ? "settings" : "instructions");
     if (params.get("edit") === "1") {
       setEditor({ journeyId: linked.id, expectedUpdatedAt: linked.updatedAt, form: flowFormFromDraft(linked), errors: {}, message: "", saving: false });
     }
@@ -340,6 +379,7 @@ export function FlowcheckFlows({
   function startEdit(current: Journey) {
     setNotice("");
     setActionError("");
+    setTab("settings");
     setEditor({ journeyId: current.id, expectedUpdatedAt: current.updatedAt, form: flowFormFromDraft(current), errors: {}, message: "", saving: false });
   }
 
@@ -445,7 +485,7 @@ export function FlowcheckFlows({
   }
 
   function onTabKey(event: KeyboardEvent<HTMLButtonElement>) {
-    const tabs: Array<"instructions" | "history"> = ["instructions", "history"];
+    const tabs: DetailTab[] = ["runs", "instructions", "settings"];
     const index = tabs.indexOf(tab);
     let next = index;
     if (event.key === "ArrowRight") next = (index + 1) % tabs.length;
@@ -476,7 +516,7 @@ export function FlowcheckFlows({
   const proposals = view?.status === "ready" ? view.proposals : [];
 
   let detail: ReactNode;
-  if (editor) {
+  if (editor && (editor.journeyId === null || !journey)) {
     detail = <FlowEditor editor={editor} onChange={(form) => setEditor({ ...editor, form })} onSave={save} onCancel={() => setEditor(null)} />;
   } else if (!view) {
     detail = <p className="flowcheck-loading" role="status">Loading flows…</p>;
@@ -488,10 +528,22 @@ export function FlowcheckFlows({
       </div>
     );
   } else {
-    const instructionsId = `${uid}-tab-instructions`;
-    const historyTabId = `${uid}-tab-history`;
+    const tabId = (value: DetailTab) => `${uid}-tab-${value}`;
+    const panelId = (value: DetailTab) => `${uid}-panel-${value}`;
+    const folder = journey.folder?.trim();
     detail = (
       <div className="flowcheck-flow-view">
+        <nav aria-label="Breadcrumb" className="flowcheck-breadcrumb">
+          <span>{key}</span>
+          {folder && (
+            <>
+              <span className="flowcheck-breadcrumb-sep" aria-hidden="true"> / </span>
+              <span>{folder}</span>
+            </>
+          )}
+          <span className="flowcheck-breadcrumb-sep" aria-hidden="true"> / </span>
+          <span aria-current="page">{journey.title}</span>
+        </nav>
         <div className="flowcheck-flow-view-head">
           <div>
             <h3>{journey.title}</h3>
@@ -500,8 +552,9 @@ export function FlowcheckFlows({
             </p>
           </div>
           <div className="flowcheck-flows-actions">
-            <button type="button" className="button" onClick={() => startEdit(journey)}>Edit</button>
-            <button type="button" className="button" onClick={() => setConfirming(true)} disabled={confirming}>Delete</button>
+            <button type="button" className="button" onClick={() => onDemand.start([journey.id])} disabled={runBusy}>Run this flow</button>
+            {!editing && <button type="button" className="button" onClick={() => startEdit(journey)}>Edit</button>}
+            {!editing && <button type="button" className="button" onClick={() => setConfirming(true)} disabled={confirming}>Delete</button>}
           </div>
         </div>
         {confirming && (
@@ -513,34 +566,25 @@ export function FlowcheckFlows({
             </div>
           </div>
         )}
-        <div className="flowcheck-tabs" role="tablist" aria-label="Flow views">
-          <button
-            type="button"
-            role="tab"
-            id={instructionsId}
-            aria-selected={tab === "instructions"}
-            aria-controls={`${uid}-panel-instructions`}
-            tabIndex={tab === "instructions" ? 0 : -1}
-            onClick={() => setTab("instructions")}
-            onKeyDown={onTabKey}
-          >
-            Instructions
-          </button>
-          <button
-            type="button"
-            role="tab"
-            id={historyTabId}
-            aria-selected={tab === "history"}
-            aria-controls={`${uid}-panel-history`}
-            tabIndex={tab === "history" ? 0 : -1}
-            onClick={() => setTab("history")}
-            onKeyDown={onTabKey}
-          >
-            History
-          </button>
+        <div className="flowcheck-tabs" role="tablist" aria-label="Flow sections">
+          {detailTabs.map((item) => (
+            <button
+              key={item.value}
+              type="button"
+              role="tab"
+              id={tabId(item.value)}
+              aria-selected={tab === item.value}
+              aria-controls={panelId(item.value)}
+              tabIndex={tab === item.value ? 0 : -1}
+              onClick={() => setTab(item.value)}
+              onKeyDown={onTabKey}
+            >
+              {item.label}
+            </button>
+          ))}
         </div>
         {tab === "instructions" && (
-          <div role="tabpanel" id={`${uid}-panel-instructions`} aria-labelledby={instructionsId} className="flowcheck-flow-view-panel">
+          <div role="tabpanel" id={panelId("instructions")} aria-labelledby={tabId("instructions")} className="flowcheck-flow-view-panel">
             <dl className="flowcheck-flow-facts">
               <div>
                 <dt>Description</dt>
@@ -574,9 +618,18 @@ export function FlowcheckFlows({
             </ol>
           </div>
         )}
-        {tab === "history" && (
-          <div role="tabpanel" id={`${uid}-panel-history`} aria-labelledby={historyTabId} className="flowcheck-flow-view-panel">
+        {tab === "runs" && (
+          <div role="tabpanel" id={panelId("runs")} aria-labelledby={tabId("runs")} className="flowcheck-flow-view-panel">
             <FlowHistory key={`${key}/${journey.id}`} journeyId={journey.id} owner={journey.owner} repo={journey.repo} />
+          </div>
+        )}
+        {tab === "settings" && (
+          <div role="tabpanel" id={panelId("settings")} aria-labelledby={tabId("settings")} className="flowcheck-flow-view-panel">
+            {editor ? (
+              <FlowEditor editor={editor} onChange={(form) => setEditor({ ...editor, form })} onSave={save} onCancel={() => setEditor(null)} />
+            ) : (
+              <p className="flowcheck-settings-note">Select Edit above to change this flow's title, folder, description, goal, starting point and steps.</p>
+            )}
           </div>
         )}
       </div>
@@ -592,11 +645,23 @@ export function FlowcheckFlows({
     else folders.set(folder, [...(folders.get(folder) ?? []), item]);
   }
   const folderNames = [...folders.keys()].sort((a, b) => a.localeCompare(b));
+  function runChip(id: string): { label: string; state: string } | null {
+    const { state } = onDemand;
+    if (state.phase === "running" && (state.flowIds.length === 0 || state.flowIds.includes(id))) {
+      return { label: "Running", state: "running" };
+    }
+    const entry = state.phase === "finished" ? state.run?.report?.journeys.find((item) => item.journeyId === id) : undefined;
+    if (entry) return { label: resultLabels[entry.status], state: entry.status };
+    return null;
+  }
+
   function flowButton(item: Journey) {
+    const chip = runChip(item.id);
     return (
-      <li key={item.id}>
+      <li key={item.id} className="flowcheck-tree-flow">
         <button
           type="button"
+          className="flowcheck-tree-open"
           aria-current={item.id === selectedId ? "true" : undefined}
           disabled={editing}
           onClick={() => chooseJourney(item.id)}
@@ -605,6 +670,16 @@ export function FlowcheckFlows({
           <span>
             {originLabels[item.origin]} · {item.steps.length} {item.steps.length === 1 ? "step" : "steps"}
           </span>
+        </button>
+        {chip && <span className="flowcheck-tree-chip" data-state={chip.state}>{chip.label}</span>}
+        <button
+          type="button"
+          className="flowcheck-tree-run"
+          aria-label={`Run flow ${item.title}`}
+          disabled={runBusy}
+          onClick={() => onDemand.start([item.id])}
+        >
+          Run
         </button>
       </li>
     );
@@ -627,8 +702,14 @@ export function FlowcheckFlows({
           Search flows
           <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Title" />
         </label>
-        <button type="button" className="button primary" onClick={startNew} disabled={editing}>New flow</button>
+        <div className="flowcheck-flows-actions">
+          <button type="button" className="button primary" onClick={startNew} disabled={editing}>New flow</button>
+          <button type="button" className="button" onClick={() => onDemand.start()} disabled={runBusy || journeys.length === 0}>Run all flows</button>
+        </div>
       </div>
+      <p role="status" className="flowcheck-run-status">{runSummary(onDemand.state, journeys.length)}</p>
+      {onDemand.state.phase === "finished" && <button type="button" className="button" onClick={onDemand.dismiss}>Dismiss</button>}
+      {onDemand.state.error && <p role="alert" className="flowcheck-run-status flowcheck-run-error">{onDemand.state.error}</p>}
 
       {!view && <p className="flowcheck-loading" role="status">Loading flows…</p>}
       {view?.status === "error" && (
@@ -653,20 +734,31 @@ export function FlowcheckFlows({
             const members = folders.get(folder) ?? [];
             return (
               <li key={`folder:${folder}`} className="flowcheck-tree-folder">
-                <button
-                  type="button"
-                  className="flowcheck-tree-folder-button"
-                  aria-expanded={open}
-                  onClick={() => setClosedFolders((current) => {
-                    const next = new Set(current);
-                    if (next.has(folder)) next.delete(folder);
-                    else next.add(folder);
-                    return next;
-                  })}
-                >
-                  <strong>{folder}</strong>
-                  <span>{members.length}</span>
-                </button>
+                <div className="flowcheck-tree-folder-row">
+                  <button
+                    type="button"
+                    className="flowcheck-tree-folder-button"
+                    aria-expanded={open}
+                    onClick={() => setClosedFolders((current) => {
+                      const next = new Set(current);
+                      if (next.has(folder)) next.delete(folder);
+                      else next.add(folder);
+                      return next;
+                    })}
+                  >
+                    <strong>{folder}</strong>
+                    <span>{members.length}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="flowcheck-tree-run"
+                    aria-label={`Run folder ${folder}`}
+                    disabled={runBusy}
+                    onClick={() => onDemand.start(journeys.filter((item) => item.folder?.trim() === folder).map((item) => item.id))}
+                  >
+                    Run
+                  </button>
+                </div>
                 {open && <ul className="flowcheck-flows-items" aria-label={`Flows in ${folder}`}>{members.map(flowButton)}</ul>}
               </li>
             );

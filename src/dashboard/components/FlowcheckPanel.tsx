@@ -401,7 +401,7 @@ export function FlowcheckPanel({ owner, repo, number, head, flowSelection, onFlo
               {reasonHref(shown.reason) && <a href={reasonHref(shown.reason)}>{reasonAction(shown.reason)}</a>}
             </p>
           )}
-          {tested.length > 0 && (
+          {tested.length > 0 && !shown.report && (
             <section className="flowcheck-tested" aria-labelledby="flowcheck-tested-heading">
               <h4 id="flowcheck-tested-heading">Flows tested for this pull request</h4>
               <ul className="flowcheck-run-list" aria-label="Flows tested for this pull request">

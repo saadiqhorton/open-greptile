@@ -20,8 +20,9 @@ import { runJourneyPass, type JourneyPassOutcome } from '../flowcheck/journeys/o
 import { buildGraph } from '../flowcheck/graph/build.ts';
 import { Repository } from '../review/git.ts';
 import { blastRadius } from '../flowcheck/graph/blast.ts';
-import type { AskModel, FlowcheckRun, RunEvent } from '../flowcheck/types.ts';
+import type { AskModel, FlowcheckRun, Journey, JourneyReport, JourneyResult, RunEvent } from '../flowcheck/types.ts';
 import { SimulationRefusal } from './flowcheck-environment-routes.ts';
+import { OnDemandRefusal } from './flowcheck-routes.ts';
 import { createFlowcheckSettingsRoutes, type ApiRequest } from './flowcheck-settings-routes.ts';
 import { createEnvironmentRoutes } from './flowcheck-environment-routes.ts';
 import { createJourneyRoutes } from './flowcheck-journey-routes.ts';
@@ -84,6 +85,13 @@ type Deps = {
   askFor?: (owner: string, repo: string) => AskModel;
   resolvePull?: (owner: string, repo: string, number: number, head?: string, signal?: AbortSignal) => Promise<ResolvedFlowcheckPull>;
   checkoutDefault?: EnvironmentServiceDeps['checkout'];
+  /** The default branch tip and a repository holding it, for an on-demand run. */
+  resolveDefault?: (owner: string, repo: string, signal?: AbortSignal) => Promise<{ repositoryPath: string; head: string }>;
+  /**
+   * Demo mode: an on-demand run needs no Docker, GitHub or model. It walks each flow's own steps and
+   * reports them as passed, so the dashboard can be tried end to end. Never set by the real worker.
+   */
+  simulate?: boolean;
   now?: () => number;
   runJourneys?: typeof runJourneyPass;
   runScripted?: typeof runFlowcheck;
@@ -101,6 +109,17 @@ type StartRunInput = {
   commentId?: string | number;
   onUpdate?: (run: FlowcheckRun) => void | Promise<void>;
 };
+
+type OnDemandInput = {
+  owner: string;
+  repo: string;
+  /** Saved flow ids to run. Missing or empty means every saved flow in the repository. */
+  flowIds?: string[];
+};
+
+/** Pull request number stored for a run that belongs to no pull request. */
+export const ON_DEMAND_NUMBER = 0;
+const SIMULATED_STEP_MS = 400;
 
 type Task = { controller: AbortController; done: Promise<void> };
 
@@ -126,6 +145,8 @@ export class FlowcheckService {
   readonly #checkout: NonNullable<Deps['checkoutDefault']>;
   readonly #runJourneys: typeof runJourneyPass;
   readonly #runScripted: typeof runFlowcheck;
+  readonly #resolveDefault: NonNullable<Deps['resolveDefault']>;
+  readonly #simulate: boolean;
   readonly #tasks = new Set<Task>();
   #recovered = false;
   #closed = false;
@@ -168,6 +189,8 @@ export class FlowcheckService {
     this.#checkout = deps.checkoutDefault ?? defaultCheckout;
     this.#runJourneys = deps.runJourneys ?? runJourneyPass;
     this.#runScripted = deps.runScripted ?? runFlowcheck;
+    this.#resolveDefault = deps.resolveDefault ?? defaultResolveDefault;
+    this.#simulate = deps.simulate === true;
     this.builds = new EnvironmentService({
       store: this.environments,
       exec: execDocker(),
@@ -463,6 +486,149 @@ export class FlowcheckService {
       };
       this.#save(failed);
       observe(failed);
+    }
+  }
+
+  /**
+   * Runs saved flows against the repository's default branch with no pull request. A row is saved
+   * first (number 0, trigger "manual") and the work continues in the background. Refuses with
+   * OnDemandRefusal before saving anything when there is nothing to run or no built environment.
+   */
+  async startOnDemandRun(input: OnDemandInput): Promise<string> {
+    if (this.#closed) throw new Error('flowcheck service is closed');
+    const saved = this.journeys.list(input.owner, input.repo);
+    const wanted = input.flowIds === undefined || input.flowIds.length === 0 ? undefined : new Set(input.flowIds);
+    const selected = wanted === undefined ? saved : saved.filter((journey) => wanted.has(journey.id));
+    if (selected.length === 0 || (wanted !== undefined && selected.length !== wanted.size)) throw new OnDemandRefusal('no_flows');
+    if (!this.#simulate) {
+      const config = this.environments.getConfig(input.owner, input.repo);
+      const build = this.builds.currentOrNewer(input.owner, input.repo);
+      if (config === undefined || build === undefined || build.status !== 'succeeded' || build.image === undefined) {
+        throw new OnDemandRefusal('build_needed');
+      }
+    }
+    // One on-demand run per repository at a time: a second sandbox would only fight the first for ports and data.
+    if (this.store.listRuns({ owner: input.owner, repo: input.repo, number: ON_DEMAND_NUMBER, limit: 5 }).some((run) => run.status === 'running')) {
+      throw new OnDemandRefusal('run_in_progress');
+    }
+    const id = randomUUID();
+    const initial: FlowcheckRun = {
+      id,
+      owner: input.owner,
+      repo: input.repo,
+      number: ON_DEMAND_NUMBER,
+      head: '',
+      status: 'running',
+      flowCount: selected.length,
+      passedCount: 0,
+      failedCount: 0,
+      startedAt: this.#now(),
+      trigger: 'manual',
+    };
+    this.store.saveRun(initial);
+    const ids = selected.map((journey) => journey.id);
+    this.#launch((signal) =>
+      this.#simulate ? this.#simulateOnDemand(initial, selected, signal) : this.#executeOnDemand(initial, ids, signal),
+    );
+    return id;
+  }
+
+  async #executeOnDemand(initial: FlowcheckRun, journeyIds: string[], signal: AbortSignal): Promise<void> {
+    const { owner, repo } = initial;
+    const now = this.#now;
+    let tempRoot: string | undefined;
+    try {
+      const target = await this.#resolveDefault(owner, repo, signal);
+      const running: FlowcheckRun = { ...initial, head: target.head };
+      this.#save(running);
+      const config = this.environments.getConfig(owner, repo);
+      const build = this.builds.currentOrNewer(owner, repo);
+      if (config === undefined || build === undefined) throw new Error('build_needed');
+      const { settings } = resolveRunSettings(this.settings.getOverrides('*'), this.settings.getOverrides(`${owner}/${repo}`));
+      tempRoot = await mkdtemp(join(tmpdir(), JOURNEY_TEMP_PREFIX));
+      const checkoutPath = join(tempRoot, 'checkout');
+      await exportCommit(target.repositoryPath, target.head, checkoutPath, signal);
+      const outcome = await this.#runJourneys({
+        owner,
+        repo,
+        number: ON_DEMAND_NUMBER,
+        head: target.head,
+        runId: initial.id,
+        trigger: 'manual',
+        pullRequest: { title: 'On-demand run', body: '' },
+        diffSummary: '',
+        changes: [],
+        blast: blastRadius(await buildGraph([]), []),
+        environment: { config, build },
+        journeys: this.journeys,
+        environments: this.environments,
+        evidence: this.evidence,
+        settings,
+        ask: this.#askFor(owner, repo),
+        startDriver,
+        startEgress: startIsolatedEgress,
+        proxyImage: this.sandbox.name,
+        prepareProxyImage: (abort) => this.sandbox.ensure(abort),
+        prepareCheckout: async () => checkoutPath,
+        selection: { journeyIds },
+        posting: true,
+        now,
+        signal,
+      });
+      const terminal = mergeOutcome({ scripted: undefined, journey: outcome, aborted: signal.aborted });
+      const report = outcome.report;
+      const finished: FlowcheckRun = {
+        ...running,
+        status: terminal.status,
+        flowCount: terminal.flowCount,
+        passedCount: terminal.passedCount,
+        failedCount: terminal.failedCount,
+        finishedAt: now(),
+        ...(terminal.reason === undefined ? {} : { reason: terminal.reason }),
+        ...(report === undefined ? {} : { report }),
+      };
+      this.#save(finished);
+    } catch (error) {
+      this.#save({ ...initial, status: 'error', reason: signal.aborted ? 'cancelled' : onDemandReason(error), finishedAt: now() });
+    } finally {
+      if (tempRoot !== undefined) await rm(tempRoot, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+
+  /** Demo only: reports each flow's own steps as carried out, with no sandbox, so the page can be tried. */
+  async #simulateOnDemand(initial: FlowcheckRun, flows: Journey[], signal: AbortSignal): Promise<void> {
+    const now = this.#now;
+    const results: JourneyResult[] = [];
+    try {
+      let at = 0;
+      for (const flow of flows) {
+        if (signal.aborted) throw new Error('cancelled');
+        await new Promise((resolve) => setTimeout(resolve, SIMULATED_STEP_MS));
+        const startedAt = at;
+        const steps = flow.steps.map((step, index) => ({
+          action: step.action,
+          startMs: startedAt + index * 1_000,
+          checks: step.checks.map((text) => ({ text, status: 'passed' as const, observed: 'Demo run: not carried out in a sandbox.' })),
+        }));
+        const durationMs = Math.max(1, flow.steps.length) * 1_000;
+        at += durationMs;
+        const result: JourneyResult = {
+          journeyId: flow.id, title: flow.title, origin: flow.origin, status: 'passed', steps, captions: [], durationMs,
+        };
+        results.push(result);
+        try {
+          this.journeys.saveResult(initial.id, initial.owner, initial.repo, ON_DEMAND_NUMBER, result, now());
+        } catch {
+          // History is a convenience; the report still carries the result.
+        }
+      }
+      const report: JourneyReport = { journeys: results, findings: [], blockers: [], attempts: 1 };
+      this.#save({
+        ...initial, head: 'demo', status: 'passed', flowCount: results.length, passedCount: results.length,
+        failedCount: 0, finishedAt: now(), report,
+      });
+    } catch (error) {
+      this.#save({ ...initial, status: 'error', reason: signal.aborted ? 'cancelled' : reasonFor(error), finishedAt: now() });
     }
   }
 
@@ -821,6 +987,10 @@ function authorPreference(settings: SettingsStore, login: string): 'default' | '
   }
 }
 
+function onDemandReason(error: unknown): string {
+  return error instanceof Error && error.message === 'build_needed' ? 'no_environment' : 'default_branch_failed';
+}
+
 function reasonFor(error: unknown): string {
   if (error instanceof Error) {
     if (error.message === 'stale_revision') return 'stale_revision';
@@ -902,6 +1072,11 @@ async function defaultResolvePull(owner: string, repo: string, number: number, h
       ...(summary.baseBranch === undefined ? {} : { baseBranch: summary.baseBranch }),
     },
   };
+}
+
+async function defaultResolveDefault(owner: string, repo: string, signal?: AbortSignal) {
+  const branch = await defaultBranchHead(owner, repo, signal);
+  return { repositoryPath: branch.repositoryPath, head: branch.ref };
 }
 
 async function defaultCheckout(owner: string, repo: string, directory: string, signal?: AbortSignal) {

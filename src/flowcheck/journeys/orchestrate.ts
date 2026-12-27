@@ -70,6 +70,11 @@ export interface JourneyPassInput {
   /** Returns a directory holding the pull request's files. The caller removes it afterwards. */
   prepareCheckout: () => Promise<string>;
   maxJourneys?: number;
+  /**
+   * Run exactly these saved flows instead of asking the model to pick for a pull request. Used for
+   * an on-demand run: there is no diff to plan from, and generated proposals are not made.
+   */
+  selection?: { journeyIds: string[] };
   timeoutMs?: number;
   posting: boolean;
   /**
@@ -422,18 +427,21 @@ export async function runJourneyPass(input: JourneyPassInput): Promise<JourneyPa
 
     const saved = input.journeys.list(owner, repo);
     for (const journey of saved) stored.add(journey.id);
-    const plan = await limit.within(() =>
-      planJourneys({
-        ask,
-        pullRequest: input.pullRequest,
-        diffSummary: input.diffSummary,
-        blast: input.blast,
-        custom: saved,
-        setupInstructions: environment.config.setupInstructions,
-        maxJourneys: input.maxJourneys ?? DEFAULT_MAX_JOURNEYS,
-        signal: limit.signal,
-      }),
-    );
+    const chosen = input.selection === undefined ? undefined : new Set(input.selection.journeyIds);
+    const plan = chosen !== undefined
+      ? { testable: true as const, selected: saved.filter((journey) => chosen.has(journey.id)).map((journey) => ({ journey })), proposed: [] as JourneyDraft[] }
+      : await limit.within(() =>
+          planJourneys({
+            ask,
+            pullRequest: input.pullRequest,
+            diffSummary: input.diffSummary,
+            blast: input.blast,
+            custom: saved,
+            setupInstructions: environment.config.setupInstructions,
+            maxJourneys: input.maxJourneys ?? DEFAULT_MAX_JOURNEYS,
+            signal: limit.signal,
+          }),
+        );
     if (!plan.testable) return { status: 'skipped', reason: 'nothing_to_test', skipReason: plan.reason };
 
     const queue = plan.selected.map((entry) => entry.journey);
@@ -468,7 +476,7 @@ export async function runJourneyPass(input: JourneyPassInput): Promise<JourneyPa
     attempts,
     ...(retryReason === undefined ? {} : { retryReason }),
   });
-  if (failure === undefined) {
+  if (failure === undefined && input.selection === undefined) {
     // Every journey has finished, so running out of time here only costs the line numbers.
     const locating = new Limit(limit.remainingMs, now, input.signal);
     try {

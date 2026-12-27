@@ -46,6 +46,19 @@ Two kinds of proposal wait for a person, and they appear in different places. A 
 
 The review's **Flowcheck** tab has a Flowcheck panel with a **Run Flowcheck** button. The worker resolves the base branch from the live pull request, so the browser only sends the repository, the PR number and the head commit.
 
+## Run flows without a pull request
+
+The **Flowcheck** page runs saved flows on the repository's default branch, with no pull request.
+
+- **Run all flows** runs every saved flow in the chosen repository.
+- **Run** beside a folder runs that folder's flows. **Run** beside a flow, or **Run this flow** in its detail, runs one.
+- A status line shows progress, and each flow shows a **Running**, **Passed**, **Failed** or **Incomplete** chip until you press **Dismiss**.
+- The run is listed under **Previous runs** as **Default branch** and in the flow's **Runs** tab.
+
+It uses the repository's saved environment, so build the environment first; without a built environment the page says so and starts nothing. Only one such run goes at a time for a repository. Unlike a pull request run it does not ask the model to pick flows, does not propose new ones and does not post anything to GitHub. The API is `POST /api/flowcheck/runs/on-demand` with `{ owner, repo, flowIds? }`; it answers `202 { runId }`, or `409` with `build_needed`, `no_flows` or `run_in_progress`.
+
+In demo mode (`npm run demo:free`) this run is **simulated**: it walks each flow's own steps and reports every check as passed, with no sandbox, GitHub or model, so the page can be tried end to end. It proves nothing about your app.
+
 ## Security notes
 
 - The sandbox runs as uid 1000 with a read-only root filesystem, all capabilities dropped, `no-new-privileges`, and CPU, memory and process limits.

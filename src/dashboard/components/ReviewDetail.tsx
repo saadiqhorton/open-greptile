@@ -321,7 +321,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
           {" "}<button className="button" type="button" onClick={() => setActiveTab("flowcheck")}>View Flowcheck</button>
         </p>
       )}
-      <section className="review-tab-panel" id={`flowcheck-panel-${job.id}`} role="tabpanel" aria-labelledby={`flowcheck-tab-${job.id}`} tabIndex={0} hidden={visibleTab !== "flowcheck"}>
+      <section className="review-tab-panel flowcheck-tab-panel" id={`flowcheck-panel-${job.id}`} role="tabpanel" aria-labelledby={`flowcheck-tab-${job.id}`} tabIndex={0} hidden={visibleTab !== "flowcheck"}>
         <FlowcheckPanel owner={job.owner} repo={job.repo} number={job.number} head={job.head} flowSelection={flowSelection} onFlowSelectionChange={onFlowSelectionChange} />
       </section>
       {job.status === "running" && (

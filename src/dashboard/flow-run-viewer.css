@@ -472,3 +472,47 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/*
+ * With room for it, the flows form their own column on the left and the open flow's steps and
+ * recording sit beside it: three columns. The markup stays an accordion for narrow containers and
+ * for assistive technology; `display: contents` lets the buttons and the open panel share one grid.
+ */
+@container (min-width: 720px) {
+  .flow-viewer-flows {
+    grid-template-columns: minmax(170px, 220px) minmax(0, 1fr);
+    column-gap: 16px;
+    row-gap: 6px;
+    align-items: start;
+  }
+
+  .flow-viewer-item,
+  .flow-viewer-item[data-open="true"] {
+    display: contents;
+  }
+
+  .flow-viewer-flow {
+    grid-column: 1;
+    border: 1px solid var(--line);
+    border-radius: var(--r);
+    background: var(--panel);
+  }
+
+  .flow-viewer-flow[aria-current="true"] {
+    border-color: var(--line-strong);
+    background: var(--raised);
+  }
+
+  .flow-viewer-chevron {
+    display: none;
+  }
+
+  .flow-viewer-panel {
+    grid-column: 2;
+    grid-row: 1 / span 200;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r);
+    background: var(--panel);
+    padding-top: 12px;
+  }
+}

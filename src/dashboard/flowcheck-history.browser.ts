@@ -74,8 +74,8 @@ async function seedHistory(page: Page) {
 
 async function openHistory(page: Page) {
   await page.goto(`/?page=flowcheck&tab=flows&repo=${repository}`);
-  await page.getByRole("button", { name: checkout.title, exact: false }).click();
-  await page.getByRole("tab", { name: "History", exact: true }).click();
+  await page.getByRole("button", { name: new RegExp(`^${checkout.title}`) }).click();
+  await page.getByRole("tab", { name: "Runs", exact: true }).click();
   await expect(page.getByRole("region", { name: "Selected archived run" })).toBeVisible();
 }
 
@@ -170,9 +170,9 @@ test.describe("Flowcheck history inspection", () => {
     await page.route(`**/api/flowcheck/runs/${old.runId}`, (route) => heldFlow.respond(route, detail(old, checkout)));
     await runButton(page, 202).click();
     await heldFlow.waiting;
-    await page.getByRole("button", { name: returns.title, exact: false }).click();
+    await page.getByRole("button", { name: new RegExp(`^${returns.title}`) }).click();
     await expect(page.getByRole("tab", { name: "Instructions", exact: true })).toHaveAttribute("aria-selected", "true");
-    await page.getByRole("tab", { name: "History", exact: true }).click();
+    await page.getByRole("tab", { name: "Runs", exact: true }).click();
     await expect(recording(page)).toContainText(`Archived action ${returns.id} 1`);
     const lateFlow = page.waitForResponse((response) => response.url().endsWith(`/runs/${old.runId}`));
     heldFlow.release();
@@ -180,8 +180,8 @@ test.describe("Flowcheck history inspection", () => {
     await expect(recording(page)).toContainText(`Archived action ${returns.id} 1`);
     await expect(recording(page)).not.toContainText("Checkout history");
 
-    await page.getByRole("button", { name: checkout.title, exact: false }).click();
-    await page.getByRole("tab", { name: "History", exact: true }).click();
+    await page.getByRole("button", { name: new RegExp(`^${checkout.title}`) }).click();
+    await page.getByRole("tab", { name: "Runs", exact: true }).click();
     await expect(runButton(page, 250)).toHaveAttribute("aria-current", "true");
     const heldTab = holdResponse();
     await page.route(`**/api/flowcheck/runs/${old.runId}`, (route) => heldTab.respond(route, detail(old, checkout)));
@@ -192,7 +192,7 @@ test.describe("Flowcheck history inspection", () => {
     heldTab.release();
     await lateTab;
     await expect(recording(page)).toHaveCount(0);
-    await page.getByRole("tab", { name: "History", exact: true }).click();
+    await page.getByRole("tab", { name: "Runs", exact: true }).click();
     await expect(recording(page)).toContainText(`Archived action ${checkout.id} 50`);
 
     const heldRepo = holdResponse();
@@ -201,8 +201,8 @@ test.describe("Flowcheck history inspection", () => {
     await heldRepo.waiting;
     await page.getByRole("combobox", { name: "Repository", exact: true }).selectOption(otherRepository);
     await expect(recording(page)).toHaveCount(0);
-    await page.getByRole("button", { name: consoleFlow.title, exact: false }).click();
-    await page.getByRole("tab", { name: "History", exact: true }).click();
+    await page.getByRole("button", { name: new RegExp(`^${consoleFlow.title}`) }).click();
+    await page.getByRole("tab", { name: "Runs", exact: true }).click();
     await expect(recording(page)).toContainText(`Archived action ${consoleFlow.id} 1`);
     const lateRepo = page.waitForResponse((response) => response.url().endsWith(`/runs/${old.runId}`));
     heldRepo.release();
@@ -249,13 +249,13 @@ test.describe("Flowcheck history inspection", () => {
     await expect(editor.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(checkout.title);
     await expect(editor.getByRole("textbox", { name: "Action", exact: true })).toHaveValue(`Current edited instructions for ${checkout.title}`);
     await editor.getByRole("button", { name: "Cancel", exact: true }).click();
-    await page.getByRole("tab", { name: "History", exact: true }).click();
+    await page.getByRole("tab", { name: "Runs", exact: true }).click();
     await runButton(page, 202).click();
     await expect(recording(page)).toContainText(`Archived action ${checkout.id} 2`);
     await expect(recording(page)).not.toContainText("Current edited instructions");
     await page.getByRole("combobox", { name: "Repository", exact: true }).selectOption(otherRepository);
     await expect(editor).toHaveCount(0);
     await expect(recording(page)).toHaveCount(0);
-    await expect(page.getByRole("button", { name: consoleFlow.title, exact: false })).toBeVisible();
+    await expect(page.getByRole("button", { name: new RegExp(`^${consoleFlow.title}`) })).toBeVisible();
   });
 });

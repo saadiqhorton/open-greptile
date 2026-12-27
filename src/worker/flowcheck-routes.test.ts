@@ -47,6 +47,7 @@ beforeEach(async () => {
     store: new FlowcheckStore(new DatabaseSync(':memory:')),
     evidence: new EvidenceStore(root),
     startRun: startRun as FlowcheckRoutesDeps['startRun'],
+    startOnDemandRun: vi.fn(async () => 'run-on-demand-1') as FlowcheckRoutesDeps['startOnDemandRun'],
     findDraftHash: async (owner, repo, flowId) => drafts.get(`${owner}/${repo}/${flowId}`),
     sandbox: {
       status: async () => ({ docker: { available: true, version: '29.0.0' }, image: { name: 'open-greptile-flowcheck:local', state: 'missing' } }),

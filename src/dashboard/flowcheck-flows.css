@@ -91,3 +91,31 @@
 .flowcheck-tree-folder-button strong { font-weight: 600; }
 .flowcheck-tree-folder-button[aria-expanded="false"] { color: var(--text-2); }
 .flowcheck-tree-label { padding: 10px 10px 2px; color: var(--text-3); font-size: 12px; list-style: none; }
+
+/* Running flows from the rail: Run buttons, folder rows, status line and result chips. Wraps inside a 240px rail. */
+.flowcheck-tree-folder-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.flowcheck-tree-folder-row > .flowcheck-tree-folder-button { flex: 1 1 auto; width: auto; min-width: 0; }
+.flowcheck-tree-flow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.flowcheck-flows-items .flowcheck-tree-flow > .flowcheck-tree-open { flex: 1 1 120px; width: auto; min-width: 0; }
+.flowcheck-flows-items .flowcheck-tree-run, .flowcheck-tree-run {
+  width: auto; display: inline-block; flex: 0 0 auto; padding: 2px 8px; border: 1px solid var(--line, #ddd); border-radius: 6px;
+  background: transparent; color: var(--text-2); font-size: 12px; line-height: 1.5; white-space: nowrap;
+}
+.flowcheck-flows-items .flowcheck-tree-run:hover:not(:disabled) { background: var(--raised); }
+.flowcheck-flows-items .flowcheck-tree-run:disabled { color: var(--text-3); cursor: default; }
+.flowcheck-flows-items .flowcheck-tree-chip, .flowcheck-tree-chip {
+  flex: 0 0 auto; padding: 1px 6px; border: 1px solid currentColor; border-radius: 999px; color: var(--text-2);
+  font-size: 12px; line-height: 1.5; white-space: nowrap;
+}
+.flowcheck-flows-items .flowcheck-tree-chip[data-state="passed"] { color: var(--ok); }
+.flowcheck-flows-items .flowcheck-tree-chip[data-state="failed"] { color: var(--err); }
+.flowcheck-flows-items .flowcheck-tree-chip[data-state="incomplete"] { color: var(--p2); }
+.flowcheck-run-status { margin: 0; color: var(--text-2); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.flowcheck-run-error { color: var(--err); }
+
+/* Flow detail: breadcrumb, section tabs that wrap instead of scrolling, and the Settings note. */
+.flowcheck-breadcrumb { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0; min-width: 0; color: var(--text-3); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.flowcheck-breadcrumb [aria-current="page"] { color: var(--text-2); }
+.flowcheck-breadcrumb-sep { white-space: pre; }
+.flowcheck-tabs { flex-wrap: wrap; gap: 4px 16px; }
+.flowcheck-settings-note { margin: 0; color: var(--text-2); font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }

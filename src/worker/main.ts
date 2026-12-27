@@ -45,7 +45,7 @@ import { openEvidenceFile } from '../flowcheck/evidence.ts';
 import { FlowcheckService, getFlowcheckService } from './flowcheck-service.ts';
 import {
   approvalsHandler, approveHandler, artifactHandler, flowcheckRouteFor, listCandidatesHandler, listRunsHandler,
-  manualRunHandler, revokeHandler, runHandler, sandboxBuildHandler, sandboxStatusHandler, type FlowcheckRoutesDeps, type RouteResult,
+  manualRunHandler, onDemandRunHandler, revokeHandler, runHandler, sandboxBuildHandler, sandboxStatusHandler, type FlowcheckRoutesDeps, type RouteResult,
 } from './flowcheck-routes.ts';
 import { handleApiV1 } from './api-v1/router.ts';
 import { apiV1Routes, type V1Repository } from './api-v1/routes.ts';
@@ -210,7 +210,7 @@ function getRepo(repositories: Array<{ owner: string; repo: string }>, owner: st
 
 /** HTTP and queued reviews share the same worker-local Flowcheck composition. */
 const flowcheckService = demo
-  ? new FlowcheckService({ root: join(dataDir, 'flowcheck') })
+  ? new FlowcheckService({ root: join(dataDir, 'flowcheck'), simulate: true })
   : getFlowcheckService();
 flowcheckService.migrateLegacySettings();
 
@@ -219,6 +219,7 @@ const flowcheck: FlowcheckRoutesDeps = {
   evidence: flowcheckService.evidence,
   findDraftHash: async (owner, repo, flowId) => flowcheckService.store.findCandidateHash(owner, repo, flowId),
   startRun: (input) => flowcheckService.startRun(input),
+  startOnDemandRun: (input) => flowcheckService.startOnDemandRun(input),
   sandbox: {
     status: () => flowcheckService.sandbox.status(),
     startBuild: () => {
@@ -255,6 +256,7 @@ async function flowcheckApi(req: IncomingMessage, res: ServerResponse, url: URL)
     case 'approvalsHandler': outcome = await approvalsHandler(flowcheck, query); break;
     case 'runHandler': outcome = await runHandler(flowcheck, params.id); break;
     case 'manualRunHandler': outcome = await manualRunHandler(flowcheck, body); break;
+    case 'onDemandRunHandler': outcome = await onDemandRunHandler(flowcheck, body); break;
     case 'approveHandler': outcome = await approveHandler(flowcheck, body, approvedBy); break;
     case 'revokeHandler': outcome = await revokeHandler(flowcheck, body); break;
     case 'sandboxStatusHandler': outcome = await sandboxStatusHandler(flowcheck); break;

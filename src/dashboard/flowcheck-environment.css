@@ -15,6 +15,8 @@
 .flowcheck-env-panel:not([hidden]) { gap: 24px; }
 .flowcheck-env-section, .flowcheck-env-form { gap: 10px; }
 .flowcheck-env-guide { gap: 14px; padding: 16px; }
+.flowcheck-agent-setup { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 10px; padding: 16px; border: 1px solid var(--line, #ddd); border-radius: 8px; margin-bottom: 16px; }
+.flowcheck-agent-setup textarea { width: 100%; min-width: 0; font-family: var(--mono); font-size: 12px; line-height: 1.5; resize: vertical; }
 .flowcheck-env-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .flowcheck-env-network { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 0; padding: 0; border: 0; }
 .flowcheck-env-network legend { padding: 0; margin-bottom: 8px; color: var(--text); font-size: 14px; font-weight: 600; }

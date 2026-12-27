@@ -159,7 +159,7 @@ test.describe("Flowcheck tree", () => {
       await expect(panel.getByRole("heading", { name: "Steps", exact: true })).toBeVisible();
       await expect(panel.getByText("Open the saved page", { exact: true })).toBeVisible();
       for (const label of ["Needs your attention", "Previous runs", "Environment", "Settings"]) {
-        await expect(page.getByRole("tab", { name: label, exact: true })).toHaveAttribute("aria-selected", "false");
+        await expect(page.getByRole("tablist", { name: "Flowcheck sections", exact: true }).getByRole("tab", { name: label, exact: true })).toHaveAttribute("aria-selected", "false");
       }
 
       await page.getByRole("tab", { name: "Previous runs", exact: true }).click();
@@ -172,6 +172,8 @@ test.describe("Flowcheck tree", () => {
   });
 
   test("FLOWCHECK-TREE Previous runs shows No runs yet for a repository without runs, and Environment shows its panel", async ({ page }) => {
+    // Other tests start runs and the demo keeps them, so this repository's list is stubbed empty.
+    await page.route("**/api/flowcheck/runs?*", (route) => route.fulfill({ json: { runs: [] } }));
     await page.goto(`/?page=flowcheck&tab=runs&repo=${repository}`);
     const runs = page.getByRole("tabpanel", { name: "Previous runs", exact: true });
     await expect(page.getByRole("tab", { name: "Previous runs", exact: true })).toHaveAttribute("aria-selected", "true");

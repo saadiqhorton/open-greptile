@@ -85,7 +85,7 @@ export function FlowcheckRuns({ owner, repo }: FlowcheckRunsProps) {
           <caption className="sr-only">Previous Flowcheck runs for {owner}/{repo}</caption>
           <thead>
             <tr>
-              <th scope="col">Pull request</th>
+              <th scope="col">Pull request or branch</th>
               <th scope="col">Status</th>
               <th scope="col">Flows</th>
               <th scope="col">Started</th>
@@ -95,7 +95,7 @@ export function FlowcheckRuns({ owner, repo }: FlowcheckRunsProps) {
             {current.runs.map((run) => (
               <tr key={run.id}>
                 <td>
-                  #{run.number}
+                  {run.number === 0 ? "Default branch" : `#${run.number}`}
                   {run.trigger === "simulation" && <span className="flowcheck-quiet"> Simulation</span>}
                 </td>
                 <td>{statusLabels[run.status]}</td>
