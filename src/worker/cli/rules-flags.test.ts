@@ -271,6 +271,15 @@ it.each([{ type: 'PATTERN' }, { parentId: 'rule-1' }])('CLI-119 rules create ref
   expect(seen).toHaveLength(0);
 });
 
+it('CLI-119 rules create accepts a top-level --input document whose parentId is null', async () => {
+  const { context, configDir } = setup();
+  const file = join(configDir, 'top.json');
+  writeFileSync(file, JSON.stringify({ body: 'Use UTC', parentId: null }));
+  reply = () => ({ status: 201, body: ruleView() });
+  expect(await rulesCommand(['create', '--input', file], context)).toBe(0);
+  expect(seen[0]?.body).toEqual({ body: 'Use UTC', parentId: null });
+});
+
 it('CLI-119 rules create sends a custom instruction rule', async () => {
   const { context } = setup();
   reply = () => ({ status: 201, body: ruleView() });

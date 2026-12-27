@@ -163,6 +163,14 @@ describe('review settings API', () => {
     expect(organizationReviewSettings()).toEqual({ reviewDrafts: true });
   });
 
+  it('TRIG-26 clearing triggerOnDrafts also removes a previously stored alias', async () => {
+    saveOrganizationReviewSettings({ triggerOnDrafts: true, strictness: 2 });
+    const port = await serve();
+    const response = await call(port, 'PATCH', '/v1/review-settings', { headers: bearer(newSecret()), body: '{"triggerOnDrafts":null}' });
+    expect(response.status).toBe(200);
+    expect(organizationReviewSettings()).toEqual({ strictness: 2 });
+  });
+
   it('API-47 PATCH at repository level writes only that repository layer', async () => {
     saveOrganizationReviewSettings({ strictness: 2 });
     const port = await serve();

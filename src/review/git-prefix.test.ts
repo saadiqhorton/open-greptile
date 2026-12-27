@@ -28,4 +28,29 @@ describe('patch of a file replaced by a directory', () => {
     expect(patch.text).toContain('-plain setting');
     expect(patch.text).not.toContain('unnamed-secret');
   });
+
+  it.each([
+    ['a quoted file name', 'quoted', 'src/foo"bar.ts', 'src/foo"bar.ts'],
+    ['a rename into a directory of its own name', 'renamed', 'app', 'app/index.ts'],
+  ])('keeps the edits of %s', async (_case, folder, from, to) => {
+    const lines = Array.from({ length: 12 }, (_, index) => `line ${folder} ${index}`);
+    const put = (path: string, content: string[]) => {
+      mkdirSync(join(directory, path, '..'), { recursive: true });
+      writeFileSync(join(directory, path), `${content.join('\n')}\n`);
+    };
+    git('init', '--quiet');
+    put(from, lines);
+    git('add', '-A');
+    git('commit', '--quiet', '-m', 'before');
+    const base = git('rev-parse', 'HEAD');
+    if (from !== to) rmSync(join(directory, from));
+    put(to, [...lines, `added in ${folder}`]);
+    git('add', '-A');
+    git('commit', '--quiet', '-m', 'after');
+    const head = git('rev-parse', 'HEAD');
+    const repository = new Repository(directory);
+    const change = (await repository.changes(base, head)).find((entry) => entry.path === to)!;
+
+    expect((await repository.patch(base, head, change)).text).toContain(`+added in ${folder}`);
+  });
 });

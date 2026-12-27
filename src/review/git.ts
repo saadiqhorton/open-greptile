@@ -24,20 +24,6 @@ export interface Patch {
   left: Map<number, string>;
 }
 
-/**
- * A pathspec also matches everything under a directory of the same name, so a file replaced by a directory would
- * bring the directory's files (an unnamed `.env` among them) into its patch. Only the named files' sections are kept.
- */
-function sectionsOfFiles(diff: string, paths: string[]): string {
-  // Git escapes these names in the header, where a prefix cannot be recognised: keep exact headers only.
-  const escaped = paths.some((path) => /["\\\u0000-\u001f\u007f]/.test(path));
-  return diff.split(/^(?=diff --git )/m).filter((section) => {
-    const header = section.slice(0, section.indexOf("\n"));
-    if (escaped) return paths.some((path) => header === `diff --git a/${path} b/${path}`);
-    return !paths.some((path) => header.includes(`a/${path}/`) || header.includes(`b/${path}/`));
-  }).join("");
-}
-
 export class Repository {
   readonly path: string;
   private readonly signal?: AbortSignal;
@@ -47,10 +33,11 @@ export class Repository {
     this.signal = signal;
   }
 
-  async read(args: string[]): Promise<string> {
+  async read(args: string[], pathspecs: "literal" | "magic" = "literal"): Promise<string> {
     this.signal?.throwIfAborted();
     try {
-      const result = await execute("git", ["--no-pager", "--literal-pathspecs", ...args], {
+      const flags = pathspecs === "literal" ? ["--literal-pathspecs"] : [];
+      const result = await execute("git", ["--no-pager", ...flags, ...args], {
         cwd: this.path,
         maxBuffer: MAX_GIT_OUTPUT,
         signal: this.signal,
@@ -112,13 +99,25 @@ export class Repository {
 
   async patch(base: string, head: string, file: ChangedFile): Promise<Patch> {
     const paths = Array.from(new Set([file.basePath, file.path]));
-    const output = await this.read([
-      "-c", "core.quotePath=false",
-      "diff", "--patch", "--no-color", "--no-ext-diff", "--no-textconv",
+    const options = [
+      "--no-color", "--no-ext-diff", "--no-textconv",
       "--no-indent-heuristic", "--diff-algorithm=myers", "--find-renames",
-      "--src-prefix=a/", "--dst-prefix=b/", "--unified=3", base, head, "--", ...paths,
-    ]);
-    const diff = sectionsOfFiles(output, paths);
+    ];
+    const patchOf = (specs: string[], pathspecs?: "magic") => this.read(
+      ["diff", "--patch", ...options, "--src-prefix=a/", "--dst-prefix=b/", "--unified=3", base, head, "--", ...specs],
+      pathspecs,
+    );
+    let diff = await patchOf(paths);
+    // A pathspec also matches everything under a directory of the same name, so a file replaced by a directory would
+    // bring the directory's files (an unnamed `.env` among them) into its patch. Exclude them by their exact names.
+    if (diff.indexOf("\ndiff --git ") !== -1) {
+      const names = (await this.read(["diff", "--name-status", "-z", ...options, base, head, "--", ...paths]))
+        .split("\0").filter((token) => token !== "" && !/^[ACDMRTUX]\d*$/.test(token));
+      const extra = [...new Set(names)].filter((name) => !paths.includes(name));
+      if (extra.length > 0) {
+        diff = await patchOf([...paths.map((path) => `:(literal)${path}`), ...extra.map((path) => `:(exclude,literal)${path}`)], "magic");
+      }
+    }
     const right = new Map<number, string>();
     const left = new Map<number, string>();
     let oldLine: number | undefined;

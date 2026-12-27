@@ -88,9 +88,10 @@ export function applyReviewSettingsPatch(target: ReviewSettingsTarget, patch: Js
     throw new ApiProblem(400, 'bad_request', 'Repository disabled', 'This repository is disabled; its reviews cannot be turned on through the API. Enable it in the dashboard.');
   }
   // `triggerOnDrafts` is stored as `reviewDrafts`, the one name every reader shows (TRIG-26).
-  if (patch.triggerOnDrafts !== undefined) {
-    const { triggerOnDrafts, ...rest } = patch;
-    patch = { reviewDrafts: triggerOnDrafts, ...rest };
+  // Writing either name also removes an alias stored earlier, so a cleared setting cannot keep drafts enabled.
+  if (patch.triggerOnDrafts !== undefined || patch.reviewDrafts !== undefined) {
+    const { triggerOnDrafts, reviewDrafts = triggerOnDrafts, ...rest } = patch;
+    patch = { ...rest, reviewDrafts: reviewDrafts as Json[string], triggerOnDrafts: null };
   }
   const merged = mergePatch(current.own, patch);
   const parsed = reviewSettingsSchema.safeParse(merged);

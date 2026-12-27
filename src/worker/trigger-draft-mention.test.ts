@@ -2,13 +2,13 @@ import { createHmac } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { receiveWebhook } from './webhook.ts';
 
-const { enqueue, listJobs, clearFailureReason, startFlowcheck, currentPullLifecycle, cancelActiveReview } = vi.hoisted(() => ({
+const { enqueue, listJobs, clearFailureReason, startFlowcheck, currentPullLifecycle, cancelActiveReview, takeTrigger } = vi.hoisted(() => ({
   enqueue: vi.fn(), listJobs: vi.fn(), clearFailureReason: vi.fn(), startFlowcheck: vi.fn(),
-  currentPullLifecycle: vi.fn(), cancelActiveReview: vi.fn(),
+  currentPullLifecycle: vi.fn(), cancelActiveReview: vi.fn(), takeTrigger: vi.fn(),
 }));
 vi.mock('./remote.ts', () => ({ request: enqueue, listJobs }));
 vi.mock('./jobs.ts', () => ({ cancelActiveReviewForPull: cancelActiveReview }));
-vi.mock('./store.ts', () => ({ clearFailureReason }));
+vi.mock('./store.ts', () => ({ clearFailureReason, takeReviewTrigger: takeTrigger }));
 vi.mock('./flowcheck-hook.ts', () => ({ startFlowcheckForPull: startFlowcheck }));
 vi.mock('./flowcheck-service.ts', () => ({
   getFlowcheckService: () => ({ recordPullEvent: vi.fn(), eventFor: vi.fn() }),
@@ -57,6 +57,15 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe('TRIG-4 draft review requested by comment', () => {
+  it.each([
+    ['refuses the request', () => enqueue.mockResolvedValue(false)],
+    ['cannot be reached', () => enqueue.mockRejectedValue(new Error('coordinator down'))],
+  ])('TRIG-4 withdraws the draft override when the coordinator %s', async (_case, fail) => {
+    fail();
+    await deliverComment(issueComment(botMention('review this draft')));
+    expect(takeTrigger).toHaveBeenCalledWith({ owner: 'example', repo: 'repo', number: 23, head });
+  });
+
   it('TRIG-4 signed delivery of review this draft enqueues one review of the draft head', async () => {
     const result = await deliverComment(issueComment(botMention('review this draft')));
     expect(result.status).toBe(204);

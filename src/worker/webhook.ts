@@ -5,7 +5,7 @@ import { projectIssueComment, type IssueCommentCommand } from './comment-command
 import { startFlowcheckForPull } from './flowcheck-hook.ts';
 import { getFlowcheckService } from './flowcheck-service.ts';
 import { listJobs, request } from './remote.ts';
-import { clearFailureReason, loadReview } from './store.ts';
+import { takeReviewTrigger, clearFailureReason, loadReview } from './store.ts';
 import { answerForReview } from './chat.ts';
 import { errorDetail, redact } from './redact.ts';
 
@@ -261,6 +261,12 @@ async function reviewOnMention(
   onReviewInstructions?: (request: { owner: string; repo: string; number: number; head: string; instructions: string }) => void,
   onReviewEvent?: Parameters<typeof receiveWebhook>[0]['onReviewEvent'],
 ) {
+  // The draft override saved for a request that has not been accepted yet; a refused or failed one withdraws it.
+  let pendingDraft: Parameters<typeof takeReviewTrigger>[0] | undefined;
+  const withdrawDraft = () => {
+    if (pendingDraft) takeReviewTrigger(pendingDraft);
+    pendingDraft = undefined;
+  };
   try {
     const current = await currentPullLifecycle(command.installationId, command.owner, command.repo, command.number);
     if (current.state !== 'open') return;
@@ -268,17 +274,19 @@ async function reviewOnMention(
     // It is kept only once the coordinator accepts the request, so a rejected one cannot leak into a later rerun.
     // A bare mention passes an empty string, which clears instructions an earlier mention left unread.
     const keepInstructions = (accepted: unknown) => {
-      if (accepted === false) return;
+      if (accepted === false) return withdrawDraft();
       onReviewInstructions?.({
         owner: command.owner, repo: command.repo, number: command.number,
         head: current.headSha, instructions: command.instructions ?? '',
       });
     };
-    // `review this draft` lets this one review of a draft through the draft opt-in (TRIG-4). It is saved before the
-    // request, so a worker that claims the job at once already finds it.
-    if (command.reviewDraft) {
-      onReviewEvent?.({ owner: command.owner, repo: command.repo, number: command.number, head: current.headSha, trigger: 'draft' });
-    }
+    // `review this draft` lets this one review of a draft through the draft opt-in (TRIG-4). It is saved just before
+    // the request, so a worker that claims the job at once already finds it.
+    const allowDraft = () => {
+      if (!command.reviewDraft) return;
+      pendingDraft = { owner: command.owner, repo: command.repo, number: command.number, head: current.headSha };
+      onReviewEvent?.({ ...pendingDraft, trigger: 'draft' });
+    };
     // The coordinator keeps one job per head, so enqueueing a processed head does nothing: rerun it instead.
     const processed = (await listJobs()).find((job) => job.repositoryId === command.repositoryId &&
       job.number === command.number && job.head === current.headSha && job.commentId === undefined &&
@@ -286,6 +294,7 @@ async function reviewOnMention(
     if (processed) {
       // A rerun starts from a clean diagnostic slate, as the dashboard's rerun route does.
       clearFailureReason(processed.id);
+      allowDraft();
       keepInstructions(await request('rerun', {
         id: processed.id,
         ...(command.reviewDraft && current.draft === true && processed.draft !== true ? { draft: true } : {}),
@@ -294,6 +303,7 @@ async function reviewOnMention(
     }
     const sourceAt = typeof current.updatedAt === 'string' ? Date.parse(current.updatedAt) : NaN;
     if (!Number.isFinite(sourceAt)) return;
+    allowDraft();
     keepInstructions(await request('enqueue', {
       installationId: command.installationId, repositoryId: command.repositoryId, owner: command.owner,
       repo: command.repo, number: command.number, head: current.headSha, sourceAt,
@@ -301,6 +311,7 @@ async function reviewOnMention(
       ...(current.draft === true ? { draft: true as const } : {}),
     }));
   } catch (error) {
+    withdrawDraft();
     console.warn(
       `The review of ${command.owner}/${command.repo}#${command.number} could not be requested from a mention ` +
       `(${redact(errorDetail(error))}).`,
