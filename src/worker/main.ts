@@ -6,7 +6,7 @@ import { coordinator, dataDir, defaultProvider, github, mode as defaultMode, pro
 import { createSetup } from './setup-api.ts';
 import { demoJobs, demoPolicy, demoReview, demoTimings } from './demo.ts';
 import { badgeFacts, BadgeCache, renderBadge, reviewJobFor } from './badge.ts';
-import { defaultBranchHead, fetchCommitsIntoClone, pullRequestForReview, forgetInstalledRepositories, installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, WorkerError } from './github.ts';
+import { defaultBranchHead, fetchCommitsIntoClone, pullRequestForReview, pullRequestCommitFiles, forgetInstalledRepositories, installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, WorkerError } from './github.ts';
 import { repositoryPolicy as policyForRepository } from './policy-source.ts';
 import { cancelActiveReviewForPull, learnFromClosedPull, reviewProgress, runKey, runWorker } from './jobs.ts';
 import { liveModelSnapshotForJob } from './live-model.ts';
@@ -56,6 +56,7 @@ import { catalogTools } from './mcp-tools/catalog.ts';
 import { analyticsTools } from './mcp-tools/analytics.ts';
 import { findingTools } from './mcp-tools/findings.ts';
 import { pullRequestTools } from './mcp-tools/pull-requests.ts';
+import { commentTools } from './mcp-tools/comments.ts';
 import { reviewTools } from './mcp-tools/reviews.ts';
 import type { McpDeps } from './mcp-tools/types.ts';
 
@@ -197,7 +198,9 @@ const v1Routes = [
 
 /** The `/mcp` tools read the same repository and job lists as `/v1`. */
 const mcpDeps: McpDeps = { repositories: apiRepositories, jobs: history };
-const mcpTools = [...reviewTools(mcpDeps), ...catalogTools(mcpDeps), ...settingsTools(mcpDeps), ...analyticsTools(mcpDeps), ...findingTools(mcpDeps), ...pullRequestTools(mcpDeps)];
+const mcpTools = [...reviewTools(mcpDeps), ...catalogTools(mcpDeps), ...settingsTools(mcpDeps), ...analyticsTools(mcpDeps), ...findingTools(mcpDeps), ...pullRequestTools(mcpDeps),
+  // Demo mode never contacts GitHub, so no later commit can mark a demo comment addressed.
+  ...commentTools({ ...mcpDeps, commitFiles: demo ? async () => [] : pullRequestCommitFiles })];
 
 function getRepo(repositories: Array<{ owner: string; repo: string }>, owner: string, repo: string) {
   const match = repositories.find((entry) => repoKey(entry.owner, entry.repo) === repoKey(owner, repo));

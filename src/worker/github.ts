@@ -1248,3 +1248,27 @@ export async function answerThread(job: Job, provider: Provider, signal: AbortSi
     throw new WorkerError('publication_uncertain', true);
   }
 }
+
+/** One commit on a pull request, with every path it touched (a rename contributes both names). Read-only. */
+export interface CommitFiles {
+  sha: string;
+  committedAt: number;
+  files: string[];
+}
+
+/** The commits on a pull request made after `sinceMs`, each with the files it modified. Read-only: nothing is written to GitHub. */
+export async function pullRequestCommitFiles(job: Job, sinceMs: number): Promise<CommitFiles[]> {
+  const { octokit } = await connection(job);
+  const commits = await octokit.paginate(octokit.rest.pulls.listCommits, { ...params(job), per_page: 100 });
+  const later = commits.filter((commit) => {
+    const committedAt = Date.parse(commit.commit.committer?.date ?? '');
+    return Number.isFinite(committedAt) && committedAt > sinceMs;
+  });
+  const result: CommitFiles[] = [];
+  for (const commit of later) {
+    const { data } = await octokit.rest.repos.getCommit({ owner: job.owner, repo: job.repo, ref: commit.sha });
+    const files = (data.files ?? []).flatMap((file) => (file.previous_filename ? [file.filename, file.previous_filename] : [file.filename]));
+    result.push({ sha: commit.sha, committedAt: Date.parse(commit.commit.committer?.date ?? ''), files });
+  }
+  return result;
+}

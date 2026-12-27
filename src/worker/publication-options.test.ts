@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { publishReviewWith, reviewCheckFacts, type PublishClient } from "./github.ts";
 import { defaultSummarySettings } from "../review/summary.ts";
+import { ReviewPolicy } from "../review/policy.ts";
+import type { Repository } from "../review/git.ts";
 import type { Job, StoredReview } from "./types.ts";
 
 // Publication records persist, so each run gets its own store and never writes to the worker's data.
@@ -118,6 +120,12 @@ describe("publication options", () => {
     await publishReviewWith(s.client, job(head), review(), async () => {});
     expect(s.reviews[0].comments).toHaveLength(1);
     expect(s.reviews[0].comments![0]).toMatchObject({ path: "src/app.ts", line: 2 });
+  });
+
+  it("FIX-14 carries the setting from dashboard defaults into the summary settings", async () => {
+    const policy = new ReviewPolicy();
+    await policy.load({} as Repository, new Map(), [{ fixWithAI: false }]);
+    expect(policy.summary(["src/app.ts"]).fixWithAI).toBe(false);
   });
 
   it("FIX-14 leaves the fix prompt out of posted comments when fixWithAI is false", async () => {

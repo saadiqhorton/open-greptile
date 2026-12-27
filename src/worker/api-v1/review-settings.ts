@@ -42,7 +42,8 @@ function droppedKeys(raw: unknown, parsed: unknown, path: string[] = []): string
   if (isPlainObject(raw)) {
     if (!isPlainObject(parsed)) return [];
     return Object.entries(raw).flatMap(([key, value]) => {
-      if (value === null) return [];
+      // null clears a setting, but only a setting that exists: an unknown key is unknown either way.
+      if (value === null) return path.length === 0 && !(key in reviewSettingsSchema.shape) ? [key] : [];
       const here = [...path, key];
       if (!(key in parsed)) return [here.join('.')];
       return droppedKeys(value, parsed[key], here);

@@ -2,7 +2,7 @@
 // actually calls by default.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { convexManagementUrl, githubApiUrl, githubWebUrl } from './config-schema.ts';
+import { convexManagementUrl, githubApiUrl, githubWebUrl, providerNames } from './config-schema.ts';
 
 const doc = readFileSync(new URL('../../docs/self-hosting-network.md', import.meta.url), 'utf8');
 const modelList = readFileSync(new URL('./model-list.ts', import.meta.url), 'utf8');
@@ -23,5 +23,7 @@ describe('outbound network documentation', () => {
     expect(doc).toContain('`http://127.0.0.1:11434`');
     expect(doc).toContain('`https://opencode.ai/inference`');
     expect(doc).toContain('Container registry');
+    for (const provider of providerNames) expect(doc).toContain(`MODEL_PROVIDER=${provider}`);
+    expect(doc).toContain('`mcr.microsoft.com`');
   });
 });

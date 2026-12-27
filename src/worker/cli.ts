@@ -6,6 +6,7 @@ import { dataDir, getProvider, defaultProvider } from './config.ts';
 import { join, resolve } from 'node:path';
 import { parseReviewBatchChars, parseReviewBatchWorkers } from './config-schema.ts';
 import { runReview } from '../review/index.ts';
+import { instructionsByteLimit } from '../review/policy.ts';
 import { loginCommand, logoutCommand, whoamiCommand } from './cli/auth.ts';
 import type { CliCommand, CliContext } from './cli/context.ts';
 import { formatReview, parseFormatFlags } from './cli/format.ts';
@@ -18,7 +19,7 @@ import { versionCommand } from './cli/version.ts';
 // Exit codes: 0 = review completed, 1 = review failed or incomplete, 2 = usage error.
 const EXIT_INCOMPLETE = 1;
 const EXIT_USAGE = 2;
-const reviewUsage = 'Usage: npm run review -- --base <ref> [--head <branch>] [--repo .] [--json | --agent | --text] [--color | --no-color] [--context 0-60] [--layout comments|diff] [--width 40-240] [--extras] [--durable-preview [--durable-generation 1]]\nCommands:\n  review get <ID> [--json | --agent | --text] [--layout comments|diff] [--context 0-60] [--width 40-240] [--color | --no-color]\n  review list [--status S] [--repository-id ID] [--cursor C] [--json]\n  review status [--commit SHA] [--repo PATH] [--json]\n  findings list --review-id ID [--cursor C] [--json]\n  rules [list|get|create|update|delete] [--json] [-n|--dry-run]\n  settings list|get|set|unset|path [--json] | settings repositories list|get\n  login [--api-key] | logout | whoami | --version';
+const reviewUsage = 'Usage: npm run review -- --base <ref> [-b, --target-branch <ref>] [--head <branch>] [--repo .] [--instructions <text>] [--json | --agent | --text] [--color | --no-color] [--context 0-60] [--layout comments|diff] [--width 40-240] [--extras] [--durable-preview [--durable-generation 1]]\nCommands:\n  review get <ID> [--json | --agent | --text] [--layout comments|diff] [--context 0-60] [--width 40-240] [--color | --no-color]\n  review list [--status S] [--repository-id ID] [--cursor C] [--json]\n  review status [--commit SHA] [--repo PATH] [--json]\n  findings list --review-id ID [--cursor C] [--json]\n  rules [list|get|create|update|delete] [--json] [-n|--dry-run]\n  settings list|get|set|unset|path [--json] | settings repositories list|get\n  login [--api-key] | logout | whoami | --version';
 
 const context: CliContext = {
   env: process.env,
@@ -85,6 +86,7 @@ async function review(argv: string[]): Promise<void> {
       args: format.rest,
       options: {
         base: { type: 'string' }, head: { type: 'string' },
+        'target-branch': { type: 'string', short: 'b' }, instructions: { type: 'string' },
         repo: { type: 'string', default: '.' }, extras: { type: 'boolean' }, 'durable-preview': { type: 'boolean' },
         'durable-generation': { type: 'string', default: '1' }, help: { type: 'boolean' },
       },
@@ -103,11 +105,19 @@ async function review(argv: string[]): Promise<void> {
   const currentBranch = symbolic.status === 0 ? symbolic.stdout.trim().replace(/^refs\/heads\//, '') : undefined;
   const head = values.head ?? currentBranch;
 
-  if (values.help || !values.base) {
+  const base = values.base ?? values['target-branch'];
+  const instructions = values.instructions;
+  if (values.base !== undefined && values['target-branch'] !== undefined && values.base !== values['target-branch']) {
+    console.error('--base and --target-branch name different refs. Pass one of them.');
+    process.exitCode = EXIT_USAGE;
+  } else if (values.help || !base) {
     console.log(reviewUsage);
     process.exitCode = values.help ? 0 : EXIT_USAGE;
   } else if (values.head === undefined && detachedHead) {
     console.error('HEAD is detached. Pass --head <branch> to review a named branch.');
+    process.exitCode = EXIT_USAGE;
+  } else if (instructions !== undefined && (instructions.trim() === '' || Buffer.byteLength(instructions, 'utf8') > instructionsByteLimit)) {
+    console.error(`--instructions must be non-blank and at most ${instructionsByteLimit} UTF-8 bytes.`);
     process.exitCode = EXIT_USAGE;
   } else if (head === undefined) {
     console.error('Review failed. Check the Git references and worker provider configuration.');
@@ -120,7 +130,7 @@ async function review(argv: string[]): Promise<void> {
       const gitArgs = ['rev-parse', '--verify', '--end-of-options'];
       const sha = (ref: string) => execFileSync('git', [...gitArgs, ref + '^{commit}'], { cwd: values.repo, encoding: 'utf8' }).trim();
       const headSha = sha(`refs/heads/${head}`);
-      const base = execFileSync('git', ['merge-base', sha(values.base), headSha], { cwd: values.repo, encoding: 'utf8' }).trim();
+      const mergeBase = execFileSync('git', ['merge-base', sha(base), headSha], { cwd: values.repo, encoding: 'utf8' }).trim();
       const provider = getProvider(defaultProvider);
       const durablePreview = values['durable-preview'] === true && defaultProvider === 'opencode' && process.env.OPENCODE_PLAN === 'go';
       const generation = Number(values['durable-generation']);
@@ -129,7 +139,7 @@ async function review(argv: string[]): Promise<void> {
       }
       // The same batching the worker uses, so a local run takes as long as a real review.
       const result = await runReview({
-        base, head: headSha, repositoryPath: values.repo, provider,
+        base: mergeBase, head: headSha, repositoryPath: values.repo, provider,
         ...(durablePreview ? {
           durable: {
             storageRoot: join(dataDir, 'durable-reviews'),
@@ -138,6 +148,7 @@ async function review(argv: string[]): Promise<void> {
           },
         } : {}),
         extras: values.extras,
+        ...(instructions !== undefined ? { settingsDefaults: [{ instructions }] } : {}),
         batchConcurrency: parseReviewBatchWorkers(process.env.REVIEW_BATCH_WORKERS),
         batchChars: parseReviewBatchChars(process.env.REVIEW_BATCH_CHARS),
       });

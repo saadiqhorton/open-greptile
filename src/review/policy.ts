@@ -119,6 +119,8 @@ export const reviewSettingsSchema = z.object({
   statusCheck: z.boolean().optional(),
   // Whether a skipped or filtered pull request gets a status comment (OUT-23, OUT-36, OUT-48). Unset means off.
   statusCommentsEnabled: z.boolean().optional(),
+  // Whether a clean automatic review publishes its summary (OUT-9, OUT-39). Unset means off.
+  postCleanSummary: z.boolean().optional(),
   // Approve a clean 5/5 review on GitHub (APPR-2). Off unless a layer sets `enabled`.
   autoApprove: autoApprovePolicySchema.optional(),
   // Greptile section keys (OUT-12, OUT-13, OUT-29 to OUT-32, OUT-49, OUT-50), mapped onto the summary sections in summary().
@@ -429,6 +431,11 @@ export class ReviewPolicy {
   /** Whether a filtered pull request gets a status comment; unset keeps it off. */
   statusCommentsEnabled(): boolean {
     return this.rootSetting("statusCommentsEnabled") === true;
+  }
+
+  /** Whether a clean automatic review publishes its summary; unset keeps it quiet. */
+  postCleanSummary(): boolean {
+    return this.rootSetting("postCleanSummary") === true;
   }
 
   /**

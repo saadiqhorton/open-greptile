@@ -207,6 +207,16 @@ async function loadReviewPolicy(job: Job, snapshot: { repositoryPath: string; po
   return policy;
 }
 
+/** Whether a clean automatic review publishes its summary; unset keeps it quiet (OUT-9, OUT-39). */
+async function cleanSummaryEnabled(job: Job, snapshot: { repositoryPath: string; policyRef?: string }, signal: AbortSignal) {
+  try {
+    return (await loadReviewPolicy(job, snapshot, signal)).postCleanSummary();
+  } catch (error) {
+    console.warn(`Review settings for ${job.owner}/${job.repo}#${job.number} could not be read; the clean review stays quiet: ${redact(errorDetail(error))}`);
+    return false;
+  }
+}
+
 /**
  * Settles the bot's approval for an automatic publication (APPR-6, APPR-8). An unreadable
  * policy fails closed: the approval is withheld and any earlier bot approval is dismissed.
@@ -476,17 +486,20 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
     // boundary is reset before it is measured (P2-01).
     timer.mark();
     if (progress.automatic) beginStage('publish');
-    const reviewId = publicationMode === 'automatic' && findingCount
+    // A clean review stays quiet unless the repository opts in with postCleanSummary (OUT-9, OUT-39).
+    const postsClean = publicationMode === 'automatic' && !findingCount && await cleanSummaryEnabled(job, snapshot, controller.signal);
+    const quietClean = publicationMode === 'automatic' && !findingCount && !postsClean;
+    const reviewId = publicationMode === 'automatic' && (findingCount || postsClean)
       ? await publishReview(job, finalReview, renew, { statusCheck })
       : undefined;
-    // A clean review posts no inline review, but it still has to clear a summary
+    // A quiet clean review posts no inline review, but it still has to clear a summary
     // that an earlier failing review wrote into the PR description (P1-09).
-    if (publicationMode === 'automatic' && !findingCount && finalReview.summarySettings && finalReview.summarySettings.target !== 'review') {
+    if (quietClean && finalReview.summarySettings && finalReview.summarySettings.target !== 'review') {
       await syncSummaryDescription(job, finalReview, renew);
     }
-    // A clean automatic review posts no inline review, so nothing has published a
+    // A quiet clean automatic review posts no inline review, so nothing has published a
     // check run for this head yet (P2-02).
-    if (publicationMode === 'automatic' && !findingCount && statusCheck) await reportReviewCheck(job, finalReview);
+    if (quietClean && statusCheck) await reportReviewCheck(job, finalReview);
     if (reviewId !== undefined || publicationMode === 'automatic') timer.lap('publish');
     // Stage timings are worker data: Convex receives counts and codes only (P2-01).
     timer.timings.total = timer.elapsed();

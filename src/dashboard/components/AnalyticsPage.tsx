@@ -665,7 +665,6 @@ export function AnalyticsPage() {
                 id={`${tabsId}-${key}`}
                 aria-selected={tab === key}
                 aria-controls={`${tabsId}-${key}-panel`}
-                tabIndex={tab === key ? 0 : -1}
                 className="analytics-tab"
                 onClick={() => setTab(key)}
               >

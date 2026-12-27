@@ -206,6 +206,46 @@ describe('worker and coordinator boundary', () => {
     expect(mocks.request).toHaveBeenLastCalledWith('finish', expect.objectContaining({ findingCount: 0, status: 'completed' }));
   });
 
+  it('OUT-9 publishes the clean summary through publishReview when postCleanSummary is on', async () => {
+    // The real policy loads from a real repository, so the dashboard layer decides whether the clean summary posts.
+    const directory = await mkdtemp('/tmp/jobs-clean-summary-');
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], { cwd: directory, encoding: 'utf8' }).trim();
+    git('init', '--quiet');
+    git('commit', '--quiet', '--allow-empty', '-m', 'base');
+    const head = git('rev-parse', 'HEAD');
+    mocks.settings.mockReturnValue({ provider: 'ollama', mode: 'automatic' });
+    mocks.fetch.mockResolvedValue({ repositoryPath: directory, policyRef: head, head, previousDiscussion: { unresolved: [], feedback: [], findings: [], readFailed: false }, facts: {} });
+    mocks.review.mockResolvedValue({ summary: 'Clean', findings: [], outsideDiff: [] });
+    mocks.reviewDefaults.mockReturnValue([{ postCleanSummary: true }]);
+    try {
+      await processJob({ ...job, head });
+      expect(mocks.publish).toHaveBeenCalledTimes(1);
+      expect(mocks.publish).toHaveBeenCalledWith(expect.objectContaining({ head }), expect.objectContaining({ summary: 'Clean', findings: [] }), expect.any(Function), expect.any(Object));
+    } finally {
+      mocks.reviewDefaults.mockReturnValue([]);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('OUT-9 keeps the clean summary quiet when postCleanSummary is off', async () => {
+    const directory = await mkdtemp('/tmp/jobs-clean-quiet-');
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], { cwd: directory, encoding: 'utf8' }).trim();
+    git('init', '--quiet');
+    git('commit', '--quiet', '--allow-empty', '-m', 'base');
+    const head = git('rev-parse', 'HEAD');
+    mocks.settings.mockReturnValue({ provider: 'ollama', mode: 'automatic' });
+    mocks.fetch.mockResolvedValue({ repositoryPath: directory, policyRef: head, head, previousDiscussion: { unresolved: [], feedback: [], findings: [], readFailed: false }, facts: {} });
+    mocks.review.mockResolvedValue({ summary: 'Clean', findings: [], outsideDiff: [] });
+    mocks.reviewDefaults.mockReturnValue([{ postCleanSummary: false }]);
+    try {
+      await processJob({ ...job, head });
+      expect(mocks.publish).not.toHaveBeenCalled();
+    } finally {
+      mocks.reviewDefaults.mockReturnValue([]);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('aborts the in-flight local review when its pull request closes', async () => {
     const reviewSignals: AbortSignal[] = [];
     mocks.review.mockImplementation(({ signal }: { signal?: AbortSignal }) => new Promise((_, reject) => {

@@ -131,18 +131,22 @@ export function priorReviewCount(id: string, pull: { repo: string; number: numbe
 export interface StoredReviewId {
   id: string;
   pull?: { repo: string; number: number };
+  /** When the review was saved (epoch ms); absent for a review whose save time was never recorded. */
+  savedAt?: number;
 }
 
 /** Every stored review, newest saved first. */
 export function storedReviewIds(): StoredReviewId[] {
-  const rows = db().prepare(`SELECT r.id AS id, p.repo AS repo, p.number AS number
+  const rows = db().prepare(`SELECT r.id AS id, p.repo AS repo, p.number AS number, t.saved_at AS saved_at
     FROM reviews r
     LEFT JOIN review_times t ON t.id = r.id
     LEFT JOIN review_pulls p ON p.id = r.id
     ORDER BY COALESCE(t.saved_at, 0) DESC, r.id`).all();
-  return rows.map((row) => (row.repo === null
-    ? { id: String(row.id) }
-    : { id: String(row.id), pull: { repo: String(row.repo), number: Number(row.number) } }));
+  return rows.map((row) => ({
+    id: String(row.id),
+    ...(row.repo === null ? {} : { pull: { repo: String(row.repo), number: Number(row.number) } }),
+    ...(row.saved_at === null ? {} : { savedAt: Number(row.saved_at) }),
+  }));
 }
 
 export function loadReview(id: string): StoredReview | undefined {

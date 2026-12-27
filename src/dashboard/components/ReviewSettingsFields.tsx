@@ -79,6 +79,7 @@ const formSettingKeys = [
   "customContext",
   "statusCheck",
   "statusCommentsEnabled",
+  "postCleanSummary",
   ...listSettingKeys,
   ...greptileSectionKeys,
   "enabled",
@@ -130,6 +131,7 @@ export interface ReviewSettingsDraft {
   target: "" | SummaryTargetSetting;
   statusCheck: "" | "on" | "off";
   statusCommentsEnabled: "" | "on" | "off";
+  postCleanSummary: "" | "on" | "off";
   rules: RuleDraft[];
   disabledRules: string;
   enabled: "" | "on" | "off";
@@ -262,6 +264,7 @@ export function draftFromSettings(settings?: ReviewSettings): ReviewSettingsDraf
     target: summary?.target ?? "",
     statusCheck: onOffState(settings?.statusCheck),
     statusCommentsEnabled: onOffState(settings?.statusCommentsEnabled),
+    postCleanSummary: onOffState(settings?.postCleanSummary),
     rules: (settings?.rules ?? []).map((rule) => ({
       id: rule.id ?? "",
       text: rule.rule,
@@ -362,6 +365,7 @@ export function settingsFromDraft(draft: ReviewSettingsDraft): { settings?: Revi
   if (customContext) settings.customContext = customContext;
   if (draft.statusCheck) settings.statusCheck = draft.statusCheck === "on";
   if (draft.statusCommentsEnabled) settings.statusCommentsEnabled = draft.statusCommentsEnabled === "on";
+  if (draft.postCleanSummary) settings.postCleanSummary = draft.postCleanSummary === "on";
   for (const key of listSettingKeys) {
     const list = fromLines(draft.lists[key]);
     if (list.length) settings[key] = list;
@@ -434,6 +438,13 @@ export function ReviewSettingsFields({ idPrefix, draft, onChange, inheritLabel, 
         </label>
         <label>Status comments
           <select value={draft.statusCommentsEnabled} onChange={(event) => set({ statusCommentsEnabled: event.target.value as ReviewSettingsDraft["statusCommentsEnabled"] })}>
+            <option value="">{inheritLabel}</option>
+            <option value="on">Enabled</option>
+            <option value="off">Disabled</option>
+          </select>
+        </label>
+        <label>Clean review summary
+          <select value={draft.postCleanSummary} onChange={(event) => set({ postCleanSummary: event.target.value as ReviewSettingsDraft["postCleanSummary"] })}>
             <option value="">{inheritLabel}</option>
             <option value="on">Enabled</option>
             <option value="off">Disabled</option>

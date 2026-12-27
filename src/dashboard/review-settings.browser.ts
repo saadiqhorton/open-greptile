@@ -208,3 +208,19 @@ test("the review settings fit a phone screen", async ({ page }) => {
   await expect(organization.getByLabel("Instructions")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
+
+test("OUT-9 clean review summary setting saves through the demo API and restores the original", async ({ page, request }) => {
+  const origin = new URL(process.env.DASHBOARD_DEMO_URL ?? "http://127.0.0.1:4317").origin;
+  const originalOrganization = (await readSettings(request)).organizationReview ?? null;
+
+  try {
+    await page.goto("/?page=settings");
+    const organization = page.locator("#settings-organization-review");
+    await organization.getByRole("combobox", { name: /^Clean review summary/ }).selectOption("on");
+    await organization.getByRole("button", { name: "Save organization defaults" }).click();
+    await expect(organization.getByRole("status")).toHaveText("Organization defaults saved.");
+    expect((await readSettings(request)).organizationReview?.postCleanSummary).toBe(true);
+  } finally {
+    await saveReview(request, origin, "*", "*", originalOrganization);
+  }
+});

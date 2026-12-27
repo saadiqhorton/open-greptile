@@ -1,6 +1,6 @@
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { installedRepositories } from './github.ts';
+import { installedRepositories, pullRequestCommitFiles } from './github.ts';
 import { listJobs } from './remote.ts';
 import { runKey } from './jobs.ts';
 import { loadReview } from './store.ts';
@@ -11,6 +11,7 @@ import { settingsTools } from './mcp-tools/settings.ts';
 import { analyticsTools } from './mcp-tools/analytics.ts';
 import { findingTools } from './mcp-tools/findings.ts';
 import { pullRequestTools } from './mcp-tools/pull-requests.ts';
+import { commentTools } from './mcp-tools/comments.ts';
 import type { McpDeps, McpTool } from './mcp-tools/types.ts';
 
 const deps: McpDeps = {
@@ -39,5 +40,5 @@ const localTools: McpTool[] = [
   },
 ];
 
-const server = createMcpServer([...localTools, ...reviewTools(deps), ...catalogTools(deps), ...settingsTools(deps), ...analyticsTools(deps), ...findingTools(deps), ...pullRequestTools(deps)]);
+const server = createMcpServer([...localTools, ...reviewTools(deps), ...catalogTools(deps), ...settingsTools(deps), ...analyticsTools(deps), ...findingTools(deps), ...pullRequestTools(deps), ...commentTools({ ...deps, commitFiles: pullRequestCommitFiles })]);
 await server.connect(new StdioServerTransport());
