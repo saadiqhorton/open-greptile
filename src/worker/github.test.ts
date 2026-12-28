@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  fileChangedBetween, isRetryableGitHubError, rerunNotApplied, rerunRejected, previousDiscussion, priorFindingTitle, publishReviewWith, pullMergeStatusWith,
+  fileChangedBetween, fileChangedSince, isRetryableGitHubError, rerunNotApplied, rerunRejected, previousDiscussion, priorFindingTitle, publishReviewWith, pullMergeStatusWith,
   reviewCheckFacts, reviewCheckName, supersedeReviewCheck, syncSummaryDescriptionWith, upsertReviewCheck, WorkerError,
   type MergeStatusClient, type PriorDiscussionClient, type PublishClient,
 } from "./github.ts";
@@ -744,6 +744,14 @@ describe("a file changed since the reviewed commit", () => {
     expect(await fileChangedBetween(async (ref) => (ref === "old" ? "a1" : null), "old", "new")).toBe(true);
     expect(await fileChangedBetween(async (ref) => (ref === "old" ? null : "a1"), "old", "new")).toBe(false);
     expect(await fileChangedBetween(read, "old", "missing")).toBe(false);
+  });
+});
+
+describe("fileChangedSince", () => {
+  it("answers without a request when the reviewed commit is the head, and never throws", async () => {
+    const same = job(randomBytes(20).toString("hex"));
+    expect(await fileChangedSince({ ...same, head: "c".repeat(40) }, "src/a.ts", "c".repeat(40))).toBe(false);
+    expect(await fileChangedSince({ ...same, head: "d".repeat(40) }, "src/a.ts", "c".repeat(40))).toBe(false);
   });
 });
 

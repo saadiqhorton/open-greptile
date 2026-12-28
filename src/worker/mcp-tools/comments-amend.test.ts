@@ -17,7 +17,10 @@ const T1 = Date.parse('2026-01-10T00:00:00Z');
 const job = { id: 'job-1', generation: 1, owner: 'acme', repo: 'app', number: 5, head: 'b'.repeat(40), installationId: 1, status: 'completed', createdAt: T1, title: 'Add login', author: 'ana', baseBranch: 'main', pullState: 'open' } as unknown as Job;
 const reviewedSha = 'a'.repeat(40);
 const stored = (commit?: { sha: string; url: string; message: string }) => ({
-  findings: [{ path: 'src/a.ts', line: 4, severity: 'high', title: 'Token leaks', body: 'body' }],
+  findings: [
+    { path: 'src/a.ts', line: 4, severity: 'high', title: 'Token leaks', body: 'body' },
+    { path: 'src/a.ts', line: 9, severity: 'high', title: 'Second finding', body: 'body' },
+  ],
   outsideDiff: [],
   ...(commit ? { commit } : {}),
 }) as unknown as StoredReview;
@@ -46,6 +49,8 @@ describe('a fix amended into the reviewed commit', () => {
     const compare = vi.fn(async () => true);
     expect(await addressed(compare)).toBe(true);
     expect(compare).toHaveBeenCalledWith(expect.objectContaining({ id: 'job-1' }), 'src/a.ts', reviewedSha);
+    // Two comments on one file at one commit make one comparison.
+    expect(compare).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the comment open when the file is the same, as after a rebase', async () => {

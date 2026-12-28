@@ -1329,17 +1329,23 @@ export async function fileChangedBetween(read: (ref: string) => Promise<string |
 
 /** Whether `path` differs between the commit a finding was reviewed at and the pull request's head. Read-only; unknown counts as unchanged. */
 export async function fileChangedSince(job: Job, path: string, reviewedSha: string): Promise<boolean> {
-  const { octokit } = await connection(job);
-  const read = async (ref: string) => {
-    try {
-      const { data } = await octokit.rest.repos.getContent({ owner: job.owner, repo: job.repo, path, ref });
-      return Array.isArray(data) ? null : data.sha;
-    } catch (error) {
-      if ((error as { status?: number }).status === 404) return null;
-      throw error;
-    }
-  };
-  return fileChangedBetween(read, reviewedSha, job.pullHead ?? job.head);
+  const head = job.pullHead ?? job.head;
+  if (reviewedSha === head) return false;
+  try {
+    const { octokit } = await connection(job);
+    const read = async (ref: string) => {
+      try {
+        const { data } = await octokit.rest.repos.getContent({ owner: job.owner, repo: job.repo, path, ref });
+        return Array.isArray(data) ? null : data.sha;
+      } catch (error) {
+        if ((error as { status?: number }).status === 404) return null;
+        throw error;
+      }
+    };
+    return await fileChangedBetween(read, reviewedSha, head);
+  } catch {
+    return false;
+  }
 }
 
 /** The commits on a pull request made after `sinceMs`, each with the files it modified. Read-only: nothing is written to GitHub. */

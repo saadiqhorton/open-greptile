@@ -316,10 +316,17 @@ async function addressedByLaterCommits(job: Job, repository: string, priorFindin
   if (flagged.length === 0) return new Set<string>();
   const commits = await pullRequestCommitFiles(job, Math.min(...flagged.map(({ at }) => at)));
   const touched: typeof flagged = [];
+  // Findings in one file reviewed at one commit share one comparison.
+  const compared = new Map<string, Promise<boolean>>();
+  const changedSince = (path: string, sha: string) => {
+    const key = `${sha}:${path}`;
+    if (!compared.has(key)) compared.set(key, fileChangedSince(job, path, sha));
+    return compared.get(key)!;
+  };
   for (const entry of flagged) {
     const later = commits.some((commit) => commit.authoredAt > entry.at && commit.files.includes(entry.finding.path));
     // A fix amended into the reviewed commit keeps its author date, so it is found by comparing the file itself.
-    if (later || (entry.sha !== undefined && await fileChangedSince(job, entry.finding.path, entry.sha))) touched.push(entry);
+    if (later || (entry.sha !== undefined && await changedSince(entry.finding.path, entry.sha))) touched.push(entry);
   }
   return new Set(touched.map(({ finding }) => finding.url));
 }

@@ -140,6 +140,8 @@ async function history() {
   });
 }
 
+/** Longer than the 10 s coordinator request timeout, so a rerun that timed out has landed or never will. */
+const RERUN_SETTLE_MS = 15_000;
 const historyPageSize = 20;
 // Convex `jobs.history` returns at most the 100 newest jobs.
 const historyMaxLimit = 100;
@@ -612,8 +614,13 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
       try {
         if (await request<boolean>('rerun', { id }) === false) restore();
       } catch (error) {
-        // A refusal is certain. After a timeout or a lost response the job is read again: unchanged means no rerun was queued.
-        if (rerunRejected(error) || (job !== undefined && await rerunNotApplied(job, history))) restore();
+        if (rerunRejected(error)) restore();
+        else if (job !== undefined && stale) {
+          // After a timeout the rerun may still be committing. Once the request could no longer be in flight the job is read
+          // again, off the request path: unchanged means no rerun was queued, so the trigger goes back.
+          const timer = setTimeout(() => { void rerunNotApplied(job, history).then((untouched) => { if (untouched) restore(); }); }, RERUN_SETTLE_MS);
+          timer.unref();
+        }
         throw error;
       }
     }

@@ -162,10 +162,17 @@ async function pullComments(deps: CommentDeps, pull: ResolvedPull): Promise<Pull
     : []));
   if (dated.length > 0 && pull.job) {
     const commits = await deps.commitFiles(pull.job, Math.min(...dated.map((entry) => entry.at)));
+    // Comments on one file reviewed at one commit share one comparison.
+    const compared = new Map<string, Promise<boolean>>();
+    const changedSince = (file: string, sha: string) => {
+      const key = `${sha}:${file}`;
+      if (!compared.has(key)) compared.set(key, deps.fileChangedSince!(pull.job!, file, sha));
+      return compared.get(key)!;
+    };
     for (const { row, at, file, sha } of dated) {
       if (commits.some((commit) => commit.authoredAt > at && commit.files.includes(file))) row.comment.addressed = true;
       // A fix amended into the reviewed commit keeps its author date, so the file itself is compared.
-      else if (sha !== undefined && deps.fileChangedSince && await deps.fileChangedSince(pull.job, file, sha)) row.comment.addressed = true;
+      else if (sha !== undefined && deps.fileChangedSince && await changedSince(file, sha)) row.comment.addressed = true;
     }
   }
   return rows.map((row) => row.comment);
