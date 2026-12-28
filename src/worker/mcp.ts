@@ -1,5 +1,5 @@
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { installedRepositories, pullRequestCommitFiles } from './github.ts';
+import { fileChangedSince, installedRepositories, pullRequestCommitFiles } from './github.ts';
 import { listJobs } from './remote.ts';
 import { runKey } from './jobs.ts';
 import { loadReview, withPullDetails } from './store.ts';
@@ -19,5 +19,5 @@ const deps: McpDeps = {
   jobs: async () => withPullDetails(await listJobs()),
 };
 
-const server = createMcpServer([...localTools({ listJobs, loadStoredReview: (job) => loadReview(runKey(job)) }), ...reviewTools(deps), ...catalogTools(deps), ...settingsTools(deps), ...analyticsTools(deps), ...findingTools(deps), ...pullRequestTools(deps), ...commentTools({ ...deps, commitFiles: pullRequestCommitFiles })]);
+const server = createMcpServer([...localTools({ listJobs, loadStoredReview: (job) => loadReview(runKey(job)) }), ...reviewTools(deps), ...catalogTools(deps), ...settingsTools(deps), ...analyticsTools(deps), ...findingTools(deps), ...pullRequestTools(deps), ...commentTools({ ...deps, commitFiles: pullRequestCommitFiles, fileChangedSince })]);
 await server.connect(new StdioServerTransport());

@@ -6,7 +6,7 @@ import { coordinator, dataDir, defaultProvider, github, mode as defaultMode, pro
 import { createSetup } from './setup-api.ts';
 import { demoJobs, demoPolicy, demoReview, demoTimings } from './demo.ts';
 import { badgeFacts, BadgeCache, renderBadge, reviewJobFor } from './badge.ts';
-import { defaultBranchHead, fetchCommitsIntoClone, pullRequestForReview, pullRequestCommitFiles, forgetInstalledRepositories, installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, rerunRejected, WorkerError } from './github.ts';
+import { defaultBranchHead, fetchCommitsIntoClone, pullRequestForReview, pullRequestCommitFiles, fileChangedSince, forgetInstalledRepositories, installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, rerunNotApplied, rerunRejected, WorkerError } from './github.ts';
 import { repositoryPolicy as policyForRepository } from './policy-source.ts';
 import { cancelActiveReviewForPull, learnFromClosedPull, reviewProgress, runKey, runWorker } from './jobs.ts';
 import { liveModelSnapshotForJob } from './live-model.ts';
@@ -200,7 +200,7 @@ const v1Routes = [
 const mcpDeps: McpDeps = { repositories: apiRepositories, jobs: history };
 const mcpTools = [...reviewTools(mcpDeps), ...catalogTools(mcpDeps), ...settingsTools(mcpDeps), ...analyticsTools(mcpDeps), ...findingTools(mcpDeps), ...pullRequestTools(mcpDeps),
   // Demo mode never contacts GitHub, so no later commit can mark a demo comment addressed.
-  ...commentTools({ ...mcpDeps, commitFiles: demo ? async () => [] : pullRequestCommitFiles })];
+  ...commentTools({ ...mcpDeps, commitFiles: demo ? async () => [] : pullRequestCommitFiles, fileChangedSince: demo ? async () => false : fileChangedSince })];
 
 function getRepo(repositories: Array<{ owner: string; repo: string }>, owner: string, repo: string) {
   const match = repositories.find((entry) => repoKey(entry.owner, entry.repo) === repoKey(owner, repo));
@@ -612,7 +612,8 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
       try {
         if (await request<boolean>('rerun', { id }) === false) restore();
       } catch (error) {
-        if (rerunRejected(error)) restore();
+        // A refusal is certain. After a timeout or a lost response the job is read again: unchanged means no rerun was queued.
+        if (rerunRejected(error) || (job !== undefined && await rerunNotApplied(job, history))) restore();
         throw error;
       }
     }

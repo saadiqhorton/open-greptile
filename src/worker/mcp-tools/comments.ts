@@ -9,6 +9,8 @@ import { McpToolError, type McpDeps, type McpTool } from './types.ts';
 /** The comment tools also read which files each later commit touched, so a comment on a changed file counts as addressed. */
 export interface CommentDeps extends McpDeps {
   commitFiles: (job: Job, sinceMs: number) => Promise<CommitFiles[]>;
+  /** Whether a file differs between the commit a comment was reviewed at and the pull request's head. */
+  fileChangedSince?: (job: Job, path: string, reviewedSha: string) => Promise<boolean>;
 }
 
 const GITHUB_REMOTE_URL = /^(?:https?:\/\/)?github\.com\/([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i;
@@ -95,6 +97,8 @@ async function resolvePull(deps: CommentDeps, args: PullArgs): Promise<ResolvedP
 interface Row {
   comment: PullComment;
   savedAt: number | null;
+  /** The head commit the run reviewed, when the run recorded it. */
+  sha?: string;
 }
 
 /**
@@ -146,6 +150,7 @@ async function pullComments(deps: CommentDeps, pull: ResolvedPull): Promise<Pull
             state,
           },
           savedAt,
+          ...(review.commit?.sha ? { sha: review.commit.sha } : {}),
         });
       });
     }
@@ -153,12 +158,14 @@ async function pullComments(deps: CommentDeps, pull: ResolvedPull): Promise<Pull
   }
   // Only a comment with a known time and file can be proven addressed by a later commit.
   const dated = rows.flatMap((row) => (row.savedAt !== null && row.comment.filePath !== null && !row.comment.addressed
-    ? [{ row, at: row.savedAt, file: row.comment.filePath }]
+    ? [{ row, at: row.savedAt, file: row.comment.filePath, sha: row.sha }]
     : []));
   if (dated.length > 0 && pull.job) {
     const commits = await deps.commitFiles(pull.job, Math.min(...dated.map((entry) => entry.at)));
-    for (const { row, at, file } of dated) {
+    for (const { row, at, file, sha } of dated) {
       if (commits.some((commit) => commit.authoredAt > at && commit.files.includes(file))) row.comment.addressed = true;
+      // A fix amended into the reviewed commit keeps its author date, so the file itself is compared.
+      else if (sha !== undefined && deps.fileChangedSince && await deps.fileChangedSince(pull.job, file, sha)) row.comment.addressed = true;
     }
   }
   return rows.map((row) => row.comment);

@@ -1289,49 +1289,72 @@ export function rerunRejected(error: unknown): boolean {
   return error instanceof WorkerError && (error.code === 'job_changed' || (error.code === 'convex_request_failed' && !error.retry));
 }
 
+/**
+ * True when a rerun that ended without an answer (a timeout, a lost response) provably queued nothing: the job read back has the
+ * status and generation it had before. Any read failure counts as unknown, so the trigger stays taken.
+ */
+export async function rerunNotApplied(
+  before: { id: string; status: string; generation: number },
+  jobs: () => Promise<Array<{ id: string; status: string; generation: number }>>,
+): Promise<boolean> {
+  try {
+    const now = (await jobs()).find((item) => item.id === before.id);
+    return now !== undefined && now.status === before.status && now.generation === before.generation;
+  } catch {
+    return false;
+  }
+}
+
 /** One commit on a pull request, with every path it touched (a rename contributes both names). Read-only. */
 export interface CommitFiles {
   sha: string;
-  /** When the commit was last written (see `commitWrittenAt`), not when it was first authored. */
+  /** The author date: a rebase rewrites the committer date of every commit, which would look like a fix. */
   authoredAt: number;
   files: string[];
 }
 
 /**
- * The time a commit was last written. `git commit --amend` moves the committer date and keeps the author date,
- * so an amended fix only shows up here. Falls back to the author date when the committer date is missing.
+ * True when a file's content differs between two commits, so a fix amended into the reviewed commit is seen (its author date
+ * does not move) while a rebase that leaves the file alone is not. `read` returns the file's blob id at a commit, or null when absent.
  */
-export function commitWrittenAt(commit: { commit: { author?: { date?: string } | null; committer?: { date?: string } | null } }): number {
-  const committed = Date.parse(commit.commit.committer?.date ?? '');
-  return Number.isFinite(committed) ? committed : Date.parse(commit.commit.author?.date ?? '');
+export async function fileChangedBetween(read: (ref: string) => Promise<string | null>, from: string, to: string): Promise<boolean> {
+  if (from === to) return false;
+  try {
+    const [before, after] = await Promise.all([read(from), read(to)]);
+    return before !== null && before !== after;
+  } catch {
+    return false;
+  }
 }
 
-type DatedCommit = Parameters<typeof commitWrittenAt>[0];
-
-/**
- * The commits newer than `sinceMs`. Every commit counts by its author date. The pull request's head commit also
- * counts by its committer date, so a fix amended into the reviewed commit and force-pushed is seen. The other
- * commits do not, because a rebase rewrites every committer date and would make unchanged commits look like fixes.
- */
-export function commitsAfter<T extends DatedCommit>(commits: T[], sinceMs: number): { commit: T; at: number }[] {
-  return commits.flatMap((commit, index) => {
-    const authored = Date.parse(commit.commit.author?.date ?? '');
-    const head = index === commits.length - 1;
-    const at = head ? Math.max(Number.isFinite(authored) ? authored : -Infinity, commitWrittenAt(commit)) : authored;
-    return Number.isFinite(at) && at > sinceMs ? [{ commit, at }] : [];
-  });
+/** Whether `path` differs between the commit a finding was reviewed at and the pull request's head. Read-only; unknown counts as unchanged. */
+export async function fileChangedSince(job: Job, path: string, reviewedSha: string): Promise<boolean> {
+  const { octokit } = await connection(job);
+  const read = async (ref: string) => {
+    try {
+      const { data } = await octokit.rest.repos.getContent({ owner: job.owner, repo: job.repo, path, ref });
+      return Array.isArray(data) ? null : data.sha;
+    } catch (error) {
+      if ((error as { status?: number }).status === 404) return null;
+      throw error;
+    }
+  };
+  return fileChangedBetween(read, reviewedSha, job.pullHead ?? job.head);
 }
 
 /** The commits on a pull request made after `sinceMs`, each with the files it modified. Read-only: nothing is written to GitHub. */
 export async function pullRequestCommitFiles(job: Job, sinceMs: number): Promise<CommitFiles[]> {
   const { octokit } = await connection(job);
   const commits = await octokit.paginate(octokit.rest.pulls.listCommits, { ...params(job), per_page: 100 });
-  const later = commitsAfter(commits, sinceMs);
+  const later = commits.filter((commit) => {
+    const authoredAt = Date.parse(commit.commit.author?.date ?? '');
+    return Number.isFinite(authoredAt) && authoredAt > sinceMs;
+  });
   const result: CommitFiles[] = [];
-  for (const { commit, at } of later) {
+  for (const commit of later) {
     const { data } = await octokit.rest.repos.getCommit({ owner: job.owner, repo: job.repo, ref: commit.sha });
     const files = (data.files ?? []).flatMap((file) => (file.previous_filename ? [file.filename, file.previous_filename] : [file.filename]));
-    result.push({ sha: commit.sha, authoredAt: at, files });
+    result.push({ sha: commit.sha, authoredAt: Date.parse(commit.commit.author?.date ?? ''), files });
   }
   return result;
 }

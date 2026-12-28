@@ -3,7 +3,7 @@ import { dataDir, defaultProvider, getProvider, mode } from './config.ts';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { answerThread, autoApproveReview, closedPullDiscussion, fetchRepository, postSkipComment, publishReview, pullRequestCommitFiles, reactToPull, reportReviewCheck, supersedeReviewCheckFor, syncSummaryDescription, WorkerError } from './github.ts';
+import { answerThread, autoApproveReview, closedPullDiscussion, fetchRepository, fileChangedSince, postSkipComment, publishReview, pullRequestCommitFiles, reactToPull, reportReviewCheck, supersedeReviewCheckFor, syncSummaryDescription, WorkerError } from './github.ts';
 import { request } from './remote.ts';
 import {
   getKnowledge, clearFailureReason, clearFilterReason, deleteFindingStatesByPrefix, getWorkerSetting, isPreferenceKeyManual,
@@ -297,7 +297,7 @@ async function addressedByLaterCommits(job: Job, repository: string, priorFindin
     return state === 'open' || state === 'outdated';
   });
   if (open.length === 0) return new Set<string>();
-  const flaggedAt = new Map<string, number>();
+  const flaggedAt = new Map<string, { at: number; sha?: string }>();
   for (const entry of storedReviewIds()) {
     if (entry.savedAt === undefined || entry.pull?.repo !== repository || entry.pull.number !== job.number) continue;
     const review = loadReview(entry.id);
@@ -305,18 +305,22 @@ async function addressedByLaterCommits(job: Job, repository: string, priorFindin
       // Keyed with the line as well, so a later finding of the same title does not inherit an older one's time.
       for (const key of [findingKey(finding), `${findingKey(finding)}:${finding.line}`]) {
         const earliest = flaggedAt.get(key);
-        if (earliest === undefined || entry.savedAt < earliest) flaggedAt.set(key, entry.savedAt);
+        if (earliest === undefined || entry.savedAt < earliest.at) flaggedAt.set(key, { at: entry.savedAt, sha: review?.commit?.sha });
       }
     }
   }
   const flagged = open.flatMap((finding) => {
-    const at = flaggedAt.get(`${findingKey(finding)}:${finding.line}`) ?? flaggedAt.get(findingKey(finding));
-    return at === undefined ? [] : [{ finding, at }];
+    const flaggedFor = flaggedAt.get(`${findingKey(finding)}:${finding.line}`) ?? flaggedAt.get(findingKey(finding));
+    return flaggedFor === undefined ? [] : [{ finding, at: flaggedFor.at, sha: flaggedFor.sha }];
   });
   if (flagged.length === 0) return new Set<string>();
   const commits = await pullRequestCommitFiles(job, Math.min(...flagged.map(({ at }) => at)));
-  const touched = flagged.filter(({ finding, at }) =>
-    commits.some((commit) => commit.authoredAt > at && commit.files.includes(finding.path)));
+  const touched: typeof flagged = [];
+  for (const entry of flagged) {
+    const later = commits.some((commit) => commit.authoredAt > entry.at && commit.files.includes(entry.finding.path));
+    // A fix amended into the reviewed commit keeps its author date, so it is found by comparing the file itself.
+    if (later || (entry.sha !== undefined && await fileChangedSince(job, entry.finding.path, entry.sha))) touched.push(entry);
+  }
   return new Set(touched.map(({ finding }) => finding.url));
 }
 

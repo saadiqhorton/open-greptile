@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  commitsAfter, commitWrittenAt, isRetryableGitHubError, rerunRejected, previousDiscussion, priorFindingTitle, publishReviewWith, pullMergeStatusWith,
+  fileChangedBetween, isRetryableGitHubError, rerunNotApplied, rerunRejected, previousDiscussion, priorFindingTitle, publishReviewWith, pullMergeStatusWith,
   reviewCheckFacts, reviewCheckName, supersedeReviewCheck, syncSummaryDescriptionWith, upsertReviewCheck, WorkerError,
   type MergeStatusClient, type PriorDiscussionClient, type PublishClient,
 } from "./github.ts";
@@ -724,33 +724,41 @@ describe("prior finding state from GitHub review threads (T01)", () => {
   });
 });
 
-describe("commit write time for finding fixes", () => {
-  const author = "2026-01-01T00:00:00Z";
-  const committer = "2026-01-03T00:00:00Z";
+describe("a file changed since the reviewed commit", () => {
+  const blobs: Record<string, string | null> = { old: "a1", amended: "b2", rebased: "a1", gone: null };
+  const read = async (ref: string) => {
+    if (!(ref in blobs)) throw new Error("unreachable");
+    return blobs[ref]!;
+  };
 
-  it("uses the committer date, which an amend moves while the author date stays", () => {
-    expect(commitWrittenAt({ commit: { author: { date: author }, committer: { date: committer } } })).toBe(Date.parse(committer));
+  it("sees a fix amended into the reviewed commit", async () => {
+    expect(await fileChangedBetween(read, "old", "amended")).toBe(true);
   });
 
-  it("falls back to the author date when the committer date is missing or unparsable", () => {
-    expect(commitWrittenAt({ commit: { author: { date: author }, committer: null } })).toBe(Date.parse(author));
-    expect(commitWrittenAt({ commit: { author: { date: author }, committer: { date: "not a date" } } })).toBe(Date.parse(author));
+  it("ignores a rebase that leaves the file alone, and the same commit", async () => {
+    expect(await fileChangedBetween(read, "old", "rebased")).toBe(false);
+    expect(await fileChangedBetween(read, "old", "old")).toBe(false);
+  });
+
+  it("counts a deleted file as changed but not a file the reviewed commit never had, or a failed read", async () => {
+    expect(await fileChangedBetween(async (ref) => (ref === "old" ? "a1" : null), "old", "new")).toBe(true);
+    expect(await fileChangedBetween(async (ref) => (ref === "old" ? null : "a1"), "old", "new")).toBe(false);
+    expect(await fileChangedBetween(read, "old", "missing")).toBe(false);
   });
 });
 
-describe("commits newer than a finding", () => {
-  const since = Date.parse("2026-01-02T00:00:00Z");
-  const dated = (author: string, committer: string) => ({ commit: { author: { date: author }, committer: { date: committer } } });
+describe("a rerun that got no answer", () => {
+  const before = { id: "a", status: "completed", generation: 3 };
 
-  it("sees an amended head commit whose author date is old", () => {
-    const head = dated("2026-01-01T00:00:00Z", "2026-01-03T00:00:00Z");
-    expect(commitsAfter([head], since)).toEqual([{ commit: head, at: Date.parse("2026-01-03T00:00:00Z") }]);
+  it("is not applied when the job reads back unchanged", async () => {
+    expect(await rerunNotApplied(before, async () => [{ ...before }])).toBe(true);
   });
 
-  it("ignores the older commits of a rebased pull request", () => {
-    const rebased = dated("2026-01-01T00:00:00Z", "2026-01-03T00:00:00Z");
-    const fresh = dated("2026-01-04T00:00:00Z", "2026-01-04T00:00:00Z");
-    expect(commitsAfter([rebased, rebased, fresh], since).map(({ commit }) => commit)).toEqual([fresh]);
+  it("is applied, or unknown, once the job moved on, is gone, or cannot be read", async () => {
+    expect(await rerunNotApplied(before, async () => [{ ...before, status: "queued", generation: 4 }])).toBe(false);
+    expect(await rerunNotApplied(before, async () => [{ ...before, generation: 4 }])).toBe(false);
+    expect(await rerunNotApplied(before, async () => [])).toBe(false);
+    expect(await rerunNotApplied(before, async () => { throw new Error("down"); })).toBe(false);
   });
 });
 
