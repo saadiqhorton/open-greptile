@@ -740,18 +740,21 @@ describe("a file changed since the reviewed commit", () => {
     expect(await fileChangedBetween(read, "old", "old")).toBe(false);
   });
 
-  it("counts a deleted file as changed but not a file the reviewed commit never had, or a failed read", async () => {
+  it("counts a deleted file as changed but not a file the reviewed commit never had", async () => {
     expect(await fileChangedBetween(async (ref) => (ref === "old" ? "a1" : null), "old", "new")).toBe(true);
     expect(await fileChangedBetween(async (ref) => (ref === "old" ? null : "a1"), "old", "new")).toBe(false);
-    expect(await fileChangedBetween(read, "old", "missing")).toBe(false);
+  });
+
+  it("rejects when a read fails, so a caller can keep earlier states", async () => {
+    await expect(fileChangedBetween(read, "old", "missing")).rejects.toThrow("unreachable");
   });
 });
 
 describe("fileChangedSince", () => {
-  it("answers without a request when the reviewed commit is the head, and never throws", async () => {
+  it("answers without a request when the reviewed commit is the head, and rejects when GitHub cannot be reached", async () => {
     const same = job(randomBytes(20).toString("hex"));
     expect(await fileChangedSince({ ...same, head: "c".repeat(40) }, "src/a.ts", "c".repeat(40))).toBe(false);
-    expect(await fileChangedSince({ ...same, head: "d".repeat(40) }, "src/a.ts", "c".repeat(40))).toBe(false);
+    await expect(fileChangedSince({ ...same, head: "d".repeat(40) }, "src/a.ts", "c".repeat(40))).rejects.toBeDefined();
   });
 });
 

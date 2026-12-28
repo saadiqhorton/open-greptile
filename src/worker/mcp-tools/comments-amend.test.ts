@@ -53,6 +53,10 @@ describe('a fix amended into the reviewed commit', () => {
     expect(compare).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the comment as it was when GitHub cannot answer, and still lists it', async () => {
+    expect(await addressed(async () => { throw new Error('token request failed'); })).toBe(false);
+  });
+
   it('keeps the comment open when the file is the same, as after a rebase', async () => {
     expect(await addressed(async () => false)).toBe(false);
   });

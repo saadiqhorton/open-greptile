@@ -1316,36 +1316,29 @@ export interface CommitFiles {
 /**
  * True when a file's content differs between two commits, so a fix amended into the reviewed commit is seen (its author date
  * does not move) while a rebase that leaves the file alone is not. `read` returns the file's blob id at a commit, or null when absent.
+ * A failed read rejects: the answer is unknown, and a caller that keeps earlier states on failure relies on that.
  */
 export async function fileChangedBetween(read: (ref: string) => Promise<string | null>, from: string, to: string): Promise<boolean> {
   if (from === to) return false;
-  try {
-    const [before, after] = await Promise.all([read(from), read(to)]);
-    return before !== null && before !== after;
-  } catch {
-    return false;
-  }
+  const [before, after] = await Promise.all([read(from), read(to)]);
+  return before !== null && before !== after;
 }
 
-/** Whether `path` differs between the commit a finding was reviewed at and the pull request's head. Read-only; unknown counts as unchanged. */
+/** Whether `path` differs between the commit a finding was reviewed at and the pull request's head. Read-only. Rejects when GitHub cannot be read. */
 export async function fileChangedSince(job: Job, path: string, reviewedSha: string): Promise<boolean> {
   const head = job.pullHead ?? job.head;
   if (reviewedSha === head) return false;
-  try {
-    const { octokit } = await connection(job);
-    const read = async (ref: string) => {
-      try {
-        const { data } = await octokit.rest.repos.getContent({ owner: job.owner, repo: job.repo, path, ref });
-        return Array.isArray(data) ? null : data.sha;
-      } catch (error) {
-        if ((error as { status?: number }).status === 404) return null;
-        throw error;
-      }
-    };
-    return await fileChangedBetween(read, reviewedSha, head);
-  } catch {
-    return false;
-  }
+  const { octokit } = await connection(job);
+  const read = async (ref: string) => {
+    try {
+      const { data } = await octokit.rest.repos.getContent({ owner: job.owner, repo: job.repo, path, ref });
+      return Array.isArray(data) ? null : data.sha;
+    } catch (error) {
+      if ((error as { status?: number }).status === 404) return null;
+      throw error;
+    }
+  };
+  return fileChangedBetween(read, reviewedSha, head);
 }
 
 /** The commits on a pull request made after `sinceMs`, each with the files it modified. Read-only: nothing is written to GitHub. */

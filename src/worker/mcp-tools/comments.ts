@@ -166,7 +166,8 @@ async function pullComments(deps: CommentDeps, pull: ResolvedPull): Promise<Pull
     const compared = new Map<string, Promise<boolean>>();
     const changedSince = (file: string, sha: string) => {
       const key = `${sha}:${file}`;
-      if (!compared.has(key)) compared.set(key, deps.fileChangedSince!(pull.job!, file, sha));
+      // A comparison GitHub cannot answer leaves the comment as it was; it must not fail the listing.
+      if (!compared.has(key)) compared.set(key, deps.fileChangedSince!(pull.job!, file, sha).catch(() => false));
       return compared.get(key)!;
     };
     for (const { row, at, file, sha } of dated) {

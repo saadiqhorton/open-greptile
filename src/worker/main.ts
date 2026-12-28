@@ -618,7 +618,11 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
         else if (job !== undefined && stale) {
           // After a timeout the rerun may still be committing. Once the request could no longer be in flight the job is read
           // again, off the request path: unchanged means no rerun was queued, so the trigger goes back.
-          const timer = setTimeout(() => { void rerunNotApplied(job, history).then((untouched) => { if (untouched) restore(); }); }, RERUN_SETTLE_MS);
+          const timer = setTimeout(() => {
+            rerunNotApplied(job, history)
+              .then((untouched) => { if (untouched) restore(); })
+              .catch((failure) => console.warn(`The automatic trigger of a timed-out rerun could not be restored: ${redact(errorDetail(failure))}`));
+          }, RERUN_SETTLE_MS);
           timer.unref();
         }
         throw error;
