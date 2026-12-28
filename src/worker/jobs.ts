@@ -323,11 +323,24 @@ async function addressedByLaterCommits(job: Job, repository: string, priorFindin
     if (!compared.has(key)) compared.set(key, fileChangedSince(job, path, sha));
     return compared.get(key)!;
   };
+  let unreadable = false;
   for (const entry of flagged) {
     const later = commits.some((commit) => commit.authoredAt > entry.at && commit.files.includes(entry.finding.path));
+    if (later) {
+      touched.push(entry);
+      continue;
+    }
+    if (entry.sha === undefined) continue;
     // A fix amended into the reviewed commit keeps its author date, so it is found by comparing the file itself.
-    if (later || (entry.sha !== undefined && await changedSince(entry.finding.path, entry.sha))) touched.push(entry);
+    try {
+      if (await changedSince(entry.finding.path, entry.sha)) touched.push(entry);
+    } catch (error) {
+      unreadable = true;
+      console.warn(`A file of ${job.owner}/${job.repo}#${job.number} could not be compared with its reviewed commit; saved states are kept: ${redact(errorDetail(error))}`);
+    }
   }
+  // What was found stays found; findings a failed comparison could not settle keep the state they were saved with.
+  if (unreadable) return new Set([...touched.map(({ finding }) => finding.url), ...listFindingStates(repository).filter((row) => row.state === 'addressed').map((row) => row.url)]);
   return new Set(touched.map(({ finding }) => finding.url));
 }
 

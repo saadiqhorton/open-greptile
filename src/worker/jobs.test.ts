@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
   storedReviewIds: vi.fn((): unknown[] => []),
   loadReview: vi.fn(),
   commitFiles: vi.fn(async (): Promise<unknown[]> => []),
+  fileChangedSince: vi.fn(async (): Promise<boolean> => false),
   flowcheck: vi.fn(),
   eventFor: vi.fn(),
   reviewDefaults: vi.fn((): unknown[] => []),
@@ -48,6 +49,7 @@ vi.mock('./github.ts', () => ({
   supersedeReviewCheckFor: mocks.supersedeCheck,
   answerThread: mocks.answerThread,
   pullRequestCommitFiles: mocks.commitFiles,
+  fileChangedSince: mocks.fileChangedSince,
   reactToPull: vi.fn(async () => {}),
   fetchRepository: mocks.fetch,
   WorkerError: class extends Error {
@@ -694,6 +696,8 @@ describe('FIX-13 later commits and finding state', () => {
     });
     mocks.storedReviewIds.mockReturnValue([]);
     mocks.commitFiles.mockResolvedValue([]);
+    mocks.fileChangedSince.mockReset();
+    mocks.fileChangedSince.mockResolvedValue(false);
   });
 
   it('FIX-13 marks an open finding addressed when a later commit touched its file', async () => {
@@ -716,6 +720,37 @@ describe('FIX-13 later commits and finding state', () => {
     await processJob(job);
 
     expect(addressedRows()).toEqual([expect.objectContaining({ url: prior.url, state: 'addressed' })]);
+  });
+
+  it('FIX-13 marks a finding addressed when its file differs from the reviewed commit even though no later commit is dated after it', async () => {
+    mocks.storedReviewIds.mockReturnValue([{ id: 'job-42:1', savedAt: flaggedAt, pull: { repo: 'acme/app', number: 42 } }]);
+    mocks.loadReview.mockReturnValue({ findings: [{ path: prior.path, title: prior.title }], outsideDiff: [], commit: { sha: 'e'.repeat(40), url: 'u', message: 'm' } });
+    mocks.fileChangedSince.mockResolvedValue(true);
+    await processJob(job);
+
+    expect(mocks.fileChangedSince).toHaveBeenCalledWith(job, prior.path, 'e'.repeat(40));
+    expect(addressedRows()).toEqual([expect.objectContaining({ url: prior.url, state: 'addressed' })]);
+  });
+
+  it('FIX-13 keeps what a later commit proved and the saved states when a file comparison fails', async () => {
+    const other = { url: 'https://github.com/acme/app/pull/42#discussion_r2', path: 'src/billing.ts', title: 'Totals drift' };
+    mocks.fetch.mockResolvedValue({
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), policyRef: '2'.repeat(40), head: job.head,
+      previousDiscussion: { unresolved: [], feedback: [], readFailed: false, findings: [
+        { ...prior, resolved: false, lineChanged: false }, { ...other, resolved: false, lineChanged: false },
+      ] },
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
+    });
+    mocks.storedReviewIds.mockReturnValue([{ id: 'job-42:1', savedAt: flaggedAt, pull: { repo: 'acme/app', number: 42 } }]);
+    mocks.loadReview.mockReturnValue({
+      findings: [{ path: prior.path, title: prior.title }, { path: other.path, title: other.title }], outsideDiff: [],
+      commit: { sha: 'e'.repeat(40), url: 'u', message: 'm' },
+    });
+    mocks.commitFiles.mockResolvedValue([{ sha: 'c2', authoredAt: 2_000, files: [prior.path] }]);
+    mocks.fileChangedSince.mockRejectedValue(new Error('token request failed'));
+    await processJob(job);
+
+    expect(addressedRows().map((row) => row.url)).toEqual([prior.url]);
   });
 
   it('FIX-13 keeps a finding a later commit addressed when the pull request closes', async () => {
