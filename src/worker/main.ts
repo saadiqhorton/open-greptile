@@ -6,7 +6,7 @@ import { coordinator, dataDir, defaultProvider, github, mode as defaultMode, pro
 import { createSetup } from './setup-api.ts';
 import { demoJobs, demoPolicy, demoReview, demoTimings } from './demo.ts';
 import { badgeFacts, BadgeCache, renderBadge, reviewJobFor } from './badge.ts';
-import { defaultBranchHead, fetchCommitsIntoClone, pullRequestForReview, pullRequestCommitFiles, forgetInstalledRepositories, installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, WorkerError } from './github.ts';
+import { defaultBranchHead, fetchCommitsIntoClone, pullRequestForReview, pullRequestCommitFiles, forgetInstalledRepositories, installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, rerunRejected, WorkerError } from './github.ts';
 import { repositoryPolicy as policyForRepository } from './policy-source.ts';
 import { cancelActiveReviewForPull, learnFromClosedPull, reviewProgress, runKey, runWorker } from './jobs.ts';
 import { liveModelSnapshotForJob } from './live-model.ts';
@@ -612,7 +612,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
       try {
         if (await request<boolean>('rerun', { id }) === false) restore();
       } catch (error) {
-        if (error instanceof WorkerError && error.code === 'job_changed') restore();
+        if (rerunRejected(error)) restore();
         throw error;
       }
     }

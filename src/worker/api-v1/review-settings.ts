@@ -120,7 +120,9 @@ export function applyReviewSettingsPatch(target: ReviewSettingsTarget, patch: Js
     throw new ApiProblem(400, 'bad_request', 'Invalid review settings', detail);
   }
   // The Auto cap only means something while Auto picks the tier, so a patch that sets it under a fixed tier is refused (TIER-13).
-  const tierAfter = parsed.data.effort ?? current.effective.effort;
+  // Checked against the effective settings after the patch: defaultTier null clears the override and inherits the organization tier.
+  const effectiveAfter = target.kind === 'REPOSITORY' ? mergePatch((organizationReviewSettings() ?? {}) as Json, parsed.data as Json) : parsed.data;
+  const tierAfter = effectiveAfter.effort as string | undefined;
   if (typeof patch.autoMaxTier === 'string' && tierAfter !== undefined && tierAfter !== 'AUTO') {
     throw new ApiProblem(400, 'bad_request', 'Invalid review settings', `autoMaxTier: needs defaultTier AUTO; defaultTier is ${tierAfter}.`);
   }

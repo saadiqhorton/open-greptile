@@ -1,7 +1,7 @@
 import { chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CliCommand, CliContext } from './context.ts';
-import { normalizeBaseUrl } from './auth.ts';
+import { normalizeBaseUrl, trustedDeploymentUrls } from './auth.ts';
 
 /** Local CLI keys, in the order `settings list` prints them. */
 export type SettingKey =
@@ -143,11 +143,15 @@ const envOverrides: Partial<Record<SettingKey, { variable: string; parse: (raw: 
   apiBaseUrl: { variable: 'OPENGREPTILE_API_BASE_URL', parse: normalizeBaseUrl },
 };
 
-function viewOf(key: SettingKey, saved: SavedSettings, env: NodeJS.ProcessEnv): SettingView {
+/** Reports the value the CLI actually uses. An apiBaseUrl override counts only when settings.json or credentials.json trusts it (auth.ts chooseDeployment). */
+function viewOf(key: SettingKey, saved: SavedSettings, env: NodeJS.ProcessEnv, configDir: string): SettingView {
   const override = envOverrides[key];
   const raw = env[override?.variable ?? '']?.trim();
   const fromEnv = override && raw ? override.parse(raw) : undefined;
-  if (fromEnv !== undefined) return { value: fromEnv, source: 'env' };
+  if (fromEnv !== undefined) {
+    const trusted: readonly SettingValue[] = key === 'apiBaseUrl' ? trustedDeploymentUrls(configDir) : [fromEnv];
+    if (trusted.includes(fromEnv)) return { value: fromEnv, source: 'env' };
+  }
   const value = saved[key];
   if (value !== undefined) return { value, source: 'setup' };
   return { value: specs[key].defaultValue ?? null, source: undefined };
@@ -186,11 +190,11 @@ export const settingsCommand: CliCommand = async (argv, context) => {
         if (operands.length > 0) return usage(context, 'settings list takes no operands');
         const saved = readSettings(context.configDir);
         if (json) {
-          const all = Object.fromEntries(settingKeys.map((key) => [key, viewOf(key, saved, context.env)]));
+          const all = Object.fromEntries(settingKeys.map((key) => [key, viewOf(key, saved, context.env, context.configDir)]));
           context.stdout(`${JSON.stringify(all)}\n`);
         } else {
           for (const key of settingKeys) {
-            const view = viewOf(key, saved, context.env);
+            const view = viewOf(key, saved, context.env, context.configDir);
             context.stdout(`${key} = ${view.value === null ? '(unset)' : String(view.value)}\n`);
           }
         }
@@ -200,7 +204,7 @@ export const settingsCommand: CliCommand = async (argv, context) => {
         if (operands.length !== 1) return usage(context, 'settings get takes exactly one key');
         const key = resolveKey(operands[0], context);
         if (key === undefined) return 2;
-        const view = viewOf(key, readSettings(context.configDir), context.env);
+        const view = viewOf(key, readSettings(context.configDir), context.env, context.configDir);
         if (json) {
           context.stdout(`${JSON.stringify(view)}\n`);
         } else {
@@ -221,7 +225,7 @@ export const settingsCommand: CliCommand = async (argv, context) => {
         const saved = readSettings(context.configDir);
         saved[key] = value;
         saveSettings(context.configDir, saved);
-        if (json) context.stdout(`${JSON.stringify(viewOf(key, saved, context.env))}\n`);
+        if (json) context.stdout(`${JSON.stringify(viewOf(key, saved, context.env, context.configDir))}\n`);
         return 0;
       }
       case 'unset': {
@@ -231,7 +235,7 @@ export const settingsCommand: CliCommand = async (argv, context) => {
         const saved = readSettings(context.configDir);
         delete saved[key];
         saveSettings(context.configDir, saved);
-        if (json) context.stdout(`${JSON.stringify(viewOf(key, saved, context.env))}\n`);
+        if (json) context.stdout(`${JSON.stringify(viewOf(key, saved, context.env, context.configDir))}\n`);
         return 0;
       }
       case 'path': {

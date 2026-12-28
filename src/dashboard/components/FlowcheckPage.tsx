@@ -10,8 +10,11 @@ import { FlowcheckRuns } from "./FlowcheckRuns";
 import { FlowcheckSandbox } from "./FlowcheckSandbox";
 import "../flowcheck-page.css";
 
-/** The tabs of a repository's surface. The `flows` route has no tab of its own: it is the flow chosen in the tree. */
+/**
+ * The tabs of a repository's surface. The flows tab keeps a draft in progress reachable: the flow component stays mounted and only its detail pane is hidden, so switching away never strands an open editor.
+ */
 const tabs: Array<{ id: FlowcheckTab; label: string }> = [
+  { id: "flows", label: "Flows" },
   { id: "attention", label: "Needs your attention" },
   { id: "runs", label: "Previous runs" },
   { id: "environments", label: "Environment" },
@@ -104,7 +107,7 @@ export function FlowcheckPage({
           document.getElementById(`flowcheck-tab-${tabs[next].id}`)?.focus();
         }}>
           {tabs.map((item) => (
-            <button key={item.id} type="button" role="tab" id={`flowcheck-tab-${item.id}`} aria-controls="flowcheck-page-panel" aria-selected={tab === item.id} tabIndex={tab === item.id || (tab === "flows" && item.id === "attention") ? 0 : -1} onClick={() => onTabChange(item.id)}>
+            <button key={item.id} type="button" role="tab" id={`flowcheck-tab-${item.id}`} aria-controls="flowcheck-page-panel" aria-selected={tab === item.id} tabIndex={tab === item.id ? 0 : -1} onClick={() => onTabChange(item.id)}>
               {item.label}
             </button>
           ))}

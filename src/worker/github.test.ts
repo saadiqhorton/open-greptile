@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  isRetryableGitHubError, previousDiscussion, priorFindingTitle, publishReviewWith, pullMergeStatusWith,
+  commitsAfter, commitWrittenAt, isRetryableGitHubError, rerunRejected, previousDiscussion, priorFindingTitle, publishReviewWith, pullMergeStatusWith,
   reviewCheckFacts, reviewCheckName, supersedeReviewCheck, syncSummaryDescriptionWith, upsertReviewCheck, WorkerError,
   type MergeStatusClient, type PriorDiscussionClient, type PublishClient,
 } from "./github.ts";
@@ -721,5 +721,44 @@ describe("prior finding state from GitHub review threads (T01)", () => {
     vi.stubEnv("GITHUB_BOT_LOGIN", botLogin);
     const discussion = await previousDiscussion(job(randomBytes(20).toString("hex")), client([]));
     expect(discussion).toEqual({ unresolved: [], feedback: [], findings: [], readFailed: false });
+  });
+});
+
+describe("commit write time for finding fixes", () => {
+  const author = "2026-01-01T00:00:00Z";
+  const committer = "2026-01-03T00:00:00Z";
+
+  it("uses the committer date, which an amend moves while the author date stays", () => {
+    expect(commitWrittenAt({ commit: { author: { date: author }, committer: { date: committer } } })).toBe(Date.parse(committer));
+  });
+
+  it("falls back to the author date when the committer date is missing or unparsable", () => {
+    expect(commitWrittenAt({ commit: { author: { date: author }, committer: null } })).toBe(Date.parse(author));
+    expect(commitWrittenAt({ commit: { author: { date: author }, committer: { date: "not a date" } } })).toBe(Date.parse(author));
+  });
+});
+
+describe("commits newer than a finding", () => {
+  const since = Date.parse("2026-01-02T00:00:00Z");
+  const dated = (author: string, committer: string) => ({ commit: { author: { date: author }, committer: { date: committer } } });
+
+  it("sees an amended head commit whose author date is old", () => {
+    const head = dated("2026-01-01T00:00:00Z", "2026-01-03T00:00:00Z");
+    expect(commitsAfter([head], since)).toEqual([{ commit: head, at: Date.parse("2026-01-03T00:00:00Z") }]);
+  });
+
+  it("ignores the older commits of a rebased pull request", () => {
+    const rebased = dated("2026-01-01T00:00:00Z", "2026-01-03T00:00:00Z");
+    const fresh = dated("2026-01-04T00:00:00Z", "2026-01-04T00:00:00Z");
+    expect(commitsAfter([rebased, rebased, fresh], since).map(({ commit }) => commit)).toEqual([fresh]);
+  });
+});
+
+describe("rerun rejection restores the automatic trigger", () => {
+  it("restores only when Convex refused the rerun outright", () => {
+    expect(rerunRejected(new WorkerError("job_changed"))).toBe(true);
+    expect(rerunRejected(new WorkerError("convex_request_failed", false))).toBe(true);
+    expect(rerunRejected(new WorkerError("convex_request_failed", true))).toBe(false);
+    expect(rerunRejected(new Error("The operation was aborted due to timeout"))).toBe(false);
   });
 });

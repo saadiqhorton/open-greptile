@@ -18,6 +18,10 @@ interface FailingFlow {
 interface Attention {
   failing: FailingFlow[];
   blockers: EnvironmentBlocker[];
+  /** The environment request failed, so an empty blocker list means "unknown", not "none". */
+  blockersError: boolean;
+  /** Flows whose history request failed. Their latest run is left out of the failing list. */
+  historyErrors: number;
 }
 
 interface Board extends Attention {
@@ -53,15 +57,24 @@ function checksOf(steps: StepOutcome[]) {
 }
 
 async function loadAttention(owner: string, repo: string): Promise<Attention> {
-  const [journeys, environment] = await Promise.all([
+  // Only the journey list is required. A failed environment or history request drops just its own part of the board.
+  const [journeysReply, environmentReply] = await Promise.allSettled([
     listJourneys(owner, repo),
-    getEnvironment(owner, repo).catch(() => null),
+    getEnvironment(owner, repo),
   ]);
-  const histories = await Promise.all(journeys.journeys.map((journey) => journeyHistory(journey.id)));
+  if (journeysReply.status === "rejected") throw journeysReply.reason;
+  const journeys = journeysReply.value;
+  const histories = await Promise.allSettled(journeys.journeys.map((journey) => journeyHistory(journey.id)));
 
   const failing: FailingFlow[] = [];
+  let historyErrors = 0;
   journeys.journeys.forEach((journey, index) => {
-    const run = latestRun(histories[index].runs);
+    const history = histories[index];
+    if (history.status === "rejected") {
+      historyErrors += 1;
+      return;
+    }
+    const run = latestRun(history.value.runs);
     if (!run || run.result.status !== "failed") return;
     const checks = checksOf(run.result.steps);
     const failedList = checks.filter((check) => check.status === "failed");
@@ -75,8 +88,11 @@ async function loadAttention(owner: string, repo: string): Promise<Attention> {
   });
   failing.sort((a, b) => b.run.finishedAt - a.run.finishedAt);
 
-  const blockers = (environment?.blockers ?? []).filter((blocker) => blocker.status === "open");
-  return { failing, blockers };
+  const blockersError = environmentReply.status === "rejected";
+  const blockers = environmentReply.status === "fulfilled"
+    ? (environmentReply.value.blockers ?? []).filter((blocker) => blocker.status === "open")
+    : [];
+  return { failing, blockers, blockersError, historyErrors };
 }
 
 export function FlowcheckAttention({ owner, repo, onOpenFlow, onOpenEnvironment }: FlowcheckAttentionProps) {
@@ -117,6 +133,11 @@ export function FlowcheckAttention({ owner, repo, onOpenFlow, onOpenEnvironment 
       <section>
         <h3>Failing flows</h3>
         <p className="flowcheck-quiet">Flows whose latest run failed.</p>
+        {current.historyErrors > 0 && (
+          <p className="message error-message" role="status">
+            Could not load history for {current.historyErrors} {current.historyErrors === 1 ? "flow" : "flows"}, so they may be missing here.
+          </p>
+        )}
         {current.failing.length ? (
           <div className="flowcheck-attention-cards">
             {current.failing.map(({ journey, run, failedChecks, totalChecks, firstFailure }) => (
@@ -146,7 +167,9 @@ export function FlowcheckAttention({ owner, repo, onOpenFlow, onOpenEnvironment 
         <h3 className="flowcheck-attention-head">
           Open blockers <span className="flowcheck-count">{current.blockers.length}</span>
         </h3>
-        {current.blockers.length ? (
+        {current.blockersError ? (
+          <p className="message error-message" role="alert">Could not load blockers.</p>
+        ) : current.blockers.length ? (
           <div className="flowcheck-attention-cards">
             {current.blockers.map((blocker) => (
               <div key={blocker.id} className="flowcheck-attention-row">

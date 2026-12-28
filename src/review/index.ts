@@ -101,7 +101,7 @@ export async function runReview(options: ReviewOptions & { include?: readonly st
   if (profile.durable && options.durable) {
     const { investigateChanges } = await import("./durable-review.ts");
     const result = await investigateChanges({
-      run: options.durable, options: { ...options, provider: profile.provider }, repository, base, head, policyRef, policy, changes, baseTree, headTree, rulesTree,
+      run: options.durable, options: { ...options, provider: profile.provider }, repository, base, head, policyRef, policy, changes, baseTree, headTree, rulesTree, reviewablePath,
     });
     const verified = verifyResult(
       result.inspectedPatches, result.snippets, result.response, policy, 0, 0, options.extras === true, result.summarySettings, reviewablePath,
@@ -314,7 +314,8 @@ export async function runReview(options: ReviewOptions & { include?: readonly st
       } : { onModelText: () => {} });
       if (profile.verify && response.findings.length) {
         const verified = await verifyFindings(profile.provider, response.findings,
-          (path) => batchPatches.find(({ file }) => file.path === path)?.text ?? "", signal);
+          // A finding on a removed line of a renamed file carries the old path, so fall back to the previous name.
+          (path) => (batchPatches.find(({ file }) => file.path === path) ?? batchPatches.find(({ file }) => file.basePath === path))?.text ?? "", signal);
         verifierDropped += verified.dropped;
         response = { ...response, findings: verified.findings };
       }

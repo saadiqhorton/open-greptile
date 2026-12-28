@@ -10,6 +10,7 @@ import {
   type TierRule,
   type TierSetting,
 } from "./tier-contract.ts";
+import { globMatch } from "./filters.ts";
 import type { Provider } from "./types.ts";
 
 /**
@@ -49,7 +50,7 @@ function conditionMatches(condition: TierCondition, facts: TierFacts): boolean {
     case "label":
       return facts.labels.some((label) => condition.includes.includes(label));
     case "targetBranch":
-      return condition.includes.includes(facts.targetBranch);
+      return condition.includes.some((pattern) => globMatch(pattern, facts.targetBranch));
     case "filesChanged":
       return facts.filesChanged > condition.moreThan;
   }
@@ -74,6 +75,13 @@ function configuredSetting(input: TierInput): TierSetting {
   return tiers.length > 0 ? tiers.reduce(higher) : "AUTO";
 }
 
+/** The size-heuristic tier for a run: BASE on a dry run, otherwise clamped to autoMaxTier. */
+function autoResolvedTier(input: TierInput): ReviewTier {
+  if (input.dryRun) return "BASE";
+  const tier = autoTier(input.facts);
+  return input.autoMaxTier === "PLUS" && tier === "APEX" ? "PLUS" : tier;
+}
+
 /**
  * Resolves the tier for one review run. Precedence: a comment or API request
  * may raise the configured tier, a matching rule may raise it, and AUTO uses the
@@ -88,8 +96,17 @@ export function resolveTier(input: TierInput): TierDecision {
   // Tier rules only choose a tier; under a configured NONE they never turn a review on (TIER-10, TIER-22).
   const rule = effective === "NONE" ? undefined : firstMatchingRule(input.rules, facts);
   if (rule?.tier === "AUTO") {
-    effective = "AUTO";
-    reason = "rule";
+    // An AUTO rule only raises a set tier: it applies the size heuristic and keeps the higher of the two.
+    if (!isTier(effective)) {
+      effective = "AUTO";
+      reason = "rule";
+    } else {
+      const sized = autoResolvedTier(input);
+      if (tierRank[sized] > tierRank[effective]) {
+        effective = sized;
+        reason = "rule";
+      }
+    }
   } else if (rule) {
     const current = isTier(effective) ? effective : undefined;
     if (current === undefined || tierRank[rule.tier] > tierRank[current]) {
@@ -114,11 +131,7 @@ export function resolveTier(input: TierInput): TierDecision {
     if (request.tier !== "AUTO") reason = "request";
   }
 
-  if (effective === "AUTO") {
-    if (input.dryRun) return { tier: "BASE", reason: "auto" };
-    const tier = autoTier(facts);
-    return { tier: input.autoMaxTier === "PLUS" && tier === "APEX" ? "PLUS" : tier, reason: "auto" };
-  }
+  if (effective === "AUTO") return { tier: autoResolvedTier(input), reason: "auto" };
   if (effective === "NONE") return { tier: null, reason: "disabled" };
   return { tier: effective, reason };
 }

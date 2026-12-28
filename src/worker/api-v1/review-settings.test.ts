@@ -215,6 +215,31 @@ describe('review settings API', () => {
     expect(organizationReviewSettings()).toBeUndefined();
   });
 
+  it('TIER-13 clearing a repository defaultTier with an Auto cap inherits the organization AUTO tier', async () => {
+    saveOrganizationReviewSettings({ effort: 'AUTO' });
+    saveSettings({ owner: 'acme', repo: 'web', review: { effort: 'BASE' } });
+    const port = await serve();
+    const response = await call(port, 'PATCH', `/v1/review-settings?repositoryId=${encodeURIComponent(repoId)}`, {
+      headers: bearer(newSecret()),
+      body: '{"defaultTier":null,"autoMaxTier":"PLUS"}',
+    });
+    expect(response.status).toBe(200);
+    expect(response.json).toMatchObject({ level: 'REPOSITORY', settings: { defaultTier: 'AUTO', autoMaxTier: 'PLUS' } });
+    expect(settingsFor('acme', 'web').review).toEqual({ autoMaxTier: 'PLUS' });
+  });
+
+  it('TIER-13 an Auto cap is refused while the repository keeps a fixed tier', async () => {
+    saveOrganizationReviewSettings({ effort: 'AUTO' });
+    saveSettings({ owner: 'acme', repo: 'web', review: { effort: 'BASE' } });
+    const port = await serve();
+    const response = await call(port, 'PATCH', `/v1/review-settings?repositoryId=${encodeURIComponent(repoId)}`, {
+      headers: bearer(newSecret()),
+      body: '{"autoMaxTier":"PLUS"}',
+    });
+    expect(response.status).toBe(400);
+    expect(response.json.detail).toContain('defaultTier is BASE');
+  });
+
   it('API-47 PATCH rejects an empty patch', async () => {
     const port = await serve();
     const response = await call(port, 'PATCH', '/v1/review-settings', { headers: bearer(newSecret()), body: '{}' });

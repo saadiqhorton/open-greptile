@@ -62,6 +62,7 @@ async function ollama(response: object) {
   return {
     provider: { kind: "ollama" as const, model: "fixture", baseUrl: "http://127.0.0.1:" + address.port },
     input: () => JSON.parse(input),
+    rawInput: () => input,
   };
 }
 
@@ -215,6 +216,24 @@ describe("review regression fixtures", () => {
     expect(result.findings).toMatchObject([{ path: "after.ts", line: 5, side: "RIGHT" }]);
     expect(result.summary).toContain("2 model finding(s) lacked verified source citations.");
     expect(model.input().patches[0].diff).toContain("rename from before.ts");
+  });
+
+  it("verifies a removed-line finding on a renamed file against the renamed file's patch", async () => {
+    const repo = localHistory();
+    const lines = Array.from({ length: 12 }, (_, order) => "export const item" + order + " = " + order + ";");
+    repo.write("before.ts", lines.join("\n") + "\n");
+    const base = repo.commit("base");
+    repo.git("mv", "before.ts", "after.ts");
+    lines[4] = "export const item4 = 99;";
+    repo.write("after.ts", lines.join("\n") + "\n");
+    const head = repo.commit("rename and edit");
+    const removed = { path: "before.ts", line: 5, side: "LEFT", severity: "P1", title: "Removed value", body: "The old value was relied on.", evidence: "export const item4 = 4;", category: "logic", nitpick: false, suggestion: null, suggestionIsReplacement: null };
+    const model = await ollama({ summary: "Renamed constants and changed one value.", findings: [removed], diagram: null, draftTests: null });
+    await runReview({ repositoryPath: repo.directory, base, head, tier: "APEX", provider: model.provider });
+    // With APEX the verifier runs last, so its input carries the hunk it was given for the old path.
+    const verifierInput = model.rawInput();
+    expect(verifierInput).toContain("before.ts");
+    expect(verifierInput).toContain("item4 = 99");
   });
 
   it("sends an Anthropic-compatible strict schema", async () => {

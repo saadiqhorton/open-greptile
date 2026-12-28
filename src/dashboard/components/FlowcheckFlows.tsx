@@ -119,7 +119,7 @@ function messageOf(reason: unknown): string {
   return "Something went wrong. Try again.";
 }
 
-function FlowHistory({ journeyId, owner, repo }: { journeyId: string; owner: string; repo: string }) {
+function FlowHistory({ journeyId, owner, repo, refresh }: { journeyId: string; owner: string; repo: string; refresh: number }) {
   const [history, setHistory] = useState<JourneyHistoryView | null>(null);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -137,7 +137,7 @@ function FlowHistory({ journeyId, owner, repo }: { journeyId: string; owner: str
       (reason: unknown) => { if (active) setError(messageOf(reason)); },
     );
     return () => { active = false; };
-  }, [journeyId, attempt]);
+  }, [journeyId, attempt, refresh]);
 
   if (error) return (
     <div className="flowcheck-history">
@@ -266,6 +266,8 @@ export function FlowcheckFlows({
   const name = repo?.repo;
 
   const [version, setVersion] = useState(0);
+  // Bumped when an on-demand run ends, so an open Runs tab refetches its history.
+  const [historyVersion, setHistoryVersion] = useState(0);
   const [board, setBoard] = useState<Board | null>(null);
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -276,7 +278,10 @@ export function FlowcheckFlows({
   const [actionError, setActionError] = useState("");
   const [busyProposal, setBusyProposal] = useState<string | null>(null);
   const [closedFolders, setClosedFolders] = useState<ReadonlySet<string>>(new Set());
-  const onDemand = useOnDemandRun(owner ?? "", name ?? "", () => reload());
+  const onDemand = useOnDemandRun(owner ?? "", name ?? "", () => {
+    reload();
+    setHistoryVersion((value) => value + 1);
+  });
   const runBusy = onDemand.state.phase === "starting" || onDemand.state.phase === "running";
 
   useEffect(() => {
@@ -620,7 +625,7 @@ export function FlowcheckFlows({
         )}
         {tab === "runs" && (
           <div role="tabpanel" id={panelId("runs")} aria-labelledby={tabId("runs")} className="flowcheck-flow-view-panel">
-            <FlowHistory key={`${key}/${journey.id}`} journeyId={journey.id} owner={journey.owner} repo={journey.repo} />
+            <FlowHistory key={`${key}/${journey.id}`} journeyId={journey.id} owner={journey.owner} repo={journey.repo} refresh={historyVersion} />
           </div>
         )}
         {tab === "settings" && (
@@ -772,6 +777,7 @@ export function FlowcheckFlows({
         <h3 id={approvalId}>
           Waiting for approval <span className="flowcheck-count">{proposals.length}</span>
         </h3>
+        {actionError && <p className="message error-message" role="alert">{actionError}</p>}
         {proposals.length === 0 ? (
           <p className="flowcheck-quiet">Nothing is waiting.</p>
         ) : (
@@ -818,7 +824,6 @@ export function FlowcheckFlows({
           <section className="flowcheck-flows flowcheck-flows-pane" aria-labelledby={headingId}>
             <h2 id={headingId} className="sr-only">Flow</h2>
             {notice && <p className="message" role="status">{notice}</p>}
-            {actionError && <p className="message error-message" role="alert">{actionError}</p>}
             <div className="flowcheck-flows-detail">{detail}</div>
           </section>
         )}
@@ -833,7 +838,6 @@ export function FlowcheckFlows({
         Custom flows are matched against pull request changes in this repository. Flows proposed for approval wait here until someone approves or dismisses them.
       </p>
       {notice && <p className="message" role="status">{notice}</p>}
-      {actionError && <p className="message error-message" role="alert">{actionError}</p>}
       <div className="flowcheck-flows-body">
         {list}
         <div className="flowcheck-flows-detail">{detail}</div>

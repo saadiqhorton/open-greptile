@@ -1281,27 +1281,57 @@ export async function answerThread(job: Job, provider: Provider, signal: AbortSi
   }
 }
 
+/**
+ * True when Convex refused a rerun outright (409, or another 4xx), so the automatic trigger can go back.
+ * A timeout or 5xx leaves it unknown: the job may already be queued as the rerun.
+ */
+export function rerunRejected(error: unknown): boolean {
+  return error instanceof WorkerError && (error.code === 'job_changed' || (error.code === 'convex_request_failed' && !error.retry));
+}
+
 /** One commit on a pull request, with every path it touched (a rename contributes both names). Read-only. */
 export interface CommitFiles {
   sha: string;
-  /** The author date: a rebase rewrites the committer date of every commit, which would look like a fix. */
+  /** When the commit was last written (see `commitWrittenAt`), not when it was first authored. */
   authoredAt: number;
   files: string[];
+}
+
+/**
+ * The time a commit was last written. `git commit --amend` moves the committer date and keeps the author date,
+ * so an amended fix only shows up here. Falls back to the author date when the committer date is missing.
+ */
+export function commitWrittenAt(commit: { commit: { author?: { date?: string } | null; committer?: { date?: string } | null } }): number {
+  const committed = Date.parse(commit.commit.committer?.date ?? '');
+  return Number.isFinite(committed) ? committed : Date.parse(commit.commit.author?.date ?? '');
+}
+
+type DatedCommit = Parameters<typeof commitWrittenAt>[0];
+
+/**
+ * The commits newer than `sinceMs`. Every commit counts by its author date. The pull request's head commit also
+ * counts by its committer date, so a fix amended into the reviewed commit and force-pushed is seen. The other
+ * commits do not, because a rebase rewrites every committer date and would make unchanged commits look like fixes.
+ */
+export function commitsAfter<T extends DatedCommit>(commits: T[], sinceMs: number): { commit: T; at: number }[] {
+  return commits.flatMap((commit, index) => {
+    const authored = Date.parse(commit.commit.author?.date ?? '');
+    const head = index === commits.length - 1;
+    const at = head ? Math.max(Number.isFinite(authored) ? authored : -Infinity, commitWrittenAt(commit)) : authored;
+    return Number.isFinite(at) && at > sinceMs ? [{ commit, at }] : [];
+  });
 }
 
 /** The commits on a pull request made after `sinceMs`, each with the files it modified. Read-only: nothing is written to GitHub. */
 export async function pullRequestCommitFiles(job: Job, sinceMs: number): Promise<CommitFiles[]> {
   const { octokit } = await connection(job);
   const commits = await octokit.paginate(octokit.rest.pulls.listCommits, { ...params(job), per_page: 100 });
-  const later = commits.filter((commit) => {
-    const authoredAt = Date.parse(commit.commit.author?.date ?? '');
-    return Number.isFinite(authoredAt) && authoredAt > sinceMs;
-  });
+  const later = commitsAfter(commits, sinceMs);
   const result: CommitFiles[] = [];
-  for (const commit of later) {
+  for (const { commit, at } of later) {
     const { data } = await octokit.rest.repos.getCommit({ owner: job.owner, repo: job.repo, ref: commit.sha });
     const files = (data.files ?? []).flatMap((file) => (file.previous_filename ? [file.filename, file.previous_filename] : [file.filename]));
-    result.push({ sha: commit.sha, authoredAt: Date.parse(commit.commit.author?.date ?? ''), files });
+    result.push({ sha: commit.sha, authoredAt: at, files });
   }
   return result;
 }

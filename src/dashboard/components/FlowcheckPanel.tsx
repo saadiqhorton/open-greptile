@@ -355,6 +355,11 @@ export function FlowcheckPanel({ owner, repo, number, head, flowSelection, onFlo
     ? `Showing the newest run that tested this flow, from ${dateFormat.format(viewed.startedAt)}.`
     : undefined;
 
+  // The journey viewer shows the report's journeys only, so a scripted flow is listed here unless the report already covers its id.
+  const reportedIds = new Set((shown?.report?.journeys ?? []).map((journey) => journey.journeyId));
+  const scriptedFlows = flows.filter((flow) => !reportedIds.has(flow.flowId));
+  const testedElsewhere = tested.filter((flow) => !reportedIds.has(flow.id));
+
   const grouped = new Map<string, Artifact[]>();
   const other: Artifact[] = [];
   for (const artifact of artifacts) {
@@ -401,11 +406,11 @@ export function FlowcheckPanel({ owner, repo, number, head, flowSelection, onFlo
               {reasonHref(shown.reason) && <a href={reasonHref(shown.reason)}>{reasonAction(shown.reason)}</a>}
             </p>
           )}
-          {tested.length > 0 && !shown.report && (
+          {testedElsewhere.length > 0 && (
             <section className="flowcheck-tested" aria-labelledby="flowcheck-tested-heading">
               <h4 id="flowcheck-tested-heading">Flows tested for this pull request</h4>
               <ul className="flowcheck-run-list" aria-label="Flows tested for this pull request">
-                {tested.map((flow) => (
+                {testedElsewhere.map((flow) => (
                   <li key={flow.id} data-flow-id={flow.id}>
                     <button
                       className="flowcheck-run-select"
@@ -434,9 +439,9 @@ export function FlowcheckPanel({ owner, repo, number, head, flowSelection, onFlo
               note={newestNote}
             />
           )}
-          {!shown.report && flows.length > 0 && (
+          {scriptedFlows.length > 0 && (
             <ul className="flowcheck-flows">
-              {flows.map((flow) => {
+              {scriptedFlows.map((flow) => {
                 const failure = [...flow.attempts].reverse().find((attempt) => attempt.message)?.message;
                 const evidence = grouped.get(flow.flowId) ?? [];
                 return (

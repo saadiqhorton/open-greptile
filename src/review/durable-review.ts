@@ -48,14 +48,16 @@ export async function investigateChanges(input: {
   baseTree: Map<string, BlobEntry>;
   headTree: Map<string, BlobEntry>;
   rulesTree: Map<string, BlobEntry>;
+  /** Sensitive-path filter that already honors the CLI --include list. */
+  reviewablePath?: (path: string) => boolean;
 }) {
-  const { run, options, repository, base, head, policyRef, policy, changes, baseTree, headTree, rulesTree } = input;
+  const { run, options, repository, base, head, policyRef, policy, changes, baseTree, headTree, rulesTree, reviewablePath = sourceAllowed } = input;
   if (options.provider.kind !== "openai-compatible") {
     throw new ReviewEngineError("provider_response", "Pi Durable requires an OpenAI-compatible model");
   }
   const started = performance.now();
   const limits = limitsSchema.parse({ ...defaultLimits, ...run.limits });
-  const allowed = (path: string) => sourceAllowed(path) && policy.allowed(path);
+  const allowed = (path: string) => reviewablePath(path) && policy.allowed(path);
   const { inventory, patches, changed, blocked } = await collectDurableChanges({
     repository, base, head, changes, baseTree, headTree, allowed,
   });

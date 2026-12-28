@@ -126,6 +126,25 @@ describe('loginCommand', () => {
     expect(readCredentials().apiKey).toBe(key);
   });
 
+  it.each(['', '   '])('asks for the key at a terminal when OPENGREPTILE_API_KEY is blank (%j)', async (blank) => {
+    const fake = fakeFetch(() => whoamiResponse());
+    const made = makeContext({ env: { OPENGREPTILE_API_KEY: blank }, fetch: fake.fetch });
+    const asked: string[] = [];
+    const context: CliContext = {
+      ...made.context,
+      stdinIsTTY: true,
+      ask: async (question) => {
+        asked.push(question);
+        return key;
+      },
+    };
+    const code = await loginCommand(['--api-base-url', deployment], context);
+
+    expect(code).toBe(0);
+    expect(asked).toEqual(['API key: ']);
+    expect(fake.calls[0]!.headers.get('Authorization')).toBe(`Bearer ${key}`);
+  });
+
   it('prefers the --api-key flag over OPENGREPTILE_API_KEY', async () => {
     const fake = fakeFetch(() => whoamiResponse());
     const result = await run(loginCommand, ['--api-key', 'og_from_flag', '--api-base-url', deployment], {

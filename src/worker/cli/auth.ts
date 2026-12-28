@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -127,6 +128,27 @@ async function loadSavedState(configDir: string): Promise<Outcome<SavedState>> {
 }
 
 /**
+ * Deployments that saved settings.json or credentials.json already trust, read without throwing.
+ * Same sources as loadSavedState and chooseDeployment; a file that cannot be read adds no trust.
+ */
+export function trustedDeploymentUrls(configDir: string): string[] {
+  const trusted: string[] = [];
+  for (const file of [settingsFile, credentialsFile]) {
+    let raw: unknown;
+    try {
+      raw = JSON.parse(readFileSync(join(configDir, file), 'utf8'));
+    } catch {
+      continue;
+    }
+    if (typeof raw === 'object' && raw !== null && 'apiBaseUrl' in raw && typeof raw.apiBaseUrl === 'string') {
+      const url = normalizeBaseUrl(raw.apiBaseUrl);
+      if (url) trusted.push(url);
+    }
+  }
+  return trusted;
+}
+
+/**
  * The deployment to use. An OPENGREPTILE_API_BASE_URL override only counts when it names a deployment
  * already trusted through settings.json or the stored credentials; the variable alone cannot add trust.
  */
@@ -221,7 +243,9 @@ export const loginCommand: CliCommand = async (argv, context) => {
 
   // At a terminal the key is asked for when no flag, env var or stdin pipe supplies it (CLI-10). Piped stdin is read as before.
   const ask = context.stdinIsTTY === true ? context.ask : undefined;
-  const flagOrEnvKey = values['api-key'] ?? context.env.OPENGREPTILE_API_KEY;
+  // A blank or whitespace-only OPENGREPTILE_API_KEY counts as not supplied, so the terminal prompt still runs.
+  const envKey = context.env.OPENGREPTILE_API_KEY?.trim() || undefined;
+  const flagOrEnvKey = values['api-key'] ?? envKey;
   let rawKey: string | undefined;
   if (keyFromStdin) {
     rawKey = ask ? await ask('API key: ') : context.readStdin ? (await context.readStdin()).split(/\r?\n/)[0] : undefined;
