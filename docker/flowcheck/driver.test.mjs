@@ -50,6 +50,21 @@ beforeAll(async () => {
     : await chromium.launch({ args: ['--no-sandbox'] }).catch(() => null);
   if (browser) browserExecutablePath = requestedChromium;
   else browser = await chromium.launch({ args: ['--no-sandbox'] }).catch(() => null);
+  // The driver records every journey, which needs Playwright's own ffmpeg. A system Chromium alone
+  // can launch yet fail to open a recording context, so the probe opens one the same way.
+  if (browser) {
+    const probeDir = await mkdtemp(join(tmpdir(), 'flowcheck-driver-probe-'));
+    const context = await browser
+      .newContext({ recordVideo: { dir: probeDir, size: { width: 320, height: 240 } } })
+      .catch(() => null);
+    const page = await context?.newPage().catch(() => null);
+    await context?.close().catch(() => {});
+    await rm(probeDir, { recursive: true, force: true });
+    if (!page) {
+      await browser.close();
+      browser = null;
+    }
+  }
   browserAvailable = browser !== null;
   await browser?.close();
   server = createServer((req, res) => {
