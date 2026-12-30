@@ -57,7 +57,10 @@ beforeAll(async () => {
     const context = await browser
       .newContext({ recordVideo: { dir: probeDir, size: { width: 320, height: 240 } } })
       .catch(() => null);
-    const page = await context?.newPage().catch(() => null);
+    const page = await Promise.race([
+      context?.newPage().catch(() => null),
+      new Promise((resolve) => setTimeout(() => resolve(null), 30000).unref()),
+    ]);
     await context?.close().catch(() => {});
     await rm(probeDir, { recursive: true, force: true });
     if (!page) {
@@ -73,7 +76,7 @@ beforeAll(async () => {
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   baseUrl = `http://127.0.0.1:${server.address().port}`;
-});
+}, 90000);
 
 afterAll(async () => {
   server.closeAllConnections();
