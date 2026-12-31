@@ -130,7 +130,7 @@ interface Mark { status: FindingStatus; security: boolean }
 const markKey = (repository: string, number: number, path: string, title: string) => `${pullKey(repository, number)}|${path}|${title}`;
 
 /** Matches security wording in a finding title. Reviews emit logic, syntax or style, so the category alone never marks one. */
-const SECURITY_WORDING = /\b(secrets?|credentials?|passwords?|api[ -]?keys?|private keys?|(?:sql|command|code|html|ldap|xpath|template) injection|xss|cross-site (?:scripting|request)|csrf|ssrf|path traversal|directory traversal|remote code execution|rce|privilege escalation|auth(?:entication|orization)? bypass|vulnerab\w*|insecure deserialization|untrusted deserialization)\b|\btokens?\b.{0,60}\b(logs?|logged|logging|leak\w*|expos\w*|hard-?coded?|printed)\b|\b(logs?|logged|logging|leak\w*|expos\w*|hard-?coded?|printed)\b.{0,60}\btokens?\b/i;
+const SECURITY_WORDING = /\b(secrets?|credentials?|passwords?|api[ -]?keys?|private keys?|xss|cross-site (?:scripting|request)|csrf|ssrf|path traversal|directory traversal|remote code execution|rce|privilege escalation|auth(?:entication|orization)? bypass|vulnerab\w*)\b|(?<!\b(?:dependency|constructor|service|property|interface) )\binjections?\b|\b(?:untrusted|unsafe|insecure)\b.{0,40}\bdeserializ\w*|\bdeserializ\w*.{0,40}\b(?:untrusted|unsafe|insecure)\b|\btokens?\b.{0,60}\b(logs?|logged|logging|leak\w*|expos\w*|hard-?coded?|printed)\b|\b(logs?|logged|logging|leak\w*|expos\w*|hard-?coded?|printed)\b.{0,60}\btokens?\b/i;
 
 type SecurityTest = (category: string | null | undefined, title: string) => boolean;
 

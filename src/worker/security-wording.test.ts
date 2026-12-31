@@ -19,6 +19,8 @@ describe('security findings reviews tag as logic (SEC-10)', () => {
     expect(isSecurityFinding('logic', 'API key hard-coded in the client')).toBe(true);
     expect(isSecurityFinding('logic', 'SQL injection through the id parameter')).toBe(true);
     expect(isSecurityFinding('Security', 'Anything')).toBe(true);
+    expect(isSecurityFinding('logic', 'NoSQL injection in the user lookup')).toBe(true);
+    expect(isSecurityFinding('logic', 'Deserialization of untrusted data')).toBe(true);
   });
 
   it('SEC-10 leaves ordinary findings out', () => {
@@ -26,6 +28,7 @@ describe('security findings reviews tag as logic (SEC-10)', () => {
     expect(isSecurityFinding('style', 'Token count helper is misnamed')).toBe(false);
     expect(isSecurityFinding('style', 'Avoid dependency injection in route handlers')).toBe(false);
     expect(isSecurityFinding('logic', 'Avoid repeated deserialization in the loop')).toBe(false);
+    expect(isSecurityFinding('style', 'Constructor injection hides the dependency')).toBe(false);
     expect(isSecurityFinding('logic', 'Insecure deserialization of the uploaded file')).toBe(true);
   });
 
