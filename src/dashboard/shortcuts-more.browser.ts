@@ -2,9 +2,9 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { showInbox } from "./browser-helpers";
 
-// Parity rows UI-16, UI-27 and UI-29, pressed for real in demo mode.
-// demo-0 (billing #142) has two findings inside its diff and one outside it, and a five-file diff. demo-25 (billing #60)
-// has findings and an inbox. Both are read-only here: nothing is published or rerun.
+// Parity rows UI-16 and UI-29, pressed for real in demo mode.
+// demo-1 (web-console #88) has a finding anchored in its diff and a five-file diff. Other tests in the suite rerun
+// and publish demo-0, so these use demo-1, which nothing changes, and only read from it.
 
 async function openReviewRoute(page: Page, route: string, title: string) {
   await page.goto(route);
@@ -18,9 +18,9 @@ test.describe("shortcuts that act on the focused item", () => {
   });
 
   test("F copies the focused finding's fix prompt and shows the same confirmation as its button", async ({ page }) => {
-    await openReviewRoute(page, "/?review=demo-0", "Make payment reconciliation idempotent");
+    await openReviewRoute(page, "/?review=demo-1", "Preserve query state across navigation");
     await page.getByRole("tab", { name: /^Findings/ }).click();
-    const card = page.locator("#review-panel-demo-0 .finding-card").first();
+    const card = page.locator("#review-panel-demo-1 .finding-card").first();
     const title = await card.locator(".finding-title").textContent();
     await card.focus();
 
@@ -33,9 +33,9 @@ test.describe("shortcuts that act on the focused item", () => {
   });
 
   test("F copies the fix prompt of a finding anchored in the diff", async ({ page }) => {
-    await page.goto("/?review=demo-0&tab=diff");
+    await page.goto("/?review=demo-1&tab=diff");
     await showInbox(page);
-    const panel = page.locator("#diff-panel-demo-0");
+    const panel = page.locator("#diff-panel-demo-1");
     await expect(panel.locator(".diff-file").first()).toBeVisible({ timeout: 15_000 });
     const card = panel.locator(".diff-lines .finding-card").first();
     await expect(card).toBeVisible();
@@ -51,9 +51,9 @@ test.describe("shortcuts that act on the focused item", () => {
   test("Up and Down scroll the diff while focus is in it, and the file tree keeps its own arrows", async ({ page }) => {
     // A short window makes the five-file diff taller than the review pane, so there is something to scroll.
     await page.setViewportSize({ width: 1440, height: 480 });
-    await page.goto("/?review=demo-0&tab=diff");
+    await page.goto("/?review=demo-1&tab=diff");
     await showInbox(page);
-    const panel = page.locator("#diff-panel-demo-0");
+    const panel = page.locator("#diff-panel-demo-1");
     await expect(panel.locator(".diff-file").first()).toBeVisible({ timeout: 15_000 });
     const pane = page.locator(".review-pane");
     const scrollTop = () => pane.evaluate((node) => node.scrollTop);
