@@ -14,7 +14,8 @@ import { errorDetail, redact } from './redact.ts';
 const maxWebhookBytes = 1_048_576;
 const githubName = /^[A-Za-z0-9_.-]{1,100}$/;
 const validSha = /^[\da-f]{40}$/;
-const trustedAssociations = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+// Intake passes every association a repository can allow for chat replies; the repository policy then decides in answerThread, before any model work.
+const replyAssociations = new Set(['OWNER', 'MEMBER', 'COLLABORATOR', 'CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER', 'NONE']);
 const supportedActions = new Set(['opened', 'synchronize', 'reopened', 'ready_for_review']);
 
 type Projection = {
@@ -100,7 +101,7 @@ export function projectEvent(raw: unknown, allowedInstallationId: number, reply 
   const parentCommentId = comment?.in_reply_to_id;
   const association = comment?.author_association;
   if (!positiveInteger(commentId) || !positiveInteger(parentCommentId) ||
-    typeof association !== 'string' || !trustedAssociations.has(association) ||
+    typeof association !== 'string' || !replyAssociations.has(association) ||
     object(comment?.user)?.type !== 'User') return null;
   return { ...metadata, commentId, parentCommentId };
 }

@@ -129,6 +129,21 @@ interface Mark { status: FindingStatus; security: boolean }
 // The key must match between the finding states and the stored reviews, so it is named.
 const markKey = (repository: string, number: number, path: string, title: string) => `${pullKey(repository, number)}|${path}|${title}`;
 
+/** Matches security wording in a finding title. Reviews emit logic, syntax or style, so the category alone never marks one. */
+const SECURITY_WORDING = /\b(secrets?|credentials?|passwords?|api[ -]?keys?|private keys?|sql injection|command injection|injection|xss|cross-site|csrf|ssrf|path traversal|directory traversal|remote code execution|rce|privilege escalation|auth(?:entication|orization)? bypass|vulnerab\w*|insecure|unsanitized|unescaped|deserializ\w*)\b|\btokens?\b.{0,60}\b(logs?|logged|logging|leak\w*|expos\w*|hard-?coded?|printed)\b|\b(logs?|logged|logging|leak\w*|expos\w*|hard-?coded?|printed)\b.{0,60}\btokens?\b/i;
+
+type SecurityTest = (category: string | null | undefined, title: string) => boolean;
+
+/** The category alone marks a finding as security, which is what the analytics filter uses. */
+function categoryIsSecurity(category: string | null | undefined): boolean {
+  return category?.trim().toLowerCase() === 'security';
+}
+
+/** A finding is a security finding for the Security Overview when its category says so or its title reads like one. */
+export function isSecurityFinding(category: string | null | undefined, title: string): boolean {
+  return categoryIsSecurity(category) || SECURITY_WORDING.test(title);
+}
+
 interface FlatFinding {
   repository: string;
   number: number;
@@ -150,7 +165,7 @@ interface FlatFinding {
   category: string | null;
 }
 
-function findingsOf(job: Job, load: ReviewLoader, marks: Map<string, Mark>): FlatFinding[] {
+function findingsOf(job: Job, load: ReviewLoader, marks: Map<string, Mark>, dayOf: (time: number) => string = utcDay, isSecurity: SecurityTest = categoryIsSecurity): FlatFinding[] {
   const review = load(job);
   if (!review) return [];
   const repository = jobRepository(job);
@@ -170,9 +185,9 @@ function findingsOf(job: Job, load: ReviewLoader, marks: Map<string, Mark>): Fla
       title: finding.title,
       author: job.author ?? '',
       createdAt: new Date(job.createdAt).toISOString(),
-      day: utcDay(job.createdAt),
+      day: dayOf(job.createdAt),
       status: mark?.status ?? 'open',
-      security: mark?.security === true || (typeof category === 'string' && category.trim().toLowerCase() === 'security'),
+      security: mark?.security === true || isSecurity(typeof category === 'string' ? category : undefined, finding.title),
       pullRequest,
       pullRequestTitle: job.title ?? '',
       reviewId: job.id,
@@ -191,6 +206,8 @@ function findingsOf(job: Job, load: ReviewLoader, marks: Map<string, Mark>): Fla
 export function analyticsReport(jobs: Job[], query: Record<string, string | undefined>, now: Date = new Date(), load: ReviewLoader = storedReview): AnalyticsReport {
   const parsed: ParsedQuery = analyticsQuery.parse(query);
   const zone = parsed.timeZone ?? 'UTC';
+  // Every job lands on the calendar day it fell on in the requested zone, the same days the range endpoints name.
+  const dayOf = (time: number) => (zone === 'UTC' ? utcDay(time) : zonedDay(time, zone));
   const instantRange = parsed.startTime !== undefined && parsed.endTime !== undefined;
   const to = instantRange ? zonedDay(Date.parse(parsed.endTime!), zone) : parsed.to ?? utcDay(now.getTime());
   const from = instantRange ? zonedDay(Date.parse(parsed.startTime!), zone) : parsed.from ?? (parsed.all ? earliestDay(jobs, to) : utcDay(Date.parse(`${to}T00:00:00Z`) - 29 * DAY_MS));
@@ -201,7 +218,7 @@ export function analyticsReport(jobs: Job[], query: Record<string, string | unde
   const repositoryFilter = parsed.repository && new Set(parsed.repository.map((value) => value.trim().toLowerCase()));
   const authorFilter = parsed.author && new Set(parsed.author.map((value) => value.trim().toLowerCase()));
   const scoped = jobs.filter((job) => {
-    const date = utcDay(job.createdAt);
+    const date = dayOf(job.createdAt);
     if (date < from || date > to) return false;
     if (repositoryFilter && !repositoryFilter.has(jobRepository(job))) return false;
     if (authorFilter && !authorFilter.has((job.author ?? '').toLowerCase())) return false;
@@ -217,7 +234,7 @@ export function analyticsReport(jobs: Job[], query: Record<string, string | unde
   for (const job of scoped) {
     if (job.pullState !== 'closed' && job.pullState !== 'merged') continue;
     const key = pullKey(jobRepository(job), job.number);
-    if (!endedDay.has(key)) endedDay.set(key, utcDay(job.createdAt));
+    if (!endedDay.has(key)) endedDay.set(key, dayOf(job.createdAt));
   }
 
   const marks = new Map<string, Mark>();
@@ -238,7 +255,7 @@ export function analyticsReport(jobs: Job[], query: Record<string, string | unde
     for (const { row, repo, number, isAddressed } of states) {
       const mark = markKey(repo, number, row.path, row.title);
       // Rows arrive newest first, so the first one seen for a finding is its latest state.
-      if (!marks.has(mark)) marks.set(mark, { status: isAddressed ? 'addressed' : 'open', security: row.category?.trim().toLowerCase() === 'security' });
+      if (!marks.has(mark)) marks.set(mark, { status: isAddressed ? 'addressed' : 'open', security: categoryIsSecurity(row.category) });
 
       const endDate = endedDay.get(pullKey(repo, number));
       if (endDate === undefined) continue;
@@ -258,13 +275,13 @@ export function analyticsReport(jobs: Job[], query: Record<string, string | unde
   const keep = (finding: FlatFinding) => (parsed.severity === undefined || finding.severity === parsed.severity)
     && (parsed.status === undefined || finding.status === parsed.status)
     && (parsed.security === undefined || finding.security);
-  const perJob = reviewed.map((job) => ({ job, rows: findingsOf(job, load, marks).filter(keep) }));
+  const perJob = reviewed.map((job) => ({ job, rows: findingsOf(job, load, marks, dayOf).filter(keep) }));
   const findings = perJob
     .flatMap(({ rows }) => rows)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.repository.localeCompare(b.repository) || a.number - b.number || a.path.localeCompare(b.path) || a.line - b.line);
 
   const days = new Map(dates.map((date) => [date, { reviews: 0, findings: { P0: 0, P1: 0, P2: 0 } }]));
-  for (const job of reviewed) days.get(utcDay(job.createdAt))!.reviews++;
+  for (const job of reviewed) days.get(dayOf(job.createdAt))!.reviews++;
   for (const finding of findings) days.get(finding.day)!.findings[finding.severity]++;
 
   const repositories = new Map(scoped.map((job) => [jobRepository(job), { repository: jobRepository(job), reviews: 0, findings: 0 }]));
@@ -289,7 +306,7 @@ export function analyticsReport(jobs: Job[], query: Record<string, string | unde
   for (const { job, rows } of perJob) {
     const repository = jobRepository(job);
     const key = pullKey(repository, job.number);
-    const byPull = dayPulls.get(utcDay(job.createdAt))!;
+    const byPull = dayPulls.get(dayOf(job.createdAt))!;
     const today = byPull.get(key) ?? { reviews: 0, comments: 0 };
     today.reviews++;
     today.comments += rows.length;
@@ -308,7 +325,7 @@ export function analyticsReport(jobs: Job[], query: Record<string, string | unde
     if (job.status !== 'completed' || job.pullState !== 'merged') continue;
     if (repositoryFilter && !repositoryFilter.has(jobRepository(job))) continue;
     if (authorFilter && !authorFilter.has((job.author ?? '').toLowerCase())) continue;
-    const day = utcDay(job.mergedAt ?? job.createdAt);
+    const day = dayOf(job.mergedAt ?? job.createdAt);
     if (day < from || day > to) continue;
     mergedPulls.add(pullKey(jobRepository(job), job.number));
   }
@@ -416,13 +433,13 @@ export function securityOverviewReport(jobs: Job[], now: Date = new Date(), load
   for (const repository of new Set(openJobs.map(jobRepository))) {
     for (const { row, repo, number, isAddressed } of readStates(repository).states) {
       const mark = markKey(repo, number, row.path, row.title);
-      if (!marks.has(mark)) marks.set(mark, { status: isAddressed ? 'addressed' : 'open', security: row.category?.trim().toLowerCase() === 'security' });
+      if (!marks.has(mark)) marks.set(mark, { status: isAddressed ? 'addressed' : 'open', security: isSecurityFinding(row.category, row.title) });
     }
   }
 
   const occurrences = new Map<string, FlatFinding[]>();
   for (const job of openJobs) {
-    for (const row of findingsOf(job, load, marks)) {
+    for (const row of findingsOf(job, load, marks, utcDay, isSecurityFinding)) {
       if (!row.security || row.status !== 'open') continue;
       const key = markKey(row.repository, row.number, row.path, row.title);
       occurrences.set(key, [...(occurrences.get(key) ?? []), row]);

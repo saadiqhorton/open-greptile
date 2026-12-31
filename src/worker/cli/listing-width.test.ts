@@ -103,4 +103,15 @@ describe('listing relative times and widths (CLI-107)', () => {
     expect(fitRow('abcdefghijklmnop', { env: {}, configDir: '', stdout: () => undefined, stderr: () => undefined, fetch, isTTY: false, columns: 5 })).toBe('abcdefghijklmnop');
     expect(fitRow('abcdefghijklmnop', { env: {}, configDir: '', stdout: () => undefined, stderr: () => undefined, fetch, isTTY: true, columns: 5 })).toBe('abcd…');
   });
+
+  it('CLI-107 fitRow measures a tab as the move to the next eight-column stop', () => {
+    const tty = { env: {}, configDir: '', stdout: () => undefined, stderr: () => undefined, fetch, isTTY: true, columns: 20 };
+    // "ID" then a tab lands on column 8, so this row is 8 + 6 + 8 = 22 screen columns although it has 16 characters.
+    const fitted = fitRow('ID\tTITLE\tSTATUS', tty);
+    expect(fitted.endsWith('…')).toBe(true);
+    let column = 0;
+    for (const character of fitted) column = character === '\t' ? column + 8 - (column % 8) : column + 1;
+    expect(column).toBeLessThanOrEqual(20);
+    expect(fitRow('ID\tTITLE', tty)).toBe('ID\tTITLE');
+  });
 });
