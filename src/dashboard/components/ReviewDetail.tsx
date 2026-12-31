@@ -241,6 +241,11 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
     setFocusedFinding(index);
     setChatPrompt("");
   };
+  // Focus entering or leaving a finding card, in the list or anchored in the diff, says which card the keys act on.
+  const setCardActive = (index: number, active: boolean) => {
+    if (active) activeCard.current = index;
+    else if (activeCard.current === index) activeCard.current = undefined;
+  };
 
   useHotkeys((key) => {
     if (key === "h" || key === "l") {
@@ -352,7 +357,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
                   state={stateFor(finding)}
                   snippet={(() => { const file = diff?.files.find((entry) => entry.path === finding.path); return file ? snippetRows(file, finding) : undefined; })()}
                   language={languageForPath(finding.path)}
-                  onActive={(active) => { if (active) activeCard.current = index; else if (activeCard.current === index) activeCard.current = undefined; }}
+                  onActive={(active) => setCardActive(index, active)}
                   outside={index >= inlineCount}
                   onViewInDiff={() => openFinding(finding.path, finding.line)}
                   onAsk={() => { setChatPrompt(""); setFocusedFinding(index); setActiveTab("chat"); }}
@@ -375,6 +380,7 @@ export function ReviewDetail({ job, refresh, tab: activeTab, onTabChange: setAct
               onOpenFile={(nextFile, nextLine) => onOpenFinding(job.id, nextFile, nextLine)}
               onAsk={(index) => { setChatPrompt(""); setFocusedFinding(index); setActiveTab("chat"); }}
               onCopy={(finding) => void copyFixPrompt([finding])}
+              onActiveFinding={setCardActive}
             />}
           </section>
           <CodeTour

@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { currentPullLifecycle, invalidatePullRequestSummary, postQuestionAnswer } from './github.ts';
+import { currentPullLifecycle, invalidatePullRequestSummary, isHistoryRewrite, postQuestionAnswer } from './github.ts';
 import { cancelActiveReviewForPull, runKey } from './jobs.ts';
 import { projectIssueComment, type IssueCommentCommand } from './comment-command.ts';
 import { startFlowcheckForPull } from './flowcheck-hook.ts';
@@ -173,7 +173,7 @@ export async function receiveWebhook(input: {
   secret: string;
   allowedInstallationId: number;
   /** Records that a pull request event, not a person, asked for the review of this head. */
-  onReviewEvent?: (event: { owner: string; repo: string; number: number; head: string; trigger: 'open' | 'push' | 'draft' }) => void;
+  onReviewEvent?: (event: { owner: string; repo: string; number: number; head: string; trigger: 'open' | 'push' | 'rebase' | 'draft' }) => void;
   /** A pull request has closed or merged, so what was left on it can be learned from. */
   onPullClosed?: (pull: { installationId: number; owner: string; repo: string; number: number }) => void;
   /** Records the instructions a person gave with an @-mention (`@bot review this RFC`) for the head they were given on. */
@@ -246,12 +246,30 @@ export async function receiveWebhook(input: {
       invalidatePullRequestSummary(projection.owner, projection.repo, projection.number);
       input.onReviewEvent?.({
         owner: projection.owner, repo: projection.repo, number: projection.number, head: projection.head,
-        trigger: object(raw)?.action === 'synchronize' ? 'push' : 'open',
+        trigger: await pushTrigger(raw, projection, input.allowedInstallationId),
       });
     }
     await request('enqueue', projection);
   }
   return { status: 204 as const };
+}
+
+/**
+ * What a pull request event started the review as (TRIG-2): a synchronize whose `before` head is no longer an ancestor
+ * of `after` is a history rewrite (`rebase`); any other synchronize is a `push`; the rest are `open`.
+ */
+async function pushTrigger(raw: unknown, projection: Projection, installationId: number): Promise<'open' | 'push' | 'rebase'> {
+  const payload = object(raw);
+  if (payload?.action !== 'synchronize') return 'open';
+  const before = payload.before;
+  if (typeof before !== 'string' || !validSha.test(before) || before === projection.head) return 'push';
+  let rewrite = false;
+  try {
+    rewrite = await isHistoryRewrite(installationId, projection.owner, projection.repo, before, projection.head);
+  } catch {
+    // An unknown answer is treated as an ordinary push, the behaviour before rewrites were told apart.
+  }
+  return rewrite ? 'rebase' : 'push';
 }
 
 /**

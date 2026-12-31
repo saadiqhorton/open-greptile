@@ -175,6 +175,7 @@ export function view(rule: StoredRule, all: StoredRule[]) {
     parentId: rule.parentId,
     childCount: all.filter((child) => child.parentId === rule.id).length,
     openGreptileGenerated: rule.openGreptileGenerated === true,
+    evidence: rule.evidence ?? [],
     createdAt: rule.createdAt,
     updatedAt: rule.updatedAt,
   };
@@ -214,6 +215,7 @@ export function createRule(input: CreateBody, all: StoredRule[] = listStoredRule
     namespaceId: input.namespaceId ?? null,
     parentId,
     openGreptileGenerated: false,
+    evidence: [],
     createdAt: now,
     updatedAt: now,
   };

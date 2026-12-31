@@ -10,11 +10,22 @@ import { useHotkeys } from "../hotkeys";
 const STATUS_LABEL: Record<string, string> = { A: "Added", M: "Modified", D: "Deleted", R: "Renamed", C: "Copied" };
 const MAX_HIGHLIGHT_CHARS = 120_000;
 
+/** One arrow press moves the diff this far, about one text line. */
+const DIFF_SCROLL_STEP = 48;
+
 function statusLabel(status: string) {
   return STATUS_LABEL[status] ?? "Changed";
 }
 
-function FileSection({ file, findings, language, target, selected, reviewed, collapsed, onToggle, onAsk, onCopy, onOpenFile, onHover }: {
+/** The nearest ancestor that actually scrolls vertically: the review pane on the desktop layout, the page when stacked. */
+function verticalScroller(node: HTMLElement): HTMLElement | undefined {
+  for (let current: HTMLElement | null = node; current; current = current.parentElement) {
+    if (current.scrollHeight > current.clientHeight && /auto|scroll/.test(getComputedStyle(current).overflowY)) return current;
+  }
+  return undefined;
+}
+
+function FileSection({ file, findings, language, target, selected, reviewed, collapsed, onToggle, onAsk, onCopy, onActiveFinding, onOpenFile, onHover }: {
   file: ReviewDiffFile;
   findings: Finding[];
   language: string;
@@ -25,6 +36,8 @@ function FileSection({ file, findings, language, target, selected, reviewed, col
   onToggle: () => void;
   onAsk: (index: number) => void;
   onCopy: (finding: Finding) => void;
+  /** Focus entering or leaving an anchored finding card, so the F shortcut can act on it. */
+  onActiveFinding?: (index: number, active: boolean) => void;
   onOpenFile: (file: string, line?: number) => void;
   onHover: (path: string | undefined) => void;
 }) {
@@ -62,6 +75,7 @@ function FileSection({ file, findings, language, target, selected, reviewed, col
                       targeted={target?.findingIndex === findingIndex}
                       onAsk={() => onAsk(findingIndex)}
                       onCopy={() => onCopy(finding)}
+                      onActive={onActiveFinding ? (active) => onActiveFinding(findingIndex, active) : undefined}
                       onViewInDiff={() => onOpenFile(finding.path, finding.line)}
                     />
                   ))}
@@ -83,7 +97,7 @@ function FileSection({ file, findings, language, target, selected, reviewed, col
  * tour heading or a chat reference asks for; the viewer expands that file and
  * scrolls to the line or the finding on it (P1-04).
  */
-export function DiffViewer({ diff, findings, inlineCount, visible, target, onOpenFile, onAsk, onCopy }: {
+export function DiffViewer({ diff, findings, inlineCount, visible, target, onOpenFile, onAsk, onCopy, onActiveFinding }: {
   diff: ReviewDiff;
   findings: Finding[];
   inlineCount: number;
@@ -92,6 +106,7 @@ export function DiffViewer({ diff, findings, inlineCount, visible, target, onOpe
   onOpenFile: (file: string, line?: number) => void;
   onAsk: (index: number) => void;
   onCopy: (finding: Finding) => void;
+  onActiveFinding?: (index: number, active: boolean) => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const filePanel = usePanelWidth("changed-files");
@@ -193,8 +208,19 @@ export function DiffViewer({ diff, findings, inlineCount, visible, target, onOpe
     event.preventDefault();
   }
 
+  // Up and Down scroll the diff while focus is in its content; the changed-files tree keeps its own arrow keys.
+  function scrollDiff(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    if (event.target instanceof Element && event.target.closest("#diff-file-tree")) return;
+    const scroller = verticalScroller(event.currentTarget);
+    if (!scroller) return;
+    event.preventDefault();
+    scroller.scrollBy({ top: event.key === "ArrowDown" ? DIFF_SCROLL_STEP : -DIFF_SCROLL_STEP });
+  }
+
   return (
-    <div className="diff-viewer" ref={container}>
+    <div className="diff-viewer" ref={container} onKeyDown={scrollDiff}>
       <p className="diff-note">
         {diff.files.length} {diff.files.length === 1 ? "file" : "files"} in this diff
         {diff.skipped > 0 ? `, ${diff.skipped} changed ${diff.skipped === 1 ? "file" : "files"} outside the review limits of this diff view (reviewed; not shown here)` : ""}.
@@ -246,6 +272,7 @@ export function DiffViewer({ diff, findings, inlineCount, visible, target, onOpe
               onToggle={() => toggle(file)}
               onAsk={onAsk}
               onCopy={onCopy}
+              onActiveFinding={onActiveFinding}
               onOpenFile={onOpenFile}
             />
           ))}
@@ -264,6 +291,7 @@ export function DiffViewer({ diff, findings, inlineCount, visible, target, onOpe
                 outside={index >= inlineCount}
                 onAsk={() => onAsk(index)}
                 onCopy={() => onCopy(finding)}
+                onActive={onActiveFinding ? (active) => onActiveFinding(index, active) : undefined}
                 onViewInDiff={() => onOpenFile(finding.path, finding.line)}
               />
             ))}

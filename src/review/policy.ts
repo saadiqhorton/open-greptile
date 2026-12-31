@@ -66,6 +66,20 @@ const customContextSchema = z.object({
   other: z.array(z.object({ content: customContextText, scope: pathScopes.optional() })).max(64).optional(),
 });
 
+/** Every GitHub author_association a chat reply can be allowed for (UI-7). */
+export const chatAssociations = ["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "NONE"] as const;
+export const defaultChatPermission: readonly (typeof chatAssociations)[number][] = ["OWNER", "MEMBER", "COLLABORATOR"];
+
+export type AutoReviewEvent = "open" | "push" | "rebase";
+const autoReviewRank: Record<AutoReviewEvent, number> = { open: 1, push: 2, rebase: 3 };
+
+/** The events one settings layer lists: `autoReview`, else the legacy `triggerOnUpdates` (TRIG-24). */
+function listedAutoReview(settings: ReviewSettings): AutoReviewEvent[] | undefined {
+  if (settings.autoReview !== undefined) return settings.autoReview;
+  if (settings.triggerOnUpdates === undefined) return undefined;
+  return settings.triggerOnUpdates ? ["open", "push", "rebase"] : ["open"];
+}
+
 export const reviewSettingsSchema = z.object({
   ignorePatterns: z.string().max(10_000).optional(),
   /** OpenGreptile only: false reviews lockfiles, snapshots and generated files too. */
@@ -123,6 +137,12 @@ export const reviewSettingsSchema = z.object({
   // Which automatic triggers may start a review (TRIG-1): open, push (new commits), rebase (history
   // rewrite). Each implies the ones before it; [] never reviews automatically. Unset allows all three.
   autoReview: z.array(z.enum(["open", "push", "rebase"])).max(3).optional(),
+  // Legacy alias (TRIG-24): true allows every automatic trigger, false allows open only. `autoReview` wins when both are set.
+  triggerOnUpdates: z.boolean().optional(),
+  // CFG-11: AUTOMATIC skips automatically started reviews. A PR is skipped only when every config sets it.
+  skipReview: z.enum(["AUTOMATIC"]).optional(),
+  // UI-7: GitHub author associations that may get a chat reply. Unset keeps OWNER, MEMBER and COLLABORATOR.
+  chatPermission: z.array(z.enum(chatAssociations)).max(chatAssociations.length).optional(),
   // Which finding kinds may be posted, and how many nitpicks (P2-05). Unset keeps
   // every type and every nitpick, which is the behaviour before this ticket.
   commentTypes: z.array(z.enum(commentTypes)).min(1).max(3).optional(),
@@ -447,16 +467,56 @@ export class ReviewPolicy {
   }
 
   /**
-   * Whether an automatic trigger may start a review (TRIG-1). Unset allows every
-   * trigger; otherwise the widest configured trigger sets the level and each
-   * trigger below it is allowed too.
+   * Whether an automatic trigger may start a review (TRIG-1, TRIG-24, TRIG-2). Unset allows every trigger; otherwise the
+   * widest listed trigger sets the level and each trigger below it is allowed too. Every repository config that lists
+   * events is unioned (CFG-8); dashboard defaults count only when no config lists any. An explicit empty list pauses.
+   * `rebase` is a history-rewriting push (a force push or rebase), so it is allowed only when the list reaches it.
    */
-  autoReviewAllows(trigger: "open" | "push" | "rebase"): boolean {
-    const configured = this.rootSetting("autoReview");
-    if (configured === undefined) return true;
-    const rank = { open: 1, push: 2, rebase: 3 } as const;
-    const level = Math.max(0, ...configured.map((event) => rank[event]));
-    return rank[trigger] <= level;
+  autoReviewAllows(trigger: AutoReviewEvent): boolean {
+    const listed: AutoReviewEvent[][] = [];
+    for (const { settings } of this.configs.values()) {
+      const events = listedAutoReview(settings);
+      if (events !== undefined) listed.push(events);
+    }
+    if (!listed.length) {
+      for (const { settings } of [...this.defaultLayers].reverse()) {
+        const events = listedAutoReview(settings);
+        if (events !== undefined) {
+          listed.push(events);
+          break;
+        }
+      }
+    }
+    if (!listed.length) return true;
+    const level = Math.max(0, ...listed.flat().map((event) => autoReviewRank[event]));
+    return autoReviewRank[trigger] <= level;
+  }
+
+  /**
+   * Whether automatic reviews are skipped for a pull request (CFG-11): only when every repository config sets
+   * `skipReview` to AUTOMATIC. Dashboard defaults decide when the repository has no config.
+   */
+  skipsAutomaticReviews(): boolean {
+    const settings = this.configs.size
+      ? [...this.configs.values()].map((config) => config.settings)
+      : this.defaultLayers.map((layer) => layer.settings);
+    return settings.length > 0 && settings.every((layer) => layer.skipReview === "AUTOMATIC");
+  }
+
+  /** Whether a chat reply may go to someone with this GitHub author association (UI-7). */
+  chatAllowed(association: string): boolean {
+    const permitted = this.rootSetting("chatPermission") ?? defaultChatPermission;
+    return (permitted as readonly string[]).includes(association);
+  }
+
+  /**
+   * A boolean that any repository config may turn on (CFG-10): it is on when one config sets it true. Without a config
+   * that sets it, the dashboard defaults decide.
+   */
+  private anyConfigSetting(key: "postCleanSummary" | "statusCommentsEnabled"): boolean | undefined {
+    const values = [...this.configs.values()].map(({ settings }) => settings[key]).filter((value): value is boolean => value !== undefined);
+    if (!values.length) return this.rootSetting(key);
+    return values.some(Boolean);
   }
 
   /** Whether the review check run is published; unset keeps it on (OUT-22). */
@@ -466,12 +526,12 @@ export class ReviewPolicy {
 
   /** Whether a filtered pull request gets a status comment; unset keeps it off. */
   statusCommentsEnabled(): boolean {
-    return this.rootSetting("statusCommentsEnabled") === true;
+    return this.anyConfigSetting("statusCommentsEnabled") === true;
   }
 
   /** Whether a clean automatic review publishes its summary; unset keeps it quiet. */
   postCleanSummary(): boolean {
-    return this.rootSetting("postCleanSummary") === true;
+    return this.anyConfigSetting("postCleanSummary") === true;
   }
 
   /**

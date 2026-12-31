@@ -20,6 +20,13 @@ export type ScopeTerm = Condition | AndGroup | OrGroup;
 /** `{}` applies everywhere; otherwise one AND or OR group. */
 export type Scopes = Record<string, never> | ScopeTerm;
 
+/** One observation that supports a rule: a finding URL or a feedback entry, with when it was recorded. */
+export type RuleEvidence = {
+  kind: 'finding' | 'feedback';
+  url: string | null;
+  recordedAt: string;
+};
+
 export type StoredRule = {
   id: string;
   type: RuleType;
@@ -28,9 +35,10 @@ export type StoredRule = {
   scopes: Scopes;
   namespaceId: string | null;
   parentId: string | null;
-  /** True when OpenGreptile learned the rule; false when a person wrote it. */
   /** True for a rule OpenGreptile learned; absent reads as written by a person. */
   openGreptileGenerated?: boolean;
+  /** Observations behind the rule, empty when none were recorded. Absent in records written before the field existed. */
+  evidence?: RuleEvidence[];
   createdAt: string;
   updatedAt: string;
 };
@@ -57,7 +65,11 @@ function readRules(): StoredRule[] {
   // Tighten a file someone loosened by hand; it holds rule text an operator may not want shared.
   if ((statSync(path).mode & 0o077) !== 0) chmodSync(path, 0o600);
   // Records written before the flag existed were all person-written.
-  return (value.rules as StoredRule[]).map((rule) => ({ ...rule, openGreptileGenerated: rule.openGreptileGenerated === true }));
+  return (value.rules as StoredRule[]).map((rule) => ({
+    ...rule,
+    openGreptileGenerated: rule.openGreptileGenerated === true,
+    evidence: Array.isArray(rule.evidence) ? rule.evidence : [],
+  }));
 }
 
 function writeRules(rules: StoredRule[]) {

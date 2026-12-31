@@ -12,6 +12,7 @@ import { analyticsTools } from './mcp-tools/analytics.ts';
 import { findingTools } from './mcp-tools/findings.ts';
 import { pullRequestTools } from './mcp-tools/pull-requests.ts';
 import { commentTools } from './mcp-tools/comments.ts';
+import { reportTools } from './mcp-tools/reports.ts';
 import type { McpDeps } from './mcp-tools/types.ts';
 
 const deps: McpDeps = {
@@ -19,5 +20,5 @@ const deps: McpDeps = {
   jobs: async () => withPullDetails(await listJobs()),
 };
 
-const server = createMcpServer([...localTools({ listJobs, loadStoredReview: (job) => loadReview(runKey(job)) }), ...reviewTools(deps), ...catalogTools(deps), ...settingsTools(deps), ...analyticsTools(deps), ...findingTools(deps), ...pullRequestTools(deps), ...commentTools({ ...deps, commitFiles: pullRequestCommitFiles, fileChangedSince })]);
+const server = createMcpServer([...localTools({ listJobs, loadStoredReview: (job) => loadReview(runKey(job)) }), ...reviewTools(deps), ...catalogTools(deps), ...settingsTools(deps), ...analyticsTools(deps), ...findingTools(deps), ...pullRequestTools(deps), ...reportTools(deps), ...commentTools({ ...deps, commitFiles: pullRequestCommitFiles, fileChangedSince })]);
 await server.connect(new StdioServerTransport());

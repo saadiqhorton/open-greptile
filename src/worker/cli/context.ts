@@ -7,6 +7,8 @@ export interface CliContext {
   stderr: (text: string) => void;
   fetch: typeof fetch;
   isTTY: boolean;
+  /** Terminal width in columns when stdout is a terminal; listings cut rows to it (CLI-107). */
+  columns?: number | undefined;
   /** Whether stdin is a terminal; `isTTY` describes stdout. A prompt needs both. */
   stdinIsTTY?: boolean;
   /** Reads all of stdin; `login --api-key` uses it when no key value is given. Absent in tests that never pipe input. */

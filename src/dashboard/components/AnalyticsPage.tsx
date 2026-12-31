@@ -498,6 +498,47 @@ function PullRequestsPanel({ activity, repositories, metric, onMetric }: { activ
   );
 }
 
+/** Thumbs on review comments: upvote and downvote totals, the share of votes that were upvotes, and the most upvoted comments. */
+function ReactionsPanel({ reactions }: { reactions: AnalyticsReport["reactions"] }) {
+  const total = reactions.upvotes + reactions.downvotes;
+  const upShare = total === 0 ? 0 : (reactions.upvotes / total) * 100;
+  return (
+    <section className="analytics-panel" aria-labelledby="analytics-reactions-heading">
+      <div className="analytics-panel-head"><h2 id="analytics-reactions-heading">Comment reactions</h2></div>
+      <dl className="analytics-metrics">
+        <div className="analytics-metric"><dt>Upvotes</dt><dd>{reactions.upvotes}</dd></div>
+        <div className="analytics-metric"><dt>Downvotes</dt><dd>{reactions.downvotes}</dd></div>
+        <div className="analytics-metric"><dt>Upvote ratio</dt><dd>{reactions.ratio === null ? "No data" : `${Math.round(reactions.ratio * 100)}%`}</dd></div>
+      </dl>
+      {total === 0 ? <p className="subtle">No thumbs on review comments yet.</p> : (
+        <div className="analytics-reaction-bar" role="img" aria-label={`${reactions.upvotes} upvotes and ${reactions.downvotes} downvotes`}>
+          <span className="analytics-reaction-up" style={{ width: `${upShare}%` }} />
+          <span className="analytics-reaction-down" style={{ width: `${100 - upShare}%` }} />
+        </div>
+      )}
+      <div className="analytics-panel-head"><h3 id="analytics-leaderboard-heading">Most upvoted comments</h3></div>
+      {reactions.mostUpvoted.length === 0 ? <p className="subtle">No upvoted comments yet.</p> : (
+        <div className="analytics-table-scroll">
+          <table className="analytics-table">
+            <caption className="sr-only">Review comments ranked by upvotes</caption>
+            <thead><tr><th scope="col">Comment</th><th scope="col">File</th><th scope="col">Up</th><th scope="col">Down</th></tr></thead>
+            <tbody>
+              {reactions.mostUpvoted.map((row) => (
+                <tr key={row.url}>
+                  <td data-label="Comment">{row.title}</td>
+                  <td data-label="File"><span className="mono">{row.path}</span></td>
+                  <td data-label="Up">{row.up}</td>
+                  <td data-label="Down">{row.down}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function BugStats({ bugs }: { bugs: AnalyticsReport["bugs"] }) {
   const cards: Array<[string, number]> = [
     ["All bugs", bugs.length],
@@ -684,6 +725,8 @@ export function AnalyticsPage() {
                 <div className="analytics-panel-head"><h2 id="analytics-addressed-heading">Addressed rate over time</h2></div>
                 <AddressedChart days={report.addressedDays} average={report.summary.addressedRate} />
               </section>
+
+              <ReactionsPanel reactions={report.reactions} />
 
               <div className="analytics-rankings">
                 <section className="analytics-panel" aria-labelledby="analytics-repositories-heading">

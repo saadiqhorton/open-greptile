@@ -1,8 +1,8 @@
 import { z } from 'zod';
-import type { AnalyticsReport, BugRow, FindingStatus, PullRequestActivity } from './analytics-types.ts';
+import type { AnalyticsReport, BugRow, FindingStatus, PullRequestActivity, ReactionSummary, SecurityOverview, SecurityOverviewFinding } from './analytics-types.ts';
 import { normalizeSeverity, severities, type Severity } from '../review/severity.ts';
 import { listFeedbackVotes, listFindingStates, loadReview } from './store.ts';
-import { repoKey, type Job } from './types.ts';
+import { repoKey, type FindingStateRow, type Job } from './types.ts';
 import type { ReviewResult } from '../review/types.ts';
 
 const pullKey = (repository: string, number: number) => `${repository}#${number}`;
@@ -22,9 +22,34 @@ const filterText = z.string().refine((value) => value.trim().length > 0, 'Must n
 /** One or more names separated by commas, e.g. `acme/app,acme/tools`. GitHub names cannot contain commas. */
 const filterList = z.string().transform((value) => value.split(',')).pipe(z.array(filterText).min(1));
 
+/** An ISO 8601 instant with a Z or a numeric UTC offset, such as 2026-12-01T00:00:00Z or 2026-12-01T09:00:00+09:00. */
+const isoInstant = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/i;
+const MAX_TIME_SPAN = 365 * DAY_MS;
+
+/** The calendar year of an instant in a time zone, or NaN when the zone is not known. */
+function zonedYear(time: number, timeZone: string): number {
+  try {
+    const part = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric' }).formatToParts(new Date(time)).find((entry) => entry.type === 'year');
+    return part ? Number(part.value) : NaN;
+  } catch {
+    return NaN;
+  }
+}
+
+/** The calendar day (YYYY-MM-DD) of an instant in a time zone. */
+function zonedDay(time: number, timeZone: string): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(time));
+}
+
 const analyticsQuery = z.strictObject({
   from: z.string().refine(isCalendarDate, 'Must be a YYYY-MM-DD date').optional(),
   to: z.string().refine(isCalendarDate, 'Must be a YYYY-MM-DD date').optional(),
+  /** Start of the range as an instant. Must be given with endTime, and cannot be combined with from or to. */
+  startTime: z.string().regex(isoInstant, 'startTime must be an ISO 8601 instant with Z or a UTC offset, such as 2026-12-01T00:00:00Z').optional(),
+  /** End of the range as an instant. Must be given with startTime; the day it falls on is included. */
+  endTime: z.string().regex(isoInstant, 'endTime must be an ISO 8601 instant with Z or a UTC offset, such as 2026-12-31T23:59:59Z').optional(),
+  /** The IANA time zone that startTime and endTime are read in. Defaults to UTC. */
+  timeZone: z.string().optional(),
   /** `all=true` starts the range at the earliest job instead of the 30-day default. */
   all: z.literal('true').optional(),
   repository: filterList.optional(),
@@ -32,6 +57,33 @@ const analyticsQuery = z.strictObject({
   severity: z.enum(severities).optional(),
   status: z.enum(['open', 'addressed']).optional(),
   security: z.literal('true').optional(),
+}).superRefine((query, ctx) => {
+  const { startTime, endTime, timeZone } = query;
+  if ((startTime === undefined) !== (endTime === undefined)) {
+    ctx.addIssue({ code: 'custom', path: [startTime === undefined ? 'startTime' : 'endTime'], message: 'startTime and endTime must be given together' });
+    return;
+  }
+  if (startTime !== undefined && (query.from !== undefined || query.to !== undefined)) {
+    ctx.addIssue({ code: 'custom', path: ['startTime'], message: 'startTime and endTime cannot be combined with from or to' });
+    return;
+  }
+  const zone = timeZone ?? 'UTC';
+  if (timeZone !== undefined && Number.isNaN(zonedYear(0, zone))) {
+    ctx.addIssue({ code: 'custom', path: ['timeZone'], message: 'timeZone must be an IANA time zone name, such as Europe/London' });
+    return;
+  }
+  if (startTime === undefined || endTime === undefined) return;
+  const start = Date.parse(startTime);
+  const end = Date.parse(endTime);
+  if (!Number.isFinite(start)) ctx.addIssue({ code: 'custom', path: ['startTime'], message: 'startTime must be a real date and time' });
+  if (!Number.isFinite(end)) ctx.addIssue({ code: 'custom', path: ['endTime'], message: 'endTime must be a real date and time' });
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return;
+  if (start >= end) ctx.addIssue({ code: 'custom', path: ['startTime'], message: 'startTime must be before endTime' });
+  if (end - start > MAX_TIME_SPAN) ctx.addIssue({ code: 'custom', path: ['endTime'], message: 'the span from startTime to endTime must not exceed one year' });
+  for (const [key, time] of [['startTime', start], ['endTime', end]] as const) {
+    const year = zonedYear(time, zone);
+    if (year < 1000 || year > 9999) ctx.addIssue({ code: 'custom', path: [key], message: `${key} must fall in a four-digit year (1000 to 9999) in ${zone}` });
+  }
 });
 
 type ParsedQuery = z.infer<typeof analyticsQuery>;
@@ -40,6 +92,27 @@ type ParsedQuery = z.infer<typeof analyticsQuery>;
 export type ReviewLoader = (job: Job) => Pick<ReviewResult, 'findings' | 'outsideDiff'> | undefined;
 
 const storedReview: ReviewLoader = (job) => loadReview(reviewKey(job));
+
+export interface FeedbackVote { url: string; title: string; path: string; up: number; down: number }
+interface StoredState { row: FindingStateRow; repo: string; number: number; isAddressed: boolean }
+
+/**
+ * The stored thumbs and finding states of one repository. A finding state counts as addressed when a follow-up change
+ * resolved it or changed its line, or when a positive vote was cast on it.
+ */
+function readStates(repository: string): { votes: FeedbackVote[]; states: StoredState[] } {
+  const [owner = '', repo = ''] = repository.split('/');
+  const votes = listFeedbackVotes(owner, repo);
+  const liked = new Set(votes.filter((vote) => vote.up > vote.down).map((vote) => vote.url));
+  const states: StoredState[] = [];
+  for (const row of listFindingStates(repository)) {
+    const match = /github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/i.exec(row.url);
+    if (!match) continue;
+    const isAddressed = row.state === 'addressed' || row.state === 'outdated' || (row.state === 'open' && liked.has(row.url));
+    states.push({ row, repo: repoKey(match[1]!, match[2]!), number: Number(match[3]), isAddressed });
+  }
+  return { votes, states };
+}
 
 const utcDay = (value: number | string) => new Date(value).toISOString().slice(0, 10);
 
@@ -70,6 +143,11 @@ interface FlatFinding {
   security: boolean;
   pullRequest: string | null;
   pullRequestTitle: string;
+  /** The review the finding was posted in, and its position in that review, which names it for the Security Overview. */
+  reviewId: string;
+  id: string;
+  body: string;
+  category: string | null;
 }
 
 function findingsOf(job: Job, load: ReviewLoader, marks: Map<string, Mark>): FlatFinding[] {
@@ -78,9 +156,9 @@ function findingsOf(job: Job, load: ReviewLoader, marks: Map<string, Mark>): Fla
   const repository = jobRepository(job);
   const pullRequest = job.number > 0 ? `https://github.com/${job.owner}/${job.repo}/pull/${job.number}` : null;
   const rows: FlatFinding[] = [];
-  for (const finding of [...review.findings, ...review.outsideDiff]) {
+  [...review.findings, ...review.outsideDiff].forEach((finding, index) => {
     const severity = normalizeSeverity(finding.severity);
-    if (!severity) continue;
+    if (!severity) return;
     const mark = marks.get(markKey(repository, job.number, finding.path, finding.title));
     const category: unknown = 'category' in finding ? finding.category : undefined;
     rows.push({
@@ -97,8 +175,12 @@ function findingsOf(job: Job, load: ReviewLoader, marks: Map<string, Mark>): Fla
       security: mark?.security === true || (typeof category === 'string' && category.trim().toLowerCase() === 'security'),
       pullRequest,
       pullRequestTitle: job.title ?? '',
+      reviewId: job.id,
+      id: `${job.id}:${index}`,
+      body: finding.body,
+      category: typeof category === 'string' ? category : null,
     });
-  }
+  });
   return rows;
 }
 
@@ -108,8 +190,10 @@ function findingsOf(job: Job, load: ReviewLoader, marks: Map<string, Mark>): Fla
  */
 export function analyticsReport(jobs: Job[], query: Record<string, string | undefined>, now: Date = new Date(), load: ReviewLoader = storedReview): AnalyticsReport {
   const parsed: ParsedQuery = analyticsQuery.parse(query);
-  const to = parsed.to ?? utcDay(now.getTime());
-  const from = parsed.from ?? (parsed.all ? earliestDay(jobs, to) : utcDay(Date.parse(`${to}T00:00:00Z`) - 29 * DAY_MS));
+  const zone = parsed.timeZone ?? 'UTC';
+  const instantRange = parsed.startTime !== undefined && parsed.endTime !== undefined;
+  const to = instantRange ? zonedDay(Date.parse(parsed.endTime!), zone) : parsed.to ?? utcDay(now.getTime());
+  const from = instantRange ? zonedDay(Date.parse(parsed.startTime!), zone) : parsed.from ?? (parsed.all ? earliestDay(jobs, to) : utcDay(Date.parse(`${to}T00:00:00Z`) - 29 * DAY_MS));
   if (from > to) throw new RangeError('from must not be after to');
   // One bucket is built per day, so an unbounded range would allocate millions of them.
   if (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`) > 3660 * DAY_MS) throw new RangeError('the range must not exceed 10 years');
@@ -141,16 +225,17 @@ export function analyticsReport(jobs: Job[], query: Record<string, string | unde
   const addressedByRepo = new Map<string, { tracked: number; addressed: number }>();
   let tracked = 0;
   let addressed = 0;
+  // Thumbs on review comments are stored per comment without a date, so they are totals over the repositories in scope.
+  const reactionComments = new Map<string, FeedbackVote>();
+  const reactionTotals = { up: 0, down: 0 };
   for (const repository of new Set(scoped.map(jobRepository))) {
-    const [owner = '', repo = ''] = repository.split('/');
-    const liked = new Set(listFeedbackVotes(owner, repo).filter((vote) => vote.up > vote.down).map((vote) => vote.url));
-    for (const row of listFindingStates(repository)) {
-      // Addressed by a follow-up change (the thread was resolved, or its line changed) or by positive feedback.
-      const isAddressed = row.state === 'addressed' || row.state === 'outdated' || (row.state === 'open' && liked.has(row.url));
-      const match = /github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/i.exec(row.url);
-      if (!match) continue;
-      const repo = repoKey(match[1]!, match[2]!);
-      const number = Number(match[3]);
+    const { votes, states } = readStates(repository);
+    for (const vote of votes) {
+      reactionComments.set(vote.url, vote);
+      reactionTotals.up += vote.up;
+      reactionTotals.down += vote.down;
+    }
+    for (const { row, repo, number, isAddressed } of states) {
       const mark = markKey(repo, number, row.path, row.title);
       // Rows arrive newest first, so the first one seen for a finding is its latest state.
       if (!marks.has(mark)) marks.set(mark, { status: isAddressed ? 'addressed' : 'open', security: row.category?.trim().toLowerCase() === 'security' });
@@ -274,7 +359,31 @@ export function analyticsReport(jobs: Job[], query: Record<string, string | unde
     })),
     options: { repositories: optionRepositories, authors: optionAuthors },
     activity,
+    reactions: reactionSummary(reactionTotals, [...reactionComments.values()]),
   };
+}
+
+/** Thumbs on review comments: totals, the share of votes that were upvotes, and the most upvoted comments. */
+export function reactionSummary(totals: { up: number; down: number }, comments: FeedbackVote[]): ReactionSummary {
+  const votes = totals.up + totals.down;
+  return {
+    upvotes: totals.up,
+    downvotes: totals.down,
+    ratio: votes === 0 ? null : totals.up / votes,
+    mostUpvoted: comments
+      .filter((comment) => comment.up > 0)
+      .sort((a, b) => b.up - a.up || a.down - b.down || a.url.localeCompare(b.url))
+      .slice(0, 10)
+      .map(({ url, title, path, up, down }) => ({ url, title, path, up, down })),
+  };
+}
+
+/** The first problem in a rejected analytics query, naming the field it is about, for the 400 response. */
+export function invalidQueryMessage(error: z.ZodError): string {
+  return error.issues.map((issue) => {
+    const field = String(issue.path[0] ?? '');
+    return field && !issue.message.startsWith(field) ? `${field}: ${issue.message}` : issue.message;
+  }).join('; ');
 }
 
 const CSV_COLUMNS = ['repository', 'number', 'path', 'line', 'severity', 'title', 'author', 'createdAt'] as const;
@@ -292,3 +401,95 @@ export function analyticsCsv(report: AnalyticsReport): string {
   return [CSV_COLUMNS.join(','), ...rows].join('\n') + '\n';
 }
 
+
+const severityOrder: Severity[] = ['P0', 'P1', 'P2'];
+const rankOf = (severity: Severity) => severityOrder.indexOf(severity);
+const SECURITY_WINDOW_DAYS = 14;
+
+/**
+ * The Security Overview: open security findings on open pull requests. A finding counts once per pull request, path and
+ * title, under its newest review. A finding is new on the day it was first posted; the 14-day view counts those.
+ */
+export function securityOverviewReport(jobs: Job[], now: Date = new Date(), load: ReviewLoader = storedReview): SecurityOverview {
+  const openJobs = jobs.filter((job) => job.pullState !== 'closed' && job.pullState !== 'merged');
+  const marks = new Map<string, Mark>();
+  for (const repository of new Set(openJobs.map(jobRepository))) {
+    for (const { row, repo, number, isAddressed } of readStates(repository).states) {
+      const mark = markKey(repo, number, row.path, row.title);
+      if (!marks.has(mark)) marks.set(mark, { status: isAddressed ? 'addressed' : 'open', security: row.category?.trim().toLowerCase() === 'security' });
+    }
+  }
+
+  const occurrences = new Map<string, FlatFinding[]>();
+  for (const job of openJobs) {
+    for (const row of findingsOf(job, load, marks)) {
+      if (!row.security || row.status !== 'open') continue;
+      const key = markKey(row.repository, row.number, row.path, row.title);
+      occurrences.set(key, [...(occurrences.get(key) ?? []), row]);
+    }
+  }
+
+  const findings: SecurityOverviewFinding[] = [...occurrences.values()].map((group) => {
+    const sorted = [...group].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+    const first = sorted[0]!;
+    const latest = sorted[sorted.length - 1]!;
+    return {
+      id: latest.id,
+      repository: latest.repository,
+      number: latest.number,
+      pullRequest: latest.pullRequest,
+      pullRequestTitle: latest.pullRequestTitle,
+      path: latest.path,
+      line: latest.line,
+      severity: latest.severity,
+      title: latest.title,
+      body: latest.body,
+      category: latest.category,
+      author: latest.author,
+      firstSeenAt: first.createdAt,
+      reviewId: latest.reviewId,
+    };
+  }).sort((a, b) => rankOf(a.severity) - rankOf(b.severity) || b.firstSeenAt.localeCompare(a.firstSeenAt)
+    || a.repository.localeCompare(b.repository) || a.number - b.number || a.path.localeCompare(b.path) || a.line - b.line);
+
+  const severityCounts = severityOrder.map((severity) => {
+    const mine = findings.filter((finding) => finding.severity === severity);
+    return { severity, findings: mine.length, pullRequests: new Set(mine.map((finding) => pullKey(finding.repository, finding.number))).size };
+  });
+
+  const pulls = new Map<string, { repository: string; number: number; pullRequest: string | null; title: string; findings: number; worst: Severity }>();
+  for (const finding of findings) {
+    const key = pullKey(finding.repository, finding.number);
+    const pull = pulls.get(key) ?? { repository: finding.repository, number: finding.number, pullRequest: finding.pullRequest, title: '', findings: 0, worst: finding.severity };
+    pull.findings++;
+    if (rankOf(finding.severity) < rankOf(pull.worst)) pull.worst = finding.severity;
+    if (pull.title === '' && finding.pullRequestTitle) pull.title = finding.pullRequestTitle;
+    pulls.set(key, pull);
+  }
+
+  const repositories = new Map<string, number>();
+  for (const finding of findings) repositories.set(finding.repository, (repositories.get(finding.repository) ?? 0) + 1);
+
+  const windowDates: string[] = [];
+  for (let offset = SECURITY_WINDOW_DAYS - 1; offset >= 0; offset--) windowDates.push(utcDay(now.getTime() - offset * DAY_MS));
+  const newByDay = windowDates.map((date) => {
+    const counts = { P0: 0, P1: 0, P2: 0 };
+    for (const finding of findings) {
+      if (utcDay(finding.firstSeenAt) === date) counts[finding.severity]++;
+    }
+    return { date, ...counts };
+  });
+
+  return {
+    generatedAt: now.toISOString(),
+    severities: severityCounts,
+    findingCount: findings.length,
+    pullRequestCount: pulls.size,
+    repositories: [...repositories].map(([repository, count]) => ({ repository, findings: count }))
+      .sort((a, b) => b.findings - a.findings || a.repository.localeCompare(b.repository)),
+    pullRequests: [...pulls.values()].sort((a, b) => rankOf(a.worst) - rankOf(b.worst) || b.findings - a.findings
+      || a.repository.localeCompare(b.repository) || a.number - b.number),
+    newByDay,
+    findings,
+  };
+}

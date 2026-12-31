@@ -5,8 +5,11 @@ import { askForNextPage, nextPageCommand } from './paging.ts';
 import { formatReview, parseFormatFlags, type FormattableFinding, type FormattableReview } from './format.ts';
 import { readSettings, type SavedSettings } from './settings.ts';
 import { isSeverity } from '../../review/severity.ts';
+import { matchChoice } from './enum.ts';
+import { relativeAge } from './time.ts';
+import { fitRow } from './columns.ts';
 
-const reviewStatuses = ['PENDING', 'REVIEWING_FILES', 'GENERATING_SUMMARY', 'COMPLETED', 'FAILED', 'SKIPPED'];
+const reviewStatuses = ['PENDING', 'REVIEWING_FILES', 'GENERATING_SUMMARY', 'COMPLETED', 'FAILED', 'SKIPPED'] as const;
 const pageLimit = 100;
 
 type ReviewDetail = { id: string; status: string; owner: string; repo: string; number: number | null; head: string | null; result: { body: string; confidenceScore: number | null } | null; findings: Finding[] };
@@ -102,8 +105,9 @@ async function reviewList(argv: string[], context: CliContext, cursorOverride?: 
     cursor: { type: 'string' },
   });
   if (!parsed || parsed.positionals.length !== 0) return usage(context, 'usage: opengreptile review list [--status S] [--repository-id ID] [--cursor C] [--json]');
-  const status = parsed.values.status;
-  if (status !== undefined && !reviewStatuses.includes(status)) return usage(context, `--status must be one of ${reviewStatuses.join(', ')}.`);
+  // CLI-140: the status matches in any letter case and is sent in the server's uppercase form.
+  const status = parsed.values.status === undefined ? undefined : matchChoice(parsed.values.status, reviewStatuses);
+  if (parsed.values.status !== undefined && status === undefined) return usage(context, `--status must be one of ${reviewStatuses.join(', ')}.`);
 
   const repositoryId = parsed.values['repository-id'];
   let keep: (item: Review) => boolean = () => true;
@@ -132,9 +136,11 @@ async function reviewList(argv: string[], context: CliContext, cursorOverride?: 
     });
     return 0;
   }
-  context.stdout('ID\tSTATUS\tSCORE\tREPOSITORY\tHEAD\tCREATED\n');
+  // CLI-107: the created time reads as a relative age; a terminal cuts long rows, piped output does not.
+  const now = new Date();
+  context.stdout(`${fitRow('ID\tSTATUS\tSCORE\tREPOSITORY\tHEAD\tAGE', context)}\n`);
   for (const review of result.items) {
-    context.stdout(`${review.id}\t${review.status}\t${review.confidenceScore ?? '-'}\t${review.owner}/${review.repo}${review.number === null ? '' : `#${review.number}`}\t${review.head ?? '-'}\t${review.createdAt}\n`);
+    context.stdout(`${fitRow(`${review.id}\t${review.status}\t${review.confidenceScore ?? '-'}\t${review.owner}/${review.repo}${review.number === null ? '' : `#${review.number}`}\t${review.head ?? '-'}\t${relativeAge(review.createdAt, now)}`, context)}\n`);
   }
   if (result.nextCursor !== null) {
     // CLI-84: a terminal asks for the next page; piped output keeps the hint on stderr.
@@ -221,7 +227,7 @@ async function findingsList(argv: string[], context: CliContext, cursorOverride?
     return 0;
   }
   for (const finding of page.items) {
-    context.stdout(`${finding.severity ?? '-'}\t${finding.filePath}:${finding.lineStart ?? '-'}\t${finding.title}\n`);
+    context.stdout(`${fitRow(`${finding.severity ?? '-'}\t${finding.filePath}:${finding.lineStart ?? '-'}\t${finding.title}`, context)}\n`);
   }
   // CLI-84: a terminal is asked for the next page; piped output keeps the hint on stderr.
   if (page.nextCursor !== null && (await askForNextPage(context, 'findings', nextPageCommand('opengreptile findings list', argv), page.nextCursor))) {

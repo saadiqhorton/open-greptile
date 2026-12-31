@@ -10,6 +10,12 @@ export type FindingStatus = 'open' | 'addressed';
 export interface AnalyticsQuery {
   from?: string;
   to?: string;
+  /** Start of the range as an ISO 8601 instant. Must be given with endTime and cannot be combined with from or to. */
+  startTime?: string;
+  /** End of the range as an ISO 8601 instant. Must be given with startTime; the day it falls on is included. */
+  endTime?: string;
+  /** IANA time zone that startTime and endTime are read in. Defaults to UTC. */
+  timeZone?: string;
   repository?: string;
   author?: string;
   severity?: Severity;
@@ -65,4 +71,56 @@ export interface AnalyticsReport {
   options: { repositories: string[]; authors: string[] };
   /** Pull request activity for the PR Reviews charts. `mergedPullRequests` counts pull requests merged in the period, by merge time. */
   activity: PullRequestActivity;
+  /** Thumbs on review comments over the repositories in the report. Votes carry no date, so these are totals. */
+  reactions: ReactionSummary;
+}
+
+/** Thumbs on review comments: upvote and downvote totals, the share of votes that were upvotes, and the most upvoted comments. */
+export interface ReactionSummary {
+  upvotes: number;
+  downvotes: number;
+  /** Upvotes as a share of all votes, or null when no comment has been voted on. */
+  ratio: number | null;
+  /** Up to ten comments, most upvoted first. */
+  mostUpvoted: Array<{ url: string; title: string; path: string; up: number; down: number }>;
+}
+
+/** One open security finding, as the Security Overview lists it. */
+export interface SecurityOverviewFinding {
+  /** Stable within the worker: the review id and the finding's position in that review. */
+  id: string;
+  repository: string;
+  number: number;
+  pullRequest: string | null;
+  pullRequestTitle: string;
+  path: string;
+  line: number;
+  severity: Severity;
+  title: string;
+  /** The reviewer's explanation of the finding: why it was flagged. */
+  body: string;
+  /** The comment type the reviewer gave the finding, when it gave one. */
+  category: string | null;
+  author: string;
+  /** When the finding was first posted. */
+  firstSeenAt: string;
+  /** The review that shows the finding most recently, for the in-dashboard review link. */
+  reviewId: string;
+}
+
+/** Open security findings on open pull requests, with the counts the Security Overview shows. */
+export interface SecurityOverview {
+  generatedAt: string;
+  /** Open security findings by severity, and the open pull requests each severity touches. */
+  severities: Array<{ severity: Severity; findings: number; pullRequests: number }>;
+  findingCount: number;
+  pullRequestCount: number;
+  /** Repositories with the most open security findings first. */
+  repositories: Array<{ repository: string; findings: number }>;
+  /** Open pull requests with a security finding, worst severity first. */
+  pullRequests: Array<{ repository: string; number: number; pullRequest: string | null; title: string; findings: number; worst: Severity }>;
+  /** Open security findings first posted in the last 14 days, one entry per day, oldest first. */
+  newByDay: Array<{ date: string; P0: number; P1: number; P2: number }>;
+  /** Every open security finding, most severe first. */
+  findings: SecurityOverviewFinding[];
 }

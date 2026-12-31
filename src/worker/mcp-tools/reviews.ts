@@ -1,8 +1,10 @@
 import { z } from 'zod';
+import { distinctRepositories, repositoryIdFor } from '../api-v1/routes.ts';
 import { matchingState } from '../finding-match.ts';
 import { listFindingStates, loadReview, storedReviewIds, type StoredReviewId } from '../store.ts';
 import { repoKey, type FindingState, type FindingStateRow, type Job } from '../types.ts';
-import type { McpDeps, McpTool } from './types.ts';
+import { githubRemoteRepo } from './pull-requests.ts';
+import { McpToolError, type McpDeps, type McpTool } from './types.ts';
 
 // Same key as `runKey` in jobs.ts. Importing jobs.ts would load GitHub, flowcheck and the review
 // engine, so the format is copied here; keep the two in step.
@@ -14,12 +16,28 @@ const MAX_QUERY_LENGTH = 200;
 const DEFAULT_SEARCH_LIMIT = 10;
 const MAX_SEARCH_LIMIT = 50;
 
-/** The worker records jobs as `filtered` when a filter skipped them; that is what SKIPPED means here. */
-const STATUS_BY_FILTER = { COMPLETED: 'completed', FAILED: 'failed', SKIPPED: 'filtered' } as const;
-type ReviewStatusFilter = keyof typeof STATUS_BY_FILTER;
+/**
+ * The job statuses each review status covers. The worker records jobs as `filtered` when a filter skipped them,
+ * and has no separate summary step, so GENERATING_SUMMARY matches no job.
+ */
+const JOB_STATUSES_BY_FILTER = {
+  PENDING: ['queued', 'pending'],
+  REVIEWING_FILES: ['running'],
+  GENERATING_SUMMARY: [],
+  COMPLETED: ['completed'],
+  FAILED: ['failed'],
+  SKIPPED: ['filtered'],
+} as const;
+type ReviewStatusFilter = keyof typeof JOB_STATUSES_BY_FILTER;
 
 export function reviewTools(deps: McpDeps): McpTool[] {
   return [listCodeReviews(deps), searchOpengreptileComments(deps)];
+}
+
+/** The recorded state of a finding on one pull request, from that repository's finding states; null when none is recorded. */
+export function pullRequestFindingState(rows: FindingStateRow[], pullNumber: number, finding: { path: string; title: string; line: number }): FindingState | null {
+  const own = new RegExp(`/pull/${pullNumber}(?:[/?#]|$)|^pending:[^#]*#${pullNumber}:`, 'i');
+  return matchingState(rows.filter((row) => own.test(row.url)), finding)?.state ?? null;
 }
 
 /** Newest first; the id breaks ties so the order is stable across calls. */
@@ -30,19 +48,52 @@ function newestFirst(jobs: Job[]): Job[] {
 function listCodeReviews(deps: McpDeps): McpTool {
   return {
     name: 'list_code_reviews',
-    description: 'List this worker’s code review jobs, newest first, optionally filtered by status COMPLETED, FAILED or SKIPPED.',
+    description: 'List this worker’s code review jobs, newest first. Filters: status (COMPLETED, FAILED or SKIPPED); repositoryId or remoteUrl (github.com/owner/repo); mergeRequestKey, which needs repositoryId or remoteUrl. pageSize (default 20, max 100) and cursor paginate.',
     input: {
       status: z.enum(['COMPLETED', 'FAILED', 'SKIPPED']).optional(),
+      repositoryId: z.string().min(1).max(256).optional(),
+      remoteUrl: z.string().min(1).max(300).optional(),
+      mergeRequestKey: z.string().min(1).max(255).optional(),
       pageSize: z.number().int().min(1).max(MAX_PAGE_SIZE).default(DEFAULT_PAGE_SIZE),
+      cursor: z.string().regex(/^\d{1,9}$/).max(64).optional(),
     },
     readOnly: true,
     handler: async (args) => {
       const status = args.status as ReviewStatusFilter | undefined;
+      const repositoryId = args.repositoryId as string | undefined;
+      const remoteUrl = args.remoteUrl as string | undefined;
+      const mergeRequestKey = args.mergeRequestKey as string | undefined;
       const pageSize = (args.pageSize as number | undefined) ?? DEFAULT_PAGE_SIZE;
-      const wanted = status === undefined ? undefined : STATUS_BY_FILTER[status];
-      const jobs = newestFirst((await deps.jobs()).filter((job) => wanted === undefined || job.status === wanted));
+      const offset = Number((args.cursor as string | undefined) ?? '0');
+      if (repositoryId !== undefined && remoteUrl !== undefined) {
+        throw new McpToolError('bad_request', 'Pass repositoryId or remoteUrl, not both.');
+      }
+      if (mergeRequestKey !== undefined && repositoryId === undefined && remoteUrl === undefined) {
+        throw new McpToolError('bad_request', 'mergeRequestKey needs repositoryId or remoteUrl.');
+      }
+      if (remoteUrl !== undefined && githubRemoteRepo(remoteUrl) === undefined) {
+        throw new McpToolError('bad_request', 'remoteUrl must look like github.com/owner/repo.');
+      }
+
+      // A repositoryId that names no known repository matches no job, so the list is empty.
+      let wantedRepo: string | undefined = remoteUrl === undefined ? undefined : githubRemoteRepo(remoteUrl);
+      let unknownRepository = false;
+      if (repositoryId !== undefined) {
+        const entry = distinctRepositories(await deps.repositories()).find((candidate) => repositoryIdFor(candidate) === repositoryId);
+        if (entry) wantedRepo = repoKey(entry.owner, entry.repo);
+        else unknownRepository = true;
+      }
+
+      const statuses: readonly string[] | undefined = status === undefined ? undefined : JOB_STATUSES_BY_FILTER[status];
+      const jobs = newestFirst((await deps.jobs()).filter((job) => {
+        if (unknownRepository) return false;
+        if (statuses !== undefined && !statuses.includes(job.status)) return false;
+        if (wantedRepo !== undefined && repoKey(job.owner, job.repo) !== wantedRepo) return false;
+        return mergeRequestKey === undefined || String(job.number) === mergeRequestKey;
+      }));
       return {
-        reviews: jobs.slice(0, pageSize).map((job) => ({
+        nextCursor: offset + pageSize < jobs.length ? String(offset + pageSize) : null,
+        reviews: jobs.slice(offset, offset + pageSize).map((job) => ({
           id: job.id,
           status: job.status,
           owner: job.owner,
@@ -156,8 +207,7 @@ function searchOpengreptileComments(deps: McpDeps): McpTool {
         const key = repoKey(where.owner, where.repo);
         const rows = statesByRepo.get(key) ?? listFindingStates(key);
         statesByRepo.set(key, rows);
-        const own = new RegExp(`/pull/${where.number}(?:[/?#]|$)|^pending:[^#]*#${where.number}:`, 'i');
-        return matchingState(rows.filter((row) => own.test(row.url)), finding)?.state ?? null;
+        return pullRequestFindingState(rows, where.number, finding);
       };
       const candidates: Candidate[] = [];
       for (const target of targets) {

@@ -2,6 +2,7 @@ import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { apiGet, printJson } from './remote.ts';
 import { askForNextPage, nextPageCommand } from './paging.ts';
 import type { CliCommand, CliContext } from './context.ts';
+import { fitRow } from './columns.ts';
 
 type Repository = { id: string; owner: string; name: string; fullName: string; remoteUrl: string };
 
@@ -32,8 +33,9 @@ async function repositoriesList(argv: string[], context: CliContext, cursorOverr
     printJson(context, page);
     return 0;
   }
-  context.stdout('ID\tFULL NAME\tREMOTE URL\n');
-  for (const repository of page.items) context.stdout(`${repository.id}\t${repository.fullName}\t${repository.remoteUrl}\n`);
+  // CLI-107: a terminal cuts long rows to its width; piped output keeps every value.
+  context.stdout(`${fitRow('ID\tFULL NAME\tREMOTE URL', context)}\n`);
+  for (const repository of page.items) context.stdout(`${fitRow(`${repository.id}\t${repository.fullName}\t${repository.remoteUrl}`, context)}\n`);
   if (page.nextCursor !== null && (await askForNextPage(context, 'repositories', nextPageCommand('opengreptile settings repositories list', argv), page.nextCursor))) {
     return repositoriesList(argv, context, page.nextCursor);
   }

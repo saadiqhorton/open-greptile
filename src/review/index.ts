@@ -682,7 +682,7 @@ export function suggestionText(value: string | null | undefined) {
   return text.trim() ? text : undefined;
 }
 
-function trackedOverview(head: string, paths: string[]): string {
+export function trackedOverview(head: string, paths: string[]): string {
   const groups = new Map<string, { count: number; examples: string[] }>();
   const tests: string[] = [];
   const docs: string[] = [];
@@ -697,11 +697,50 @@ function trackedOverview(head: string, paths: string[]): string {
     if (docs.length < 12 && /\.mdx?$/i.test(path)) docs.push(path);
   }
   const directories = [...groups.entries()].sort((a, b) => b[1].count - a[1].count).slice(0, 18);
+  const fileMap = paths
+    .filter((path) => keyFilePattern.test(path))
+    .sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b))
+    .slice(0, 20);
+  const glossary = glossaryEntries(paths);
   return [
     "Repository map for commit " + head.slice(0, 12),
     "Tracked files: " + paths.length,
     ...directories.map(([name, group]) => name + " (" + group.count + "): " + group.examples.join(", ")),
     ...(tests.length ? ["Test paths: " + tests.join(", ")] : []),
     ...(docs.length ? ["Documentation paths: " + docs.join(", ")] : []),
+    ...(fileMap.length ? ["File map:", ...fileMap.map((path) => "- " + path)] : []),
+    ...(glossary.length ? ["Glossary:", ...glossary.map(([term, meaning]) => "- " + term + ": " + meaning)] : []),
   ].join("\n").slice(0, 6000);
+}
+
+/** Well-known manifests, configuration, entry points and instruction files, listed by path in the overview's file map. */
+const keyFilePattern = /(?:^|\/)(?:package\.json|tsconfig[^/]*\.json|vite\.config\.[^/]+|Dockerfile|docker-compose[^/]*\.ya?ml|Makefile|README\.md|ARCHITECTURE\.md|AGENTS\.md|CLAUDE\.md|index\.[cm]?[jt]sx?|main\.[cm]?[jt]sx?|server\.[cm]?[jt]sx?|app\.[cm]?[jt]sx?|cli\.[cm]?[jt]sx?|Cargo\.toml|go\.mod|pyproject\.toml|pom\.xml|build\.gradle[^/]*)$/i;
+
+/** Directory names with a plain meaning, in the order the glossary lists them. */
+const glossaryDirectories: Array<[string, string]> = [
+  ["src", "application source code"],
+  ["lib", "shared helpers and libraries"],
+  ["api", "HTTP API route handlers"],
+  ["routes", "HTTP route definitions"],
+  ["worker", "background job processing"],
+  ["review", "review pipeline logic"],
+  ["dashboard", "web dashboard UI"],
+  ["components", "reusable UI components"],
+  ["hooks", "React hooks"],
+  ["convex", "Convex backend functions and schema"],
+  ["migrations", "database schema migrations"],
+  ["scripts", "build, release and maintenance scripts"],
+  ["config", "configuration loading"],
+  ["utils", "small shared helper functions"],
+  ["tests", "automated tests"],
+  ["test", "automated tests"],
+  ["__tests__", "automated tests"],
+  ["docs", "documentation"],
+  ["examples", "example inputs or usage"],
+];
+
+/** The glossary terms whose directory name appears in the tracked paths, in a fixed order, at most twelve. */
+function glossaryEntries(paths: string[]): Array<[string, string]> {
+  const directoryNames = new Set(paths.flatMap((path) => path.split("/").slice(0, -1)));
+  return glossaryDirectories.filter(([term]) => directoryNames.has(term)).slice(0, 12);
 }
