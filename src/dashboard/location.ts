@@ -99,7 +99,7 @@ export function locationSearch(location: DashboardLocation): string {
     params.set("page", "flowcheck");
     params.set("tab", flowcheckTabs.includes(location.tab as FlowcheckTab) ? location.tab : "attention");
     if (location.repo && repositoryName.test(location.repo)) params.set("repo", location.repo);
-  } else if (location.page === "settings" || location.page === "setup" || location.page === "analytics" || location.page === "repositories") {
+  } else if (location.page === "settings" || location.page === "setup" || location.page === "analytics" || location.page === "security" || location.page === "repositories") {
     params.set("page", location.page);
   } else if (location.review) {
     params.set("review", location.review);

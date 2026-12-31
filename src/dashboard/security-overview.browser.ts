@@ -33,13 +33,13 @@ const fixture: SecurityOverview = {
       id: "review-auth:0", repository: "octo/app", number: 12, pullRequest: "https://github.com/octo/app/pull/12", pullRequestTitle: "Log the login flow",
       path: "src/auth.ts", line: 40, severity: "P0", title: "Token leaks into logs",
       body: "The login path writes the bearer token to the request log before it is redacted.", category: "security", author: "ada",
-      firstSeenAt: "2026-12-30T10:00:00.000Z", reviewId: "review-auth",
+      firstSeenAt: "2026-12-30T10:00:00.000Z", reviewId: "demo-1",
     },
     {
       id: "review-search:1", repository: "octo/api", number: 7, pullRequest: "https://github.com/octo/api/pull/7", pullRequestTitle: "Add the search route",
       path: "src/routes.ts", line: 3, severity: "P1", title: "Query string is concatenated into SQL",
       body: "The search term is joined into the SQL text instead of being bound as a parameter.", category: "security", author: "lin",
-      firstSeenAt: "2026-12-28T09:00:00.000Z", reviewId: "review-search",
+      firstSeenAt: "2026-12-28T09:00:00.000Z", reviewId: "demo-2",
     },
   ],
 };
@@ -78,6 +78,6 @@ test("selecting a finding explains why it was flagged and opens its review in th
   await expect(detail.getByRole("region", { name: "Why it was flagged" })).toContainText("bound as a parameter");
 
   await detail.getByRole("link", { name: "Open pull request review" }).click();
-  await expect(page).toHaveURL(/review=review-search/);
+  await expect(page).toHaveURL(/review=demo-2/);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Review inbox");
 });

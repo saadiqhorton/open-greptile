@@ -18,7 +18,7 @@ test.describe("shortcuts that act on the focused item", () => {
   });
 
   test("F copies the focused finding's fix prompt and shows the same confirmation as its button", async ({ page }) => {
-    await openReviewRoute(page, "/?review=demo-0", "A retried order can be charged twice");
+    await openReviewRoute(page, "/?review=demo-0", "Make payment reconciliation idempotent");
     await page.getByRole("tab", { name: /^Findings/ }).click();
     const card = page.locator("#review-panel-demo-0 .finding-card").first();
     const title = await card.locator(".finding-title").textContent();
@@ -46,29 +46,6 @@ test.describe("shortcuts that act on the focused item", () => {
 
     await expect(page.locator(".review-detail .success-message")).toHaveText("Fix prompt copied.");
     expect(await page.evaluate(() => navigator.clipboard.readText())).toContain(title ?? "");
-  });
-
-  test("Space selects and deselects the focused pull request row, and Enter still opens it", async ({ page }) => {
-    await openReviewRoute(page, "/?review=demo-25", "Retry ledger sync after a lock timeout");
-    const row = page.locator(".inbox-row").first();
-    const check = row.locator(".row-check");
-    const main = row.locator(".inbox-row-main");
-    await expect(check).not.toBeChecked();
-
-    await main.focus();
-    await page.keyboard.press(" ");
-
-    await expect(check).toBeChecked();
-    await expect(row).toHaveAttribute("data-checked", "true");
-    await expect(main).toBeFocused();
-
-    await page.keyboard.press(" ");
-    await expect(check).not.toBeChecked();
-    await expect(row).toHaveAttribute("data-checked", "false");
-
-    await page.keyboard.press("Enter");
-    await expect(main).toHaveAttribute("aria-pressed", "true");
-    await expect(check).not.toBeChecked();
   });
 
   test("Up and Down scroll the diff while focus is in it, and the file tree keeps its own arrows", async ({ page }) => {

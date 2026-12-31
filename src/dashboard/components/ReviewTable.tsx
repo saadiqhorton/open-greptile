@@ -146,14 +146,6 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, flowSe
       setPullFilter((current) => (current === "open" ? "closed" : "open"));
       return true;
     }
-    // Space on a focused PR row selects or deselects that PR; Enter still opens it (the row button's own click).
-    if (key === " ") {
-      const focused = document.activeElement;
-      const id = focused instanceof HTMLElement && focused.classList.contains("inbox-row-main") ? focused.closest<HTMLElement>(".inbox-row")?.dataset.jobId : undefined;
-      if (!id) return;
-      if (!busy) toggleChecked(id);
-      return true;
-    }
   }, jobs.length > 0);
 
   const filtered = query.trim() !== "" || filter !== "all";
@@ -273,9 +265,9 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, flowSe
             const pullStateLabel = pullState === "merged" ? "Merged" : pullState === "closed" ? "Closed" : "Open";
             // The filter that skipped a pull request belongs on its row (P2-03).
             const byline = [job.author, job.changedFiles === undefined ? "" : `${job.changedFiles} ${job.changedFiles === 1 ? "file" : "files"}`, job.reviewId ? "Published" : "", job.filterReason ? `reason: ${job.filterReason}` : ""].filter(Boolean).join(" · ");
-            return <article className="inbox-row" data-selected={isSelected} data-checked={checked.has(job.id)} data-job-id={job.id} key={job.id} role="listitem">
+            return <article className="inbox-row" data-selected={isSelected} data-job-id={job.id} key={job.id} role="listitem">
               <input className="row-check" type="checkbox" disabled={busy} aria-label={`Select ${job.owner}/${job.repo} #${job.number}`} checked={checked.has(job.id)} onChange={() => toggleChecked(job.id)} />
-              <button className="inbox-row-main" type="button" aria-pressed={isSelected} aria-label={`${job.title ?? job.head.slice(0, 7)}, ${job.owner}/${job.repo} #${job.number}${job.author ? `, ${job.author}` : ""}, ${pullStateLabel}, ${outcome.label}${job.filterReason ? `, ${job.filterReason}` : ""}`} onClick={() => { if (!isSelected) choose(job.id); else setListOpen(false); }} onKeyUp={(event) => { if (event.key === " ") event.preventDefault(); }}>
+              <button className="inbox-row-main" type="button" aria-pressed={isSelected} aria-label={`${job.title ?? job.head.slice(0, 7)}, ${job.owner}/${job.repo} #${job.number}${job.author ? `, ${job.author}` : ""}, ${pullStateLabel}, ${outcome.label}${job.filterReason ? `, ${job.filterReason}` : ""}`} onClick={() => { if (!isSelected) choose(job.id); else setListOpen(false); }}>
                 <span className="inbox-row-title">{job.title ?? job.head.slice(0, 7)}</span>
                 <span className="inbox-row-meta"><span className="inbox-row-top"><strong title={`${job.owner}/${job.repo}`}><span className="sr-only">{job.owner}/</span>{job.repo}</strong><span className="inbox-pr-number">#{job.number}</span></span>{byline && <span className="inbox-row-byline">· {byline}</span>}</span>
                 <span className="inbox-status" data-tone={outcome.tone}>{outcome.label}<small><span className="inbox-pr-state" data-state={pullState}>{pullStateLabel}</span><time dateTime={new Date(job.createdAt).toISOString()}>{shortTime(job.createdAt)}</time></small></span>
