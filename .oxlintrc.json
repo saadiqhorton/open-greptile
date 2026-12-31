@@ -1,6 +1,7 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["react"],
+  "jsPlugins": ["./scripts/sqlite-lint.mjs"],
   "categories": {
     "correctness": "off",
     "suspicious": "off",
@@ -11,6 +12,13 @@
     "nursery": "off"
   },
   "rules": {
-    "react/exhaustive-deps": "error"
-  }
+    "react/exhaustive-deps": "error",
+    "sqlite/insert-columns": "error"
+  },
+  "overrides": [
+    {
+      "files": ["**/*.test.ts"],
+      "rules": { "sqlite/insert-columns": "off" }
+    }
+  ]
 }
