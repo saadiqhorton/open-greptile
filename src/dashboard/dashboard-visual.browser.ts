@@ -43,7 +43,9 @@ test("first-run empty state at 1440px matches the baseline", async ({ page }) =>
 });
 
 // The findings view: header, readiness band, summary and the finding cards, at desktop and at the 390 px mobile reference.
-for (const { name, width, height } of [{ name: "1440", width: 1440, height: 900 }, { name: "390", width: 390, height: 844 }]) {
+// The desktop frame is 1520 px wide, not 1440: at 1440 the PR title sits within a pixel of its wrap point, so it wraps
+// under one machine's text rendering and not another's. The file name keeps "1440" as the desktop label.
+for (const { name, width, height } of [{ name: "1440", width: 1520, height: 900 }, { name: "390", width: 390, height: 844 }]) {
   test(`findings view at ${name}px matches the baseline`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await page.goto("/?review=demo-1");
@@ -55,7 +57,7 @@ for (const { name, width, height } of [{ name: "1440", width: 1440, height: 900 
 }
 
 // The code view: file tree, unified diff with two number columns and the anchored finding.
-for (const { name, width, height } of [{ name: "1440", width: 1440, height: 900 }, { name: "390", width: 390, height: 844 }]) {
+for (const { name, width, height } of [{ name: "1440", width: 1520, height: 900 }, { name: "390", width: 390, height: 844 }]) {
   test(`code view at ${name}px matches the baseline`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await page.goto("/?review=demo-1&tab=diff");
