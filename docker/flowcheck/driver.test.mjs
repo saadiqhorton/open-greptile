@@ -51,19 +51,29 @@ beforeAll(async () => {
   if (browser) browserExecutablePath = requestedChromium;
   else browser = await chromium.launch({ args: ['--no-sandbox'] }).catch(() => null);
   // The driver records every journey, which needs Playwright's own ffmpeg. A system Chromium alone
-  // can launch yet fail to open a recording context, so the probe opens one the same way.
+  // can launch yet fail to open a recording page, so the probe opens one the same way. Only that
+  // failure means "cannot record"; a probe that hangs is a real fault and fails the suite.
   if (browser) {
     const probeDir = await mkdtemp(join(tmpdir(), 'flowcheck-driver-probe-'));
-    const context = await browser
-      .newContext({ recordVideo: { dir: probeDir, size: { width: 320, height: 240 } } })
-      .catch(() => null);
-    const page = await Promise.race([
-      context?.newPage().catch(() => null),
-      new Promise((resolve) => setTimeout(() => resolve(null), 30000).unref()),
-    ]);
-    await context?.close().catch(() => {});
-    await rm(probeDir, { recursive: true, force: true });
-    if (!page) {
+    let timer;
+    const hung = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('The browser did not open a recording page within 60 seconds.')), 60000);
+    });
+    let recordingWorks = false;
+    try {
+      const context = await browser.newContext({ recordVideo: { dir: probeDir, size: { width: 320, height: 240 } } });
+      try {
+        await Promise.race([context.newPage().then(() => { recordingWorks = true; }, () => {}), hung]);
+      } finally {
+        await context.close().catch(() => {});
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith('The browser did not open')) throw error;
+    } finally {
+      clearTimeout(timer);
+      await rm(probeDir, { recursive: true, force: true });
+    }
+    if (!recordingWorks) {
       await browser.close();
       browser = null;
     }
@@ -76,7 +86,7 @@ beforeAll(async () => {
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   baseUrl = `http://127.0.0.1:${server.address().port}`;
-}, 90000);
+}, 120000);
 
 afterAll(async () => {
   server.closeAllConnections();
