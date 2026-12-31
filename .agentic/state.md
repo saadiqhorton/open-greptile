@@ -4,7 +4,7 @@ This is the ledger for agents working across chat sessions. Read it first, then 
 
 ## Project
 
-- Brief: Open Greptile is a self-hosted GitHub PR reviewer. It has a Node worker and a Convex job coordinator, and it keeps metadata only in Convex. See [README.md](../README.md).
+- Brief: OpenGreptile is a self-hosted GitHub PR reviewer. It has a Node worker and a Convex job coordinator, and it keeps metadata only in Convex. See [README.md](../README.md).
 - Specs: `.agentic/spec/` (`00-overview.md`, `06-ui-design.md`, `07-architecture.md`, `08-milestones.md`)
 - Design spec: `.agentic/spec/06-ui-design.md` (Observed from the shipped UI on 2026-11-29; read it before any frontend ticket)
 - Reference images: none
@@ -18,6 +18,66 @@ This is the ledger for agents working across chat sessions. Read it first, then 
 
 **Active phase:** `phases/02-feature-parity`
 
+### Parity goal run (started 2026-12-25)
+
+Goal: match the publicly documented reference behavior, starting with Flowcheck. Branch: `feat/greptile-parity`. Matrix: `.agentic/spec/parity-matrix.md`, checked by `node scripts/check-parity-matrix.mjs`. Caps: 40 waves for the run, 3 attempts per row. User changed orchestration on 2026-12-25 after Claude's usage limit: Sol orchestrates Luna and DeepSeek V4.1 Flash workers. Product identifiers use OpenGreptile and Flowcheck only; configuration is `.opengreptile/` or `.opengreptile.json`, without old-name fallback.
+
+Owner decision 2026-12-25: OpenGreptile is free and MIT-licensed open source. Billing, credits, subscriptions, seats, payment UI and paid-feature entitlement are out of scope. Review-depth/workload settings remain functional controls. Independent hosting and model-provider costs are not OpenGreptile billing.
+
+| Wave | Agents | Purpose | Result |
+| --- | --- | --- | --- |
+| 1 | 14 docs + 4 code (Haiku 5.5) | Inventory Greptile's docs and the current code | 1,275 documented items |
+| 2 | 32 (Haiku 5.5) | Map seven areas to code | done |
+| 3 | 45 (Haiku 5.5) | Map the other seven areas | done; 97 wrong exclusions overturned |
+| 4 | 16 tagging + 36 merging (Haiku 5.5) | Merge duplicates into matrix rows | 917 rows: 861 todo, 14 pass, 42 excluded |
+| 5 | 12 Haiku 5.5 + 3 Sonnet 5.6, in two launches | Flowcheck modules and the .opengreptile/ config cutover | in progress |
+| 6 | 7 Haiku 5.5 + 1 Sonnet 5.6 | Flowcheck routes and dashboard pages | in progress |
+| 7 | 1 Haiku 5.5 + 2 Sonnet 5.6 | Flowcheck orchestration, build service, run viewer | in progress |
+| 8 | Claude workers, interrupted by usage limit | Dashboard wiring and remaining-area planning | incomplete; no commit |
+| 9 | Luna + DeepSeek V4.1 Flash recovery and corrective workers | Recover orchestration, driver, snapshots, forms/navigation; reconcile free-product matrix; build live progress artifact | required gate passed: typecheck, lint, 114 files / 1,602 tests, build; real Docker/browser journey smoke passed; dashboard forms still await HTTP integration |
+| 10 | 4 implementation workers + 2 read-only reviewers (Luna + DeepSeek) | Shared runtime service, atomic simulations, publication, preview/comment triggers; parent HTTP composition | required gate passed: 115 files / 1,634 tests; real HTTP/Docker/browser smoke passed; independent review identified publication corrections |
+| 11 | DeepSeek corrective workers and parent verification | Recording byte ranges, planner context, naming and evidence reconciliation | required gate passed: 116 files / 1,647 tests; real video seeking passed; matrix now 835 todo, 38 pass, 44 excluded; full browser run 145 passed / 8 failed |
+| 12 | DeepSeek corrective workers; Luna unavailable after provider quota | Browser contract repairs, versioned default sandbox, publication and policy/diff ref corrections | required gate passed: typecheck, lint, 116 files / 1,692 tests and build, workspace LSP clean; new `:driver-v1` image built and passed real driver protocol; actual HTTP/Docker/browser journey stored one passed run with a VP9 1280×720 recording and history; publication edge fixture reproduced and fixed; full browser suite 152 passed / 1 failed, the one failure a new Flowcheck locator still being corrected (not green yet) |
+| 13 | Corrective/replacement worker cohorts + parent proof, within one logical wave across multiple launches | Enforce Docker egress, rebuild driver-v2 snapshots, package the runtime and expose real model/browser evidence | gate 119 files / 1,775 tests and isolated browser 153/153 passed; subsequent review cleanup races were reproduced and corrected, with 64 runner/network tests and actual Docker cancellation/recovery proof |
+| 14 | Two GPT Sol implementation workers + parent integration and independent reviews | Publish documented result sections, expose archived recordings and honor saved live progress | gate 120 files / 1,801 tests and UI 160/160 passed; actual two-recording history, saved-control reload and owned-loopback Octokit publication proofs passed; auth test port-allocation race reproduced and fixed without retries or weaker assertions |
+| 15 | Three GPT Sol workers | Prove custom-flow editing, viewer keyboard/outcomes/layout and guided environment setup | all three stopped on the Codex usage limit after writing tests; parent salvaged the three browser files, fixed five test bugs and one real defect (any server error left the flow editor stuck on "Saving…"); 12/12 browser tests and the 1,801-test gate passed; FLOW-36/39/40/43/44/45/56 to pass |
+| 16 | 11 Haiku 5.5 workers + 1 scout, then 3 Haiku fixers, orchestrated by Sonnet 5.6 | Test-only rows, status reactions, comment flow links, sidebar gate, repair/Memory links, CLI contract, MCP error codes; settings-surface inventory | gate 128 files / 1,862 tests, browser 191/191 (the last corrected file 11/11); matrix 83 pass / 790 todo / 44 excluded. Held: UI-6 (menu not view-aware), MCP-8 (auth/internal codes), CLI-19 (accepts SHAs), CLI-23 (incomplete exit untested), FLOW-70 (disabled control untested), CFG-7 (no dashboard layer). Session-only `task.agentModelOverrides` points task/sonic/scout at Haiku, reviewer at Sonnet; not saved |
+| 17 | 7 Haiku 5.5 workers, orchestrated by Sonnet 5.6 | Dashboard review-settings layer under repository config, plus the held rows | gate 130 files / 1,886 tests, browser 193/196 then the 3 fixes passed 34/34 (inline styles, chat-focus selector, fixture); matrix 90 pass / 783 todo / 44 excluded. Open decision: strictness 3 means P0-only (CFG-4) or "no P2" (SET-1); left unchanged |
+| 18 | 7 Haiku 5.5 workers, then a Sonnet 5.6 security review | `/v1` API foundation (bearer keys, RFC 9457 errors, pagination, whoami, repositories, key management UI), remaining settings controls, behaviour proofs, status toggles, docs | gate 134 files / 1,939 tests, typecheck/lint/build, browser 199 pass; matrix 109 pass / 764 todo / 44 excluded. Rows like API-8/43/52 are marked configurable although they are request parameters, so they cannot pass without a dashboard control: classification question for the owner |
+| 19 | 6 Haiku workers + 1 test writer, orchestrated by Sonnet 5.6 | Greptile filter keys (default bot exclusion), instruction lists, review footer, skip status comment, repository ids, summary option proofs; two low security findings fixed | gate 136 files / 1,999 tests, browser 199/199; keyword-string follow-up 40/40 focused; matrix 129 pass / 744 todo / 44 excluded. Held for owner: TRIG-16/17 (indexing ignored files would send them to the model; reverted), SET-2 and OUT-36 (rows name `org.review.*` keys), OUT-11..14/29..32/49/50 (`collapsible`/`defaultOpen` keys and ER/class diagrams absent), OUT-48, API-43/48 |
+| 20 | 5 Haiku workers, wired and gated by Sonnet 5.6 | CLI settings, API-key login/whoami, output formats, rule-file import, `/v1/custom-rules` applied to reviews, `opengreptile` command | gate 141 files / 2,084 tests, browser 199/199, live smoke of CLI and rules API; matrix 139 pass / 734 todo / 44 excluded. CLI flag rows are `Configurable: yes` and need an owner classification before they can pass |
+| 21 | 3 Haiku workers, gated by Sonnet 5.6 | Worker-local MCP server over HTTP `/mcp` with API-key auth; rule, knowledge, repository and review read tools | gate 144 files / 2,133 tests, browser 199/199, live smoke (found and fixed demo job source); matrix 149 pass / 724 todo / 44 excluded |
+| 22 | 4 Haiku workers, wired and gated by Sonnet 5.6 | `/v1` review and finding reads, auto-approve (off by default), learned suppression | gate 147 files / 2,164 tests, browser 199/199, auto-approve smoked over HTTP; fixed finding-state timestamps resetting each run and a failing verdict with nothing to post; matrix 164 pass / 709 todo / 44 excluded |
+| handoff | owner decisions 2026-12-27 | reclassified 96 CLI/request rows to non-configurable; TRIG-16/17 excluded | matrix 183 pass / 688 todo / 46 excluded |
+| 23 | 7 Haiku workers, wired by Sonnet 5.6 | Analytics page, review settings API, Greptile summary keys, Flowcheck-gated auto-approve, captioned walkthrough videos | gate 157 files / 2,267 tests, browser 202/202; matrix 187 pass |
+| 24 | 7 Haiku workers and 1 Sonnet audit | on-demand COMMITS review, output controls, `enabled`/`autoReview`, `@bot review`, analytics filters, shortcuts; audit found defects in passed rows (CLI-23, CLI-89, MCP-30, TRIG-13/14/20 fixed; learning, approval, clean-summary and config-size defects reopened) | gate and browser suite pass; matrix 212 pass / 659 todo / 46 excluded |
+| 25 | 7 Haiku workers, wired by Sonnet 5.6 | `/v1` DIFF and MERGE_REQUEST reviews, CLI commands over `/v1`, Repositories page, `R` to mark a file reviewed; comment types now survive the engine so type learning can fire | gate and browser suite pass; matrix 232 pass / 639 todo / 46 excluded |
+| 26 | 9 Haiku workers and 1 Sonnet audit | `@bot review` instructions, approval and clean-check fixes, `get_analytics_overview`; a second audit reopened 20 rows and their fixes restored 14 | gate and browser suite pass; matrix 225 pass / 646 todo / 46 excluded |
+| 27 | 5 Haiku workers; learning done by Sonnet 5.6 | learning from closed pull requests, rule CLI, enforced rules, approval tests, body limits | gate and browser suite pass; matrix 236 pass / 635 todo / 46 excluded |
+| 28 | 5 Haiku workers, wired by Sonnet 5.6 | auto-approve filters with dashboard controls, `list_findings` and `get_code_review`, repository API proofs, CLI cancelled exit code | gate and browser suite pass; matrix 255 pass / 616 todo / 46 excluded |
+| 29 | 4 Haiku workers and 1 Sonnet audit; audit fixes by Sonnet 5.6 | custom context in config and Settings, pull request MCP tools, key login from stdin; fixed stale approval after a failed review, skipped nested approval rules, dropped `enforced` flag, cancel exit code | gate and browser suite pass; matrix 262 pass / 609 todo / 46 excluded |
+| 30 | 5 Haiku workers, wired by Sonnet 5.6 | API key roles (also enforced on `/mcp`), `fixWithAI` setting, deployment discovery; review comments fixed; ticket rows need a Jira/Linear connector | gate and browser suite pass; 267 pass, 604 todo, 46 excluded |
+| 31 | 5 Haiku workers, wired by Sonnet 5.6 | analytics tabs, bug cards and PR metrics, custom rule fields, ER and class diagrams, auto-approve proofs; unwired config merge code dropped | gate and browser suite pass; 277 pass, 594 todo, 46 excluded |
+| 32 | 3 Haiku workers and 1 Sonnet audit | opt-in summary on clean reviews, comment listing over MCP, local review `-b` and `--instructions`; audit fixes (tab keyboard access, unknown null keys, diagram prompt, network doc) | gate and browser suite pass; 289 pass, 582 todo, 46 excluded |
+| 33 | 4 Haiku workers, wired by Sonnet 5.6 | risk levels with a dashboard cap and definitions, answers to `@bot` questions, comment search summaries, `custom-rules:read` | gate and browser suite pass; 300 pass, 571 todo, 46 excluded |
+| 34 | 5 Haiku workers | proof sweep of todo rows against current code; summary default (OUT-49) confirmed as a real gap | 305 pass, 566 todo, 46 excluded |
+| 35 | 4 Haiku workers, corrected by Sonnet 5.6 | rules CLI behaviour, review and findings filters, comment fields, strictness rejection; reverted a change that dropped inline comments for description targets | gate passes; 323 pass, 548 todo, 46 excluded |
+| 36 | 2 Haiku workers and 1 Sonnet audit | audit fixes (same-titled comments, rerun findings, delete guards, SSH remotes), list JSON results, TTY paging, held-back file warnings | gate and browser suite pass; 324 pass, 547 todo, 46 excluded |
+| 37 | 3 Haiku workers | changes reverted: they hid findings across a pull request, counted open comments as ignored, or added unused keys | no rows |
+| 38 | 3 Haiku workers, wired by Sonnet 5.6 | merge time in history, comment completeness, later-commit addressed state, `review this draft` | gate and browser suite pass; 329 pass, 542 todo, 46 excluded |
+| 39 | 3 Haiku scouts to re-audit, 3 Haiku workers, fixed by Sonnet 5.6 | rows already met, CLI rules and paging flags, `--include`, MCP search limit | gate passes; 345 pass, 526 todo, 46 excluded |
+| 40 | Sonnet reviewer audit of the rows passed since wave 36, fixes by Sonnet 5.6 | rebase no longer marks findings fixed, directory-prefix patch leak, closing keeps addressed, pattern rules refused; CLI-54 and CLI-86 back to todo | 343 pass, 528 todo, 46 excluded |
+
+Latest completed required gate (wave 14): typecheck, lint, 120 files / 1,801 tests and build passed. The corrected auth harness asks the worker for an OS-assigned port rather than releasing a reservation before binding; the actual worker announced its port, served the API, preserved the cross-origin 403 boundary and persisted a setting (`ephemeral-port-worker-after.json`). The earlier collision and the failing-before port-zero readiness are retained as evidence, not suppressed by retries. The Docker egress boundary, driver-v2 readiness and old-snapshot rejection evidence from wave 13 remain valid.
+
+Actual environment scheduling and snapshot building passed (`observed-snapshot-build-after.json`, `snapshot-build-manifest.json`): root `.data/parity-real-model-proof-v5`, build `8c40fadc-e14b-48ca-b7b2-5d75f2d56e6a`. The proof verified an offline npm dependency, preserved HOME, writable copy-up volumes, redacted build variables with empty runtime values, actual network `none`, and BASE behavior returning `Not saved`. The unmodified configured OpenCode / `deepseek-v4.1-flash` composition then ran the behavioral HEAD change, clicked Save, grounded its passed check in `Saved OpenGreptile`, retained history and produced a 103.8-second VP9 recording (`real-model-flowcheck-after.json`, run `6ceecc3d-2ac0-4ba7-9ea9-3389815c0f0f`). No GitHub publication occurred. The separate actual scripted v2 entrypoint also installed the offline dependency, ran its browser with a managed proxy, clicked Save and recorded PNG/WebM evidence; its container and lease were removed (`scripted-browser-v2-after.json`).
+
+The faithful presentation copy on loopback 4337 now contains two actual configured-model runs of the same saved flow: `6ceecc3d-2ac0-4ba7-9ea9-3389815c0f0f` (103.8-second video) and `06ce9b44-fb51-406a-a832-d07c51c20ffb` (6.84-second video). Both were selected, sought and played through History at 1440px and 375px (`history-two-actual-recordings-ui.json`); npm shot captures at 375/900/1440 were inspected. The second run emitted actual 0/1 and 1/1 progress. An intervening run skipped `awaiting_approval`; that result remains in `history-second-actual-model-before.json`. The actual dashboard saved Live progress Off through reload and restored its prior settings (`live-progress-dashboard-persistence.json`). The owned HTTP presentation explicitly sets `DASHBOARD_HTTPS_PROXY=false`; no production origin policy was weakened. Production report sections and no-report untested results passed the actual Octokit HTTP adapter against an owned loopback GitHub-protocol fixture (`publication-wave14-http.json`, `publication-wave14-zero-report-http.json`), not live GitHub publication. Independent cleanup/publication reviews found no remaining scoped defect; two history capitalization defects failed before and passed after. The read-only progress gallery on 4323 retains eight fixed proof artifacts and native range-seekable media. Historical shared-dist build interference is avoided by sequencing host builds and browser startup.
+
+Historical evidence remains valid within its original boundary: wave 12's driver-v1 required gate and subsequent 153/153 browser result predate the correction. `service-driver-v1-smoke.json` and `demo-service-driver-v1-smoke.json` exercised checkout overlay, background app startup, a real click, a quote-grounded check, VP9 1280×720 recording and stored history with deterministic model fixtures, not live-model quality. `bodyless-admin-after.json`, `panel-simulation-before.json` / `panel-simulation-after.json`, `latest-viewer-deep-link.json` and `publication-edge-before.json` / `publication-edge-after.json` retain the earlier HTTP, panel, seeking and controlled-publication evidence (no live GitHub writes). The before-correction two-container probe (`egress-container-before.json`) proved the ordinary-bridge/proxy-env-only bypass: proxy 403 but direct Node fetch exit 0 to an owned disallowed host. The earlier host-to-target timeout (`egress-boundary-before.json`) was inconclusive, not proof. These are history, not current allowlist behavior; the physical after-proof and meaningful lifecycle/policy/proxy tests restore FLOW-52 and FLOW-53 to `pass`.
+
+Matrix reconciliation preserves 917 rows: 827 todo, 46 pass, 44 excluded; Flowcheck has 34 pass, 37 todo and one billing exclusion. Wave 14 promotes FLOW-26/27/49/50/57/62/65/68 with named passing tests and actual surface evidence; no new exclusions. Wave 13 remains one logical wave across its corrective launches; current work is wave 15 of 40. Luna and DeepSeek agent-provider quotas are exhausted; GPT Sol is the session-only fallback, not saved routing, and the product's configured OpenCode / DeepSeek model is unchanged. No protected-path override has been used; explicit protected-path approval remains required before pending spec/test changes can be committed. Commit is blocked; the broader parity goal is incomplete.
+
 ## How to use this ledger
 
 1. Resolve **Active phase**. If it is not `.`, work from that folder's `state.md`.
@@ -26,6 +86,36 @@ This is the ledger for agents working across chat sessions. Read it first, then 
 4. Update its status and the **Handoff** section before you stop.
 
 After implementation, run `/review-code` with a fresh agent. It should write challenging test cases, check the acceptance criteria and run the full suite.
+
+### Parity handoff (2026-12-27)
+
+**Superseded: read [handoff.md](handoff.md)** (stopped by the owner later on 2026-12-27, with uncommitted work). The text below describes the run at its 40-wave cap.
+
+The run reached its 40-wave cap. `node scripts/check-parity-matrix.mjs` reports 343 pass, 528 todo, 46 excluded. No row is marked blocked. The goal is not complete.
+
+Remaining rows, grouped by what each group needs before work can start:
+
+| Group | Todo rows | Needs |
+| --- | --- | --- |
+| Server subsystems: accounts and roles (ACC), review tiers (TIER), security review (SEC), knowledge base (KB), repositories (REPO), analytics (STAT) | 92 | design and storage work; ACC also gates role checks across API, rules and Flowcheck |
+| External services: tickets (TICK), other Git hosts (GIT), agent plugins and fix-with-agent (PLUG, FIX) | 68 | credentials or third-party apps to verify against; consider excluding the other Git hosts |
+| Self-hosted deployment (DEPL) | 74 | product decisions on Kubernetes, air-gapped and multi-service layouts |
+| CLI, API, MCP | 163 | mostly invitations and members, onboarding, review creation options and analytics tools |
+| Review output, triggers, config, rules, context, learning, auto-approve, settings, UI, Flowcheck | 131 | feature work; several need the decisions below, and the dashboard's pull request actions need wider GitHub App permissions |
+
+Open product decisions:
+- Strictness 3: P0 only (CFG-4) or "no P2" (SET-1). Strictness 1 and 2 currently behave the same.
+- Should the strictest folder config apply to the whole pull request (CFG-5)? It conflicts with per-directory precedence (CFG-28).
+- `--base` default: CLI-51 wants the default branch, CLI-88 wants exit 2 without `--base`.
+- `org.review.*` key names (SET-2, OUT-36), the summary `collapsible` default (OUT-49), the `autoReview` default.
+- Post the clean review summary by default (OUT-9, OUT-33, OUT-39).
+- Let the dashboard approve, merge and close pull requests (UI-11 and the other shortcuts).
+
+Behaviour changes to review before merge: Dependabot and Renovate are skipped by default; one thumbs-down silences a non-nitpick comment type; auto-approve exists (off by default); an invalid strictness now fails the review; `rules delete` needs a confirmation or `--force`; dashboard API keys can write review rules over `/v1` and `/mcp`.
+
+Known limit: a fix made by amending a commit does not mark its finding addressed, because by date alone it looks like a rebase.
+
+Not verified against real GitHub: review publication, skip comments, auto-approve, draft review on request (all exercised against fake HTTP or injected clients).
 
 ## Ticket backend
 

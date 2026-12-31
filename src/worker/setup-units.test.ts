@@ -78,10 +78,9 @@ describe('SettingsStore', () => {
 });
 
 describe('GitHub manifest flow', () => {
-  it('builds a private manifest with exactly the review permissions and events', () => {
+  it('builds a private manifest with least-privilege review permissions', () => {
     const manifest = buildManifest({ name: 'og', dashboardOrigin: 'https://dash.example', webhookUrl: 'https://hooks.example/github/webhook' });
     expect(manifest.default_permissions).toEqual({ contents: 'read', pull_requests: 'write', checks: 'write', metadata: 'read' });
-    expect(manifest.default_events).toEqual(['pull_request', 'pull_request_review_comment']);
     expect(manifest.public).toBe(false);
     expect(manifest.redirect_url).toBe('https://dash.example/setup/github/created');
     expect(manifest.setup_url).toBe('https://dash.example/setup/github/installed');

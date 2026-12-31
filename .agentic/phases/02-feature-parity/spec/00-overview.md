@@ -4,7 +4,7 @@ Observed from the code on 2026-12-21 and from the research and inventory notes i
 
 ## Goal
 
-Close the feature gaps between Open Greptile and Greptile, except other Git hosts (GitLab, Bitbucket, Gitea, Azure DevOps). Those are explicitly out of scope for this phase.
+Close the feature gaps between OpenGreptile and Greptile, except other Git hosts (GitLab, Bitbucket, Gitea, Azure DevOps). These are feature-parity goals, not paid tiers: OpenGreptile remains free and MIT-licensed, with no product billing, subscriptions, credits, seats, invoices, checkout, or paid-feature gates. Review depth and workload settings remain functional controls, not monetization.
 
 ## Scope
 

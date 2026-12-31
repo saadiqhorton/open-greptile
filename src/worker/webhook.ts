@@ -1,7 +1,15 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { currentPullLifecycle, invalidatePullRequestSummary } from './github.ts';
-import { cancelActiveReviewForPull } from './jobs.ts';
-import { request } from './remote.ts';
+import { currentPullLifecycle, invalidatePullRequestSummary, postQuestionAnswer } from './github.ts';
+import { cancelActiveReviewForPull, runKey } from './jobs.ts';
+import { projectIssueComment, type IssueCommentCommand } from './comment-command.ts';
+import { startFlowcheckForPull } from './flowcheck-hook.ts';
+import { getFlowcheckService } from './flowcheck-service.ts';
+import { listJobs, request } from './remote.ts';
+import { takeReviewTrigger, clearFailureReason, loadReview, saveReviewTier, settingsFor, storedReviewIds } from './store.ts';
+import { mode } from './config.ts';
+import type { Job } from './types.ts';
+import { answerForReview } from './chat.ts';
+import { errorDetail, redact } from './redact.ts';
 
 const maxWebhookBytes = 1_048_576;
 const githubName = /^[A-Za-z0-9_.-]{1,100}$/;
@@ -164,13 +172,19 @@ export async function receiveWebhook(input: {
   signature: string;
   secret: string;
   allowedInstallationId: number;
+  /** Records that a pull request event, not a person, asked for the review of this head. */
+  onReviewEvent?: (event: { owner: string; repo: string; number: number; head: string; trigger: 'open' | 'push' | 'draft' }) => void;
+  /** A pull request has closed or merged, so what was left on it can be learned from. */
+  onPullClosed?: (pull: { installationId: number; owner: string; repo: string; number: number }) => void;
+  /** Records the instructions a person gave with an @-mention (`@bot review this RFC`) for the head they were given on. */
+  onReviewInstructions?: (request: { owner: string; repo: string; number: number; head: string; instructions: string }) => void;
 }) {
   if (input.bytes.length > maxWebhookBytes) return { status: 413 as const };
   if (!signatureValid(input.bytes, input.signature, input.secret)) return { status: 401 as const };
   // GitHub sends these when the App is installed, removed, or given different repositories;
   // the caller drops its cached repository list so the dashboard sees the change.
   if (input.event === 'installation' || input.event === 'installation_repositories') return { status: 204 as const, accessChanged: true as const };
-  if (input.event !== 'pull_request' && input.event !== 'pull_request_review_comment') {
+  if (input.event !== 'pull_request' && input.event !== 'pull_request_review_comment' && input.event !== 'issue_comment') {
     return { status: 204 as const };
   }
   let raw: unknown;
@@ -178,6 +192,23 @@ export async function receiveWebhook(input: {
     raw = JSON.parse(new TextDecoder().decode(input.bytes));
   } catch {
     return { status: 400 as const };
+  }
+  if (input.event === 'issue_comment') {
+    const configuredBot = process.env.GITHUB_BOT_LOGIN?.replace(/\[bot\]$/i, '');
+    if (!configuredBot) return { status: 204 as const };
+    const command = projectIssueComment(raw, input.allowedInstallationId, configuredBot);
+    if (command?.command === 'flowcheck') {
+      await startFlowcheckForPull({
+        owner: command.owner,
+        repo: command.repo,
+        number: command.number,
+        commentId: command.commentId,
+      });
+    }
+    if (command?.command === 'review') await reviewOnMention(command, input.onReviewInstructions, input.onReviewEvent);
+    // Not awaited: GitHub gives a delivery ten seconds, and an answer can take longer. It logs its own failures.
+    if (command?.command === 'question') void answerQuestion(command, input.onReviewInstructions);
+    return { status: 204 as const };
   }
   if (input.event === 'pull_request') {
     const closed = projectClosedEvent(raw, input.allowedInstallationId);
@@ -194,13 +225,183 @@ export async function receiveWebhook(input: {
         if (!result.ok) return { status: 503 as const };
       }
       if (result.ok) cancelActiveReviewForPull(closed.repositoryId, closed.number);
+      input.onPullClosed?.({ installationId: closed.installationId, owner: closed.owner, repo: closed.repo, number: closed.number });
       return { status: 204 as const };
     }
   }
   const projection = projectEvent(raw, input.allowedInstallationId, input.event === 'pull_request_review_comment');
   if (projection) {
-    if (input.event === 'pull_request') invalidatePullRequestSummary(projection.owner, projection.repo, projection.number);
+    if (input.event === 'pull_request') {
+      const event = object(raw)?.action;
+      if (event === 'opened' || event === 'synchronize' || event === 'reopened' || event === 'ready_for_review') {
+        getFlowcheckService().recordPullEvent({
+          owner: projection.owner,
+          repo: projection.repo,
+          number: projection.number,
+          head: projection.head,
+          event,
+          sourceAt: projection.sourceAt,
+        });
+      }
+      invalidatePullRequestSummary(projection.owner, projection.repo, projection.number);
+      input.onReviewEvent?.({
+        owner: projection.owner, repo: projection.repo, number: projection.number, head: projection.head,
+        trigger: object(raw)?.action === 'synchronize' ? 'push' : 'open',
+      });
+    }
     await request('enqueue', projection);
   }
   return { status: 204 as const };
+}
+
+/**
+ * An @-mention of the bot asks for a review of the pull request's current head. A review already finished, failed or
+ * skipped for that head is rerun; otherwise a fresh review is enqueued. The trusted-author check is in projectIssueComment. A problem only
+ * logs: the webhook still acknowledges.
+ */
+async function reviewOnMention(
+  command: IssueCommentCommand,
+  onReviewInstructions?: (request: { owner: string; repo: string; number: number; head: string; instructions: string }) => void,
+  onReviewEvent?: Parameters<typeof receiveWebhook>[0]['onReviewEvent'],
+) {
+  // The draft override saved for a request that has not been accepted yet; a refused or failed one withdraws it.
+  let pendingDraft: Parameters<typeof takeReviewTrigger>[0] | undefined;
+  const withdrawDraft = () => {
+    if (pendingDraft) takeReviewTrigger(pendingDraft);
+    pendingDraft = undefined;
+  };
+  // The tier a mention asked for, saved for this head before the request so the claiming worker finds it (TIER-23).
+  let pendingTier: { owner: string; repo: string; number: number; head: string } | undefined;
+  const withdrawTier = () => {
+    if (pendingTier) saveReviewTier({ ...pendingTier });
+    pendingTier = undefined;
+  };
+  try {
+    const current = await currentPullLifecycle(command.installationId, command.owner, command.repo, command.number);
+    if (current.state !== 'open') return;
+    // The text after the keyword is stored for the review of this head only; comment text never reaches Convex.
+    // It is kept only once the coordinator accepts the request, so a rejected one cannot leak into a later rerun.
+    // A bare mention passes an empty string, which clears instructions an earlier mention left unread.
+    const keepInstructions = (accepted: unknown) => {
+      if (accepted === false) {
+        withdrawTier();
+        return withdrawDraft();
+      }
+      onReviewInstructions?.({
+        owner: command.owner, repo: command.repo, number: command.number,
+        head: current.headSha, instructions: command.instructions ?? '',
+      });
+    };
+    // `review this draft` lets this one review of a draft through the draft opt-in (TRIG-4). It is saved just before
+    // the request, so a worker that claims the job at once already finds it.
+    const allowDraft = () => {
+      if (!command.reviewDraft) return;
+      pendingDraft = { owner: command.owner, repo: command.repo, number: command.number, head: current.headSha };
+      onReviewEvent?.({ ...pendingDraft, trigger: 'draft' });
+    };
+    // A tier asked for in this mention is saved before the request, so the claiming worker finds it; a bare
+    // mention clears one an earlier mention left unread (TIER-23).
+    const keepTier = () => {
+      pendingTier = { owner: command.owner, repo: command.repo, number: command.number, head: current.headSha };
+      saveReviewTier({ ...pendingTier, tier: command.requestedTier });
+    };
+    // The coordinator keeps one job per head, so enqueueing a processed head does nothing: rerun it instead.
+    const processed = (await listJobs()).find((job) => job.repositoryId === command.repositoryId &&
+      job.number === command.number && job.head === current.headSha && job.commentId === undefined &&
+      (job.status === 'completed' || job.status === 'failed' || job.status === 'filtered'));
+    if (processed) {
+      // A rerun starts from a clean diagnostic slate, as the dashboard's rerun route does.
+      clearFailureReason(processed.id);
+      allowDraft();
+      keepTier();
+      keepInstructions(await request('rerun', {
+        id: processed.id,
+        ...(command.reviewDraft && current.draft === true && processed.draft !== true ? { draft: true } : {}),
+      }));
+      return;
+    }
+    const sourceAt = typeof current.updatedAt === 'string' ? Date.parse(current.updatedAt) : NaN;
+    if (!Number.isFinite(sourceAt)) return;
+    allowDraft();
+    keepTier();
+    keepInstructions(await request('enqueue', {
+      installationId: command.installationId, repositoryId: command.repositoryId, owner: command.owner,
+      repo: command.repo, number: command.number, head: current.headSha, sourceAt,
+      // Without the flag a mention on a draft is rejected later as a stale revision.
+      ...(current.draft === true ? { draft: true as const } : {}),
+    }));
+  } catch (error) {
+    withdrawTier();
+    withdrawDraft();
+    console.warn(
+      `The review of ${command.owner}/${command.repo}#${command.number} could not be requested from a mention ` +
+      `(${redact(errorDetail(error))}).`,
+    );
+  }
+}
+
+/** Questions being answered now, so a redelivery that arrives meanwhile does not post a second answer. */
+const answering = new Set<number>();
+const answerTimeoutMs = 5 * 60_000;
+
+/** The review of this head: the listed job's, else a stored one, since the coordinator lists only the newest jobs. */
+async function reviewOfHead(command: IssueCommentCommand, head: string) {
+  const listed = (await listJobs()).find((item) => item.repositoryId === command.repositoryId &&
+    item.number === command.number && item.head === head && item.commentId === undefined && item.status === 'completed');
+  const review = listed ? loadReview(runKey(listed)) : undefined;
+  if (listed && review) return { job: listed, review };
+  const repo = `${command.owner}/${command.repo}`.toLowerCase();
+  const stored = storedReviewIds()
+    .filter((entry) => entry.pull?.repo.toLowerCase() === repo && entry.pull.number === command.number)
+    .sort((a, b) => (b.savedAt ?? 0) - (a.savedAt ?? 0));
+  for (const { id } of stored) {
+    const older = loadReview(id);
+    if (older?.commit?.sha !== head) continue;
+    const separator = id.lastIndexOf(':');
+    const job: Job = {
+      id: id.slice(0, separator), generation: Number(id.slice(separator + 1)), installationId: command.installationId,
+      repositoryId: command.repositoryId, owner: command.owner, repo: command.repo, number: command.number, head,
+      status: 'completed', createdAt: 0, updatedAt: 0, attempts: 0,
+    };
+    return { job, review: older };
+  }
+  return undefined;
+}
+
+/**
+ * A question mention is answered from the completed review of the current head and posted as a PR comment.
+ * With no completed review for that head the question goes to the review path as its instructions. A problem only logs.
+ */
+async function answerQuestion(
+  command: IssueCommentCommand,
+  onReviewInstructions?: (request: { owner: string; repo: string; number: number; head: string; instructions: string }) => void,
+) {
+  if (answering.has(command.commentId)) return;
+  answering.add(command.commentId);
+  try {
+    const current = await currentPullLifecycle(command.installationId, command.owner, command.repo, command.number);
+    if (current.state !== 'open') return;
+    const found = await reviewOfHead(command, current.headSha);
+    if (!found) {
+      await reviewOnMention({ ...command, command: 'review' }, onReviewInstructions);
+      return;
+    }
+    // A preview review is private to the dashboard: nothing drawn from it is posted. A durable preview stays one
+    // whatever the publication setting says.
+    if ((settingsFor(command.owner, command.repo).mode ?? mode) !== 'automatic' || found.review.durablePreview) return;
+    const answer = await answerForReview(found.job, found.review, { question: command.instructions ?? '' }, AbortSignal.timeout(answerTimeoutMs));
+    const after = await currentPullLifecycle(command.installationId, command.owner, command.repo, command.number);
+    if (after.state !== 'open' || after.headSha !== current.headSha) return;
+    await postQuestionAnswer({
+      installationId: command.installationId, owner: command.owner, repo: command.repo,
+      number: command.number, commentId: command.commentId,
+    }, answer);
+  } catch (error) {
+    console.warn(
+      `The question on ${command.owner}/${command.repo}#${command.number} could not be answered ` +
+      `(${redact(errorDetail(error))}).`,
+    );
+  } finally {
+    answering.delete(command.commentId);
+  }
 }

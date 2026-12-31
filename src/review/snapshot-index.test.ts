@@ -243,6 +243,18 @@ describe("semantic index snapshots", () => {
     expect(await searchSemantic(path, embedder, "export function widget", 10, { snapshot: snapshotKey(repo.base) }))
       .toEqual([]);
   });
+  it("never sends a file the dashboard ignores to the embedding provider", async () => {
+    const repo = twoHeads();
+    const path = join(repo.directory, "ignored-semantic.sqlite");
+    const { embedder, calls } = flatEmbedder();
+    await indexSnapshot({
+      repositoryPath: repo.directory, head: repo.alpha, base: repo.base, indexPath: path,
+      snapshot: snapshotKey(repo.alpha), embedder, settingsDefaults: [{ ignorePatterns: "shared.ts" }],
+    });
+    expect(calls.join("\n")).toContain("commonHelper");
+    expect(calls.join("\n")).not.toContain("sharedHelper");
+  });
+
 
   it("moves the vectors of a pure rename instead of embedding it again", async () => {
     const directory = mkdtempSync(join(tmpdir(), "semantic-rename-"));

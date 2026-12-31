@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Job, StoredReview } from './types.ts';
 
 const state = vi.hoisted(() => ({ dataDir: '' }));
-const mocks = vi.hoisted(() => ({ request: vi.fn(), fetchRepository: vi.fn() }));
+const mocks = vi.hoisted(() => ({ request: vi.fn(), fetchRepository: vi.fn(), reviewDefaults: vi.fn((): Array<{ ignorePatterns: string }> => []) }));
 vi.mock('./config.ts', () => ({
   get dataDir() { return state.dataDir; },
   defaultProvider: 'ollama',
@@ -14,7 +14,7 @@ vi.mock('./config.ts', () => ({
 }));
 vi.mock('./remote.ts', () => ({ request: mocks.request, listJobs: mocks.request }));
 vi.mock('./github.ts', () => ({ fetchRepository: mocks.fetchRepository, WorkerError: class extends Error {} }));
-vi.mock('./store.ts', () => ({ settingsFor: () => ({}) }));
+vi.mock('./store.ts', () => ({ settingsFor: () => ({}), reviewDefaults: mocks.reviewDefaults }));
 
 import { answerForReview } from './chat.ts';
 import { updateSemanticIndex } from './semantic.ts';
@@ -34,6 +34,7 @@ let modelInputs: Array<{ sourceContext?: Array<{ path: string; content: string }
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.reviewDefaults.mockReturnValue([]);
   saved = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
   for (const key of envKeys) delete process.env[key];
   state.dataDir = mkdtempSync(join(tmpdir(), 'worker-chat-'));
@@ -103,5 +104,18 @@ describe('PR chat and code tour on the worker', () => {
     expect(traffic.map(({ url }) => url)).toEqual(['http://model.invalid/api/chat']);
     expect(JSON.stringify(modelInputs)).not.toContain(MARKER);
     expect(mocks.request).not.toHaveBeenCalled();
+  });
+
+  it('keeps files the dashboard ignores away from the embedder and the model', async () => {
+    process.env.EMBEDDING_PROVIDER = 'ollama';
+    process.env.EMBEDDING_BASE_URL = 'http://embeddings.invalid:11434';
+    mocks.reviewDefaults.mockReturnValue([{ ignorePatterns: 'ledger.ts' }]);
+    await updateSemanticIndex(job.owner, job.repo, await mocks.fetchRepository());
+
+    const signal = new AbortController().signal;
+    await expect(answerForReview(job, review, { question: 'What else depends on pricing?' }, signal)).resolves.toBe('answer');
+
+    expect(traffic.length).toBeGreaterThan(0);
+    expect(traffic.map(({ body }) => body).join('\n')).not.toContain(MARKER);
   });
 });

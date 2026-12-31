@@ -83,6 +83,36 @@ export async function startFlowcheckRun(owner: string, repo: string, number: num
   return readJson<{ runId: string }>(response);
 }
 
+/**
+ * Runs saved flows on the repository's default branch, with no pull request. Without flowIds every
+ * saved flow runs. Fails with an error whose message names the reason when nothing can start.
+ */
+export async function startOnDemandRun(owner: string, repo: string, flowIds?: string[]): Promise<{ runId: string }> {
+  let response: Response;
+  try {
+    response = await fetch("/api/flowcheck/runs/on-demand", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ owner, repo, ...(flowIds === undefined ? {} : { flowIds }) }),
+    });
+  } catch {
+    throw new Error("Flowcheck request could not be sent.");
+  }
+  if (response.status === 409) {
+    const body = await readJson<{ error?: string }>(response);
+    throw new Error(
+      body.error === "build_needed"
+        ? "Build the environment before running flows."
+        : body.error === "run_in_progress"
+          ? "A run is already in progress for this repository."
+          : "Save at least one flow before running.",
+    );
+  }
+  if (!response.ok) throw new Error(`Flowcheck request failed (HTTP ${response.status}).`);
+  return readJson<{ runId: string }>(response);
+}
+
 export async function getSandboxStatus(signal?: AbortSignal): Promise<SandboxStatus> {
   const response = await send("/api/flowcheck/sandbox", { headers: { Accept: "application/json" }, signal });
   return readJson<SandboxStatus>(response);

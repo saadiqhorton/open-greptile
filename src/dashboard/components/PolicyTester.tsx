@@ -16,7 +16,7 @@ index 9f2f465..2dd2abe 100644
 const key = (repository: RepositorySettings) => `${repository.owner}/${repository.repo}`;
 
 /**
- * The rule tester (P2-06). It shows what the current `.greptile/` policy would
+ * The rule tester (P2-06). It shows what the current `.opengreptile/` policy would
  * post for a sample diff: the rules in force, the minimum severity per file, the
  * comment settings, and a posted finding exactly as GitHub would receive it.
  */

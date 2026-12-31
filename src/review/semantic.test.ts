@@ -52,7 +52,7 @@ function fixture() {
   write("src/invoice.ts", "export function invoiceTotal(lines) {\n  // sum invoice lines and add sales tax\n  return lines.reduce((sum, line) => sum + line.amount, 0) * 1.2;\n}\n");
   write("src/login.ts", "export function verifyPassword(user, password) {\n  // compare password hash for login session\n  return user.hash === password;\n}\n");
   write("src/notes.md", "Release notes about deployment pipelines.\n");
-  write("greptile.json", JSON.stringify({ ignorePatterns: "src/ignored.ts" }));
+  write(".opengreptile.json", JSON.stringify({ ignorePatterns: "src/ignored.ts" }));
   write("src/ignored.ts", "export const ignoredByPolicy = 'ignored invoice tax';\n");
   write(".env", "PRIVATE_TOKEN=must-not-embed\n");
   git("add", ".");
@@ -88,9 +88,9 @@ describe("semantic index", () => {
     const fake = fakeEmbedder();
     const first = await indexSnapshot({ repositoryPath: repo.directory, head: "HEAD", indexPath, snapshot: SNAPSHOT, embedder: fake.embedder });
 
-    expect(first).toMatchObject({ files: 4, embedded: 4, unchanged: 0, removed: 0, chunks: 4, incomplete: false });
+    expect(first).toMatchObject({ files: 3, embedded: 3, unchanged: 0, removed: 0, chunks: 3, incomplete: false });
     const stored = rows(indexPath);
-    expect(stored.members.map((file) => file.path)).toEqual(["greptile.json", "src/invoice.ts", "src/login.ts", "src/notes.md"]);
+    expect(stored.members.map((file) => file.path)).toEqual(["src/invoice.ts", "src/login.ts", "src/notes.md"]);
     expect(stored.chunks.every((chunk) => chunk.bytes === 64 * 4)).toBe(true);
     expect(stored.meta).toMatchObject({ model: "fake:words", dimensions: "64" });
     // Policy-ignored and secret files are never embedded.
@@ -101,7 +101,7 @@ describe("semantic index", () => {
 
     fake.calls.length = 0;
     const again = await indexSnapshot({ repositoryPath: repo.directory, head: "HEAD", indexPath, snapshot: SNAPSHOT, embedder: fake.embedder });
-    expect(again).toMatchObject({ embedded: 0, unchanged: 4, removed: 0, chunks: 0 });
+    expect(again).toMatchObject({ embedded: 0, unchanged: 3, removed: 0, chunks: 0 });
     expect(fake.calls).toHaveLength(0);
 
     repo.write("src/login.ts", "export function verifyToken(token) {\n  return token.length > 0;\n}\n");
@@ -109,11 +109,11 @@ describe("semantic index", () => {
     repo.git("add", "-A");
     repo.git("commit", "--quiet", "-m", "second");
     const changed = await indexSnapshot({ repositoryPath: repo.directory, head: "HEAD", indexPath, snapshot: SNAPSHOT, embedder: fake.embedder });
-    expect(changed).toMatchObject({ files: 3, embedded: 1, unchanged: 2, removed: 1 });
+    expect(changed).toMatchObject({ files: 2, embedded: 1, unchanged: 1, removed: 1 });
     // The embedded text is the chunk content, so the provider sees only the file that changed.
     expect(fake.embedded()).toEqual(["export function verifyToken(token) {\n  return token.length > 0;\n}\n"]);
     const after = rows(indexPath);
-    expect(after.chunks.map((chunk) => chunk.path)).toEqual(["greptile.json", "src/invoice.ts", "src/login.ts"]);
+    expect(after.chunks.map((chunk) => chunk.path)).toEqual(["src/invoice.ts", "src/login.ts"]);
     expect(after.chunks.find((chunk) => chunk.path === "src/login.ts")?.content).toContain("verifyToken");
     expect(after.chunks.some((chunk) => chunk.content.includes("verifyPassword"))).toBe(false);
     expect(after.members.find((file) => file.path === "src/login.ts")?.oid)
@@ -128,7 +128,7 @@ describe("semantic index", () => {
     // A query against a model the index was not built with returns nothing.
     expect(await searchSemantic(indexPath, other.embedder, "invoice tax", 8, { snapshot: SNAPSHOT })).toEqual([]);
     const stats = await indexSnapshot({ repositoryPath: repo.directory, head: "HEAD", indexPath, snapshot: SNAPSHOT, embedder: other.embedder });
-    expect(stats).toMatchObject({ embedded: 4, unchanged: 0 });
+    expect(stats).toMatchObject({ embedded: 3, unchanged: 0 });
     const stored = rows(indexPath);
     expect(stored.meta).toMatchObject({ model: "fake:other", dimensions: "32" });
     expect(stored.chunks.every((chunk) => chunk.bytes === 32 * 4)).toBe(true);
@@ -158,7 +158,7 @@ describe("semantic index", () => {
     await expect(indexSnapshot({ repositoryPath: repo.directory, head: "HEAD", indexPath, snapshot: SNAPSHOT, embedder: failing })).rejects.toThrow("down");
     expect(rows(indexPath).oids).toEqual([]);
     const stats = await indexSnapshot({ repositoryPath: repo.directory, head: "HEAD", indexPath, snapshot: SNAPSHOT, embedder: fakeEmbedder().embedder });
-    expect(stats.embedded).toBe(4);
+    expect(stats.embedded).toBe(3);
   });
 
   it("stops at the time budget without losing progress", async () => {

@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { SANDBOX_IMAGE } from "../flowcheck/sandbox/image";
+import type { EnvironmentConfig, RunSettingsOverrides } from "../flowcheck/types";
 import { showInbox } from "./browser-helpers";
 
 test("reviews, editor prompts, publishing, and reruns from the demo", async ({ page, context }) => {
@@ -95,62 +97,193 @@ test("repository settings and worker-local notes persist", async ({ page }) => {
   await expect(repository.getByLabel("Repository context (Markdown)")).toHaveValue("# Test notes");
 });
 
-test("Flowcheck is set up per repository and its sandbox is visible in settings", async ({ page }) => {
-  let sandboxState = "missing";
+test("Flowcheck is configured per repository and its sandbox is visible in environments", async ({ page, request, baseURL }) => {
+  // Sandbox status and its build are the only external calls here; they stay mocked so no real Docker runs.
+  let sandboxState: "missing" | "building" = "missing";
   await page.route("**/api/flowcheck/sandbox", (route) => route.fulfill({
-    json: { docker: { available: true, version: "29.1.0" }, image: { name: "open-greptile-flowcheck:local", state: sandboxState } },
+    json: { docker: { available: true, version: "29.1.0" }, image: { name: SANDBOX_IMAGE, state: sandboxState } },
   }));
   await page.route("**/api/flowcheck/sandbox/build", (route) => {
     sandboxState = "building";
     return route.fulfill({ status: 202, json: { state: "building" } });
   });
-  await page.goto("/");
-  await page.getByRole("button", { name: "Settings" }).click();
 
-  const sandbox = page.locator(".flowcheck-sandbox");
-  await expect(sandbox.getByRole("heading", { name: "Flowcheck sandbox" })).toBeVisible();
-  await expect(sandbox).toContainText("Available · 29.1.0");
-  await expect(sandbox).toContainText("Not built yet");
-  await sandbox.getByRole("button", { name: "Build image now" }).click();
-  await expect(sandbox).toContainText("Building…");
-  await expect(sandbox.getByRole("button", { name: "Build image now" })).toHaveCount(0);
+  // Everything the journey writes goes through the real admin API, so it captures the saved baseline first.
+  const origin = new URL(baseURL!).origin;
+  const repo = "northstar/billing";
+  const other = "northstar/web-console";
+  const settingsOf = async (scope: string): Promise<RunSettingsOverrides> =>
+    ((await (await request.get(`/api/flowcheck/settings?scope=${encodeURIComponent(scope)}`)).json()) as { overrides: RunSettingsOverrides }).overrides;
+  const saveScope = async (scope: string, overrides: RunSettingsOverrides) => {
+    const saved = await request.put("/api/flowcheck/settings", { headers: { Origin: origin }, data: { scope, overrides } });
+    expect(saved.ok()).toBe(true);
+  };
+  type EnvironmentReply = { configured: boolean; config: EnvironmentConfig };
+  const environmentOf = async (): Promise<EnvironmentReply> =>
+    (await (await request.get(`/api/flowcheck/environment?owner=northstar&repo=billing`)).json()) as EnvironmentReply;
 
-  const repository = page.locator(".repository-section")
-    .filter({ has: page.getByRole("heading", { name: "northstar/billing" }) });
-  const enabled = repository.getByLabel("Run Flowcheck on pull requests");
-  await expect(enabled).toBeChecked();
-  await repository.getByLabel("Start command").fill("npm run dev");
-  await repository.getByLabel("Ready URL").fill("http://127.0.0.1:3000");
-  await repository.getByLabel("Install command").fill("npm ci");
-  await repository.getByLabel("Network").selectOption("allowlist");
-  await repository.getByLabel("Allowed domains", { exact: true }).fill("registry.npmjs.org, api.stripe.com");
-  await repository.getByRole("button", { name: "Save settings" }).click();
-  await expect(repository.getByText("Settings saved.")).toBeVisible();
+  const organizationBefore = await settingsOf("*");
+  const repositoryBefore = await settingsOf(repo);
+  const environmentBefore = await environmentOf();
+  // A unique value per run keeps every save a real change, whatever the demo database already holds.
+  const suffix = Date.now().toString(36);
+  const setupScript = `npm ci && npm run build # ${suffix}`;
+  const instructions = `Start the app with npm run dev on port 3000. Run ${suffix}.`;
+  const customDomain = `api-${suffix}.example.com`;
 
-  await page.reload();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Settings");
-  await expect(repository.getByLabel("Start command")).toHaveValue("npm run dev");
-  await expect(repository.getByLabel("Ready URL")).toHaveValue("http://127.0.0.1:3000");
-  await expect(repository.getByLabel("Install command")).toHaveValue("npm ci");
-  await expect(repository.getByLabel("Network")).toHaveValue("allowlist");
-  await expect(repository.getByLabel("Allowed domains", { exact: true })).toHaveValue("registry.npmjs.org, api.stripe.com");
+  try {
+    // Both scopes start from "everything inherited", whatever an earlier run left behind.
+    await saveScope("*", {});
+    await saveScope(repo, {});
+    if (!environmentBefore.configured) {
+      // A saved environment makes the editor, rather than the guided wizard, the path this journey takes.
+      const seeded = await request.put("/api/flowcheck/environment", {
+        headers: { Origin: origin },
+        data: { owner: "northstar", repo: "billing", config: environmentBefore.config },
+      });
+      expect(seeded.ok()).toBe(true);
+    }
+    await page.goto(`/?page=flowcheck&tab=configuration&repo=${repo}`);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Flowcheck");
+    // The label wraps the select, so its text includes the options; the control's accessible name is what identifies it.
+    const picker = page.getByRole("combobox", { name: "Repository", exact: true });
+    await expect(picker).toHaveValue(repo);
+    await expect(page.getByRole("tab", { name: "Settings", exact: true })).toHaveAttribute("aria-selected", "true");
 
-  await enabled.uncheck();
-  await expect(repository.getByLabel("Start command")).toBeDisabled();
-  await repository.getByRole("button", { name: "Save settings" }).click();
-  await expect(repository.getByText("Settings saved.")).toBeVisible();
-  await page.reload();
-  await expect(repository.getByLabel("Run Flowcheck on pull requests")).not.toBeChecked();
+    // Configuration: a repository follows the organization until it overrides a setting.
+    const configuration = page.locator(".flowcheck-configuration");
+    // The scope control's label also wraps its options; its accessible name is just "Scope".
+    const scopeSelect = configuration.getByRole("combobox", { name: "Scope", exact: true });
+    await expect(scopeSelect).toHaveValue(repo);
+    const enabled = configuration.getByRole("checkbox", { name: "Enable Flowcheck", exact: true });
+    // Each setting has its own inherit checkbox beside the control, so name the field rather than its position.
+    // filter({ has }) resolves its inner locator from the page, so that one stays page-rooted.
+    const inherits = configuration.locator(".flowcheck-config-field")
+      .filter({ has: page.getByRole("checkbox", { name: "Enable Flowcheck", exact: true }) })
+      .getByRole("checkbox", { name: /^Same as all repositories/ });
+    await expect(inherits).toBeChecked();
+    await expect(enabled).toBeChecked();
+    await expect(enabled).toBeDisabled();
+    await inherits.uncheck();
+    await expect(enabled).toBeEnabled();
+    await enabled.uncheck();
+    await configuration.getByRole("button", { name: "Save Flowcheck settings" }).click();
+    // The save is proven by what the admin API now stores for this scope, not by the page's notice.
+    await expect.poll(async () => (await settingsOf(repo)).enabled).toBe(false);
+    // The override landed on the repository scope, not on the organization default.
+    expect((await settingsOf("*")).enabled).toBe(undefined);
 
-  await repository.getByLabel("Run Flowcheck on pull requests").check();
-  for (const label of ["Start command", "Ready URL", "Install command"]) await repository.getByLabel(label).fill("");
-  await repository.getByLabel("Network").selectOption("");
-  await repository.getByRole("button", { name: "Save settings" }).click();
-  await expect(repository.getByText("Settings saved.")).toBeVisible();
-  await page.reload();
-  await expect(repository.getByLabel("Run Flowcheck on pull requests")).toBeChecked();
-  await expect(repository.getByLabel("Start command")).toHaveValue("");
-  await expect(repository.getByLabel("Network")).toHaveValue("");
+    // The override survives a reload of the page it was saved on.
+    await page.reload();
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Flowcheck");
+    // The form only renders once this scope's settings arrive, so wait for it before asserting what it shows.
+    await expect(enabled).toBeVisible();
+    await expect(inherits).not.toBeChecked();
+    await expect(enabled).not.toBeChecked();
+
+    // Another repository still inherits, so the override stayed with this one.
+    await picker.selectOption(other);
+    await expect(scopeSelect).toHaveValue(other);
+    await expect(inherits).toBeChecked();
+    await expect(enabled).toBeChecked();
+
+    // Restoring inheritance drops the repository's own setting again.
+    await picker.selectOption(repo);
+    await expect(scopeSelect).toHaveValue(repo);
+    await expect(inherits).not.toBeChecked();
+    await inherits.check();
+    await configuration.getByRole("button", { name: "Save Flowcheck settings" }).click();
+    await expect.poll(async () => (await settingsOf(repo)).enabled).toBe(undefined);
+    await page.reload();
+    await expect(inherits).toBeChecked();
+    await expect(enabled).toBeChecked();
+    await expect(enabled).toBeDisabled();
+
+    // Environments: the sandbox state comes from the mocked transport, never from Docker.
+    const environmentsTab = page.getByRole("tab", { name: "Environment", exact: true });
+    await environmentsTab.click();
+    await expect(environmentsTab).toHaveAttribute("aria-selected", "true");
+    const sandbox = page.locator(".flowcheck-sandbox");
+    await expect(sandbox.getByRole("heading", { name: "Flowcheck sandbox" })).toBeVisible();
+    // The rendered state follows the mocked status: Docker answers, and the image is not built yet.
+    const image = sandbox.locator('dd[data-state]');
+    await expect(image).toHaveAttribute("data-state", "missing");
+    await expect(sandbox).toContainText("29.1.0");
+    const build = sandbox.getByRole("button", { name: "Build image now" });
+    await build.click();
+    await expect(image).toHaveAttribute("data-state", "building");
+    await expect(build).toHaveCount(0);
+
+    // The page owns one repository selector; the environment below it does not repeat it.
+    await expect(picker).toHaveCount(1);
+
+    // The editor below a saved environment is the one under test here; the guided wizard is a separate path.
+    await expect.poll(async () => (await environmentOf()).configured).toBe(true);
+    const environment = page.locator(".flowcheck-env");
+    await expect(environment.getByRole("tablist", { name: "Environment views" })).toBeVisible();
+    await environment.getByRole("tab", { name: "Build settings" }).click();
+    const buildPanel = environment.getByRole("tabpanel", { name: "Build settings" });
+    await buildPanel.getByRole("button", { name: "Edit", exact: true }).click();
+    await buildPanel.getByRole("textbox", { name: "Setup script", exact: true }).fill(setupScript);
+    await buildPanel.getByRole("button", { name: "Save script" }).click();
+
+    // The setup script is real saved state, not just a filled field.
+    await expect.poll(async () => (await environmentOf()).config.setupScript).toBe(setupScript);
+
+    await page.reload();
+    await expect(page.getByRole("tab", { name: "Environment", exact: true })).toHaveAttribute("aria-selected", "true");
+    await environment.getByRole("tab", { name: "Build settings" }).click();
+    await expect(buildPanel.getByRole("textbox", { name: "Setup script", exact: true })).toHaveValue(setupScript);
+
+    // Setup instructions are saved for the testing model.
+    await environment.getByRole("tab", { name: "Review settings" }).click();
+    const panel = environment.getByRole("tabpanel", { name: "Review settings" });
+    await panel.getByRole("textbox", { name: "Setup instructions", exact: true }).fill(instructions);
+    await panel.getByRole("button", { name: "Save instructions" }).click();
+    await expect.poll(async () => (await environmentOf()).config.setupInstructions).toBe(instructions);
+
+    // The review network saves on change. Internet access has to be on for the allowlist choices to render,
+    // and a custom allowlist needs at least one domain.
+    const network = panel.getByRole("group", { name: "Network policy", exact: true });
+    await network.getByRole("checkbox", { name: "Allow internet access", exact: true }).check();
+    await network.getByRole("radio", { name: "Custom", exact: true }).check();
+    const domains = network.getByRole("textbox", { name: /^Custom domains/ });
+    await domains.fill(customDomain);
+    await domains.blur();
+    await expect.poll(async () => (await environmentOf()).config.reviewNetwork).toEqual({
+      internet: true, domains: "custom", custom: [customDomain],
+    });
+
+    const stored = await environmentOf();
+    expect(stored.configured).toBe(true);
+    expect(stored.config).toMatchObject({
+      setupScript,
+      setupInstructions: instructions,
+      reviewNetwork: { internet: true, domains: "custom", custom: [customDomain] },
+    });
+
+    await page.reload();
+    await expect(page.getByRole("tab", { name: "Environment", exact: true })).toHaveAttribute("aria-selected", "true");
+    await environment.getByRole("tab", { name: "Review settings" }).click();
+    await expect(panel.getByRole("textbox", { name: "Setup instructions", exact: true })).toHaveValue(instructions);
+    await expect(panel.getByRole("group", { name: "Network policy", exact: true }).getByRole("radio", { name: "Custom", exact: true })).toBeChecked();
+  } finally {
+    await saveScope("*", organizationBefore);
+    await saveScope(repo, repositoryBefore);
+    if (environmentBefore.configured) {
+      const restored = await request.put("/api/flowcheck/environment", {
+        headers: { Origin: origin },
+        data: { owner: "northstar", repo: "billing", config: environmentBefore.config },
+      });
+      expect(restored.ok()).toBe(true);
+    } else {
+      const removed = await request.delete("/api/flowcheck/environment?owner=northstar&repo=billing", {
+        headers: { Origin: origin },
+        data: {},
+      });
+      expect(removed.ok()).toBe(true);
+    }
+  }
 });
 
 test("renders review details without document overflow on mobile", async ({ page }) => {

@@ -9,7 +9,10 @@ import {
   startFlowcheckRun,
 } from "../flowcheck-api";
 import type { FlowcheckCandidate, FlowcheckRunDetail } from "../flowcheck-api";
-
+import { FlowRunViewer } from "./FlowRunViewer";
+import type { FlowSelection } from "../flow-viewer-state";
+import { latestRealRun, readSelection } from "../flow-viewer-state";
+import { dateFormat } from "../format";
 const statusLabels: Record<RunStatus, string> = {
   running: "Running",
   passed: "Passed",
@@ -19,15 +22,50 @@ const statusLabels: Record<RunStatus, string> = {
 };
 
 const reasonLabels: Record<string, string> = {
-  no_config: "Flowcheck has no app to start for this repository yet. Add a start command and ready URL in Settings",
-  invalid_config: "The Flowcheck settings for this repository are not valid. Check them in Settings",
-  sandbox_unavailable: "The sandbox image could not be prepared. Settings shows the sandbox status",
-  disabled_in_settings: "Flowcheck is turned off for this repository in Settings",
-  disabled: "This repository turns Flowcheck off in .greptile/flowcheck.json",
-  cancelled: "The review was cancelled before Flowcheck finished",
-  no_flows: "No flows match this pull request",
-  setup_failed: "Setup failed before any flow ran",
+  no_config: "Configure the app start command and ready URL in Flowcheck Settings.",
+  invalid_config: "Review the repository Flowcheck settings and correct invalid values.",
+  sandbox_unavailable: "Check the environment build and resolve its blockers.",
+  disabled_in_settings: "Enable Flowcheck for this repository in Settings.",
+  disabled: "Enable Flowcheck in .opengreptile/flowcheck.json.",
+  cancelled: "The run was cancelled before Flowcheck finished.",
+  no_flows: "Add or approve a flow before running Flowcheck.",
+  no_environment: "Configure an app environment before running flows.",
+  nothing_to_test: "No changed behavior matched an available journey; add a journey or configure matching rules.",
+  awaiting_approval: "Review and approve the proposed journeys in Flowcheck Flows.",
+  author_opted_out: "The pull request author opted out of automated Flowcheck.",
+  event_not_selected: "Enable this pull request event in Flowcheck Settings.",
+  no_rule_matched: "Add a matching run rule in Flowcheck Settings, or start a run manually.",
+  timeout: "The Flowcheck run reached its time limit. Check the environment and simplify or split the journey.",
+  setup_failed: "Fix the app setup failure in Flowcheck Environments, then try again.",
 };
+
+function reasonHref(reason?: string): string | undefined {
+  switch (reason) {
+    case "no_config":
+    case "invalid_config":
+    case "disabled_in_settings":
+    case "event_not_selected":
+    case "no_rule_matched":
+    case "author_opted_out":
+      return "?page=flowcheck&tab=configuration";
+    case "sandbox_unavailable":
+    case "no_environment":
+    case "setup_failed":
+    case "timeout":
+      return "?page=flowcheck&tab=environments";
+    case "no_flows":
+    case "awaiting_approval":
+    case "nothing_to_test":
+      return "?page=flowcheck&tab=flows";
+    default:
+      return undefined;
+  }
+}
+function reasonAction(reason?: string): string {
+  if (reason === "no_flows" || reason === "awaiting_approval" || reason === "nothing_to_test") return "Open Flowcheck flows";
+  if (reason === "no_environment" || reason === "sandbox_unavailable" || reason === "setup_failed" || reason === "timeout") return "Open Flowcheck environments";
+  return "Open Flowcheck settings";
+}
 
 function messageOf(reason: unknown): string {
   return reason instanceof Error ? reason.message : "Something went wrong.";
@@ -60,6 +98,35 @@ function flowIdFor(name: string, flows: FlowResult[]): string | undefined {
     .map((flow) => flow.flowId)
     .sort((a, b) => b.length - a.length)
     .find((flowId) => name.startsWith(`${flowId}-`) && /^\d+[-.]/.test(name.slice(flowId.length + 1)));
+}
+
+interface TestedFlow { id: string; title: string; status: string; run: FlowcheckRun }
+
+// Every flow the pull request's real runs tested, newest result first. Simulations are not pull
+// request runs, so they never stand in for a tested flow (the same rule as latestRealRun).
+function testedFlowsOf(runs: FlowcheckRun[]): TestedFlow[] {
+  const newestFirst = runs.filter((run) => run.trigger !== "simulation").sort((a, b) => b.startedAt - a.startedAt);
+  const seen = new Map<string, TestedFlow>();
+  for (const run of newestFirst) {
+    for (const flow of run.results?.flows ?? []) {
+      if (!seen.has(flow.flowId)) seen.set(flow.flowId, { id: flow.flowId, title: flow.title || flow.flowId, status: flow.status, run });
+    }
+    for (const journey of run.report?.journeys ?? []) {
+      if (!seen.has(journey.journeyId)) seen.set(journey.journeyId, { id: journey.journeyId, title: journey.title, status: journey.status, run });
+    }
+  }
+  return [...seen.values()];
+}
+
+function runHasFlow(run: FlowcheckRun | undefined, flowId: string | undefined): boolean {
+  if (!run || flowId === undefined) return false;
+  return (run.results?.flows ?? []).some((flow) => flow.flowId === flowId)
+    || (run.report?.journeys ?? []).some((journey) => journey.journeyId === flowId);
+}
+
+function humanStatus(status: string): string {
+  const words = status.replaceAll("_", " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 function StatusPill({ status }: { status: RunStatus }) {
@@ -215,11 +282,13 @@ function FlowsToApprove({ owner, repo, refreshKey }: { owner: string; repo: stri
   );
 }
 
-export function FlowcheckPanel({ owner, repo, number, head }: {
+export function FlowcheckPanel({ owner, repo, number, head, flowSelection, onFlowSelectionChange }: {
   owner: string;
   repo: string;
   number: number;
   head: string;
+  flowSelection?: FlowSelection;
+  onFlowSelectionChange?: (selection: FlowSelection) => void;
 }) {
   const [runs, setRuns] = useState<FlowcheckRun[]>();
   const [listError, setListError] = useState("");
@@ -230,20 +299,9 @@ export function FlowcheckPanel({ owner, repo, number, head }: {
   const [startError, setStartError] = useState("");
   const [pendingRunId, setPendingRunId] = useState("");
 
-  // A run is saved only when it finishes, so poll the list until the run started here appears.
-  useEffect(() => {
-    if (!pendingRunId) return;
-    let polls = 0;
-    const timer = window.setInterval(() => {
-      polls += 1;
-      setReloadKey((key) => key + 1);
-      if (polls >= MAX_RUN_POLLS) setPendingRunId("");
-    }, RUN_POLL_MS);
-    return () => window.clearInterval(timer);
-  }, [pendingRunId]);
 
   useEffect(() => {
-    if (pendingRunId && runs?.some((run) => run.id === pendingRunId)) setPendingRunId("");
+    if (pendingRunId && runs?.some((run) => run.id === pendingRunId && run.status !== "running")) setPendingRunId("");
   }, [pendingRunId, runs]);
 
   useEffect(() => {
@@ -259,24 +317,48 @@ export function FlowcheckPanel({ owner, repo, number, head }: {
     return () => { active = false; };
   }, [owner, repo, number, reloadKey]);
 
-  const latest = runs && [...runs].sort((a, b) => b.startedAt - a.startedAt)[0];
-  const latestId = latest?.id;
+  const latest = runs && latestRealRun(runs);
+  const selected = flowSelection ?? readSelection(window.location.search);
+  const tested = runs ? testedFlowsOf(runs) : [];
+  const requested = tested.find((flow) => flow.id === selected.flow);
+  // A flow named in the URL opens the newest run that tested it, unless the latest run already has it.
+  const viewed = requested && !runHasFlow(latest, selected.flow) ? requested.run : latest;
+  const viewedId = viewed?.id;
+  useEffect(() => {
+    if (!pendingRunId && latest?.status !== "running") return;
+    let polls = 0;
+    const timer = window.setInterval(() => {
+      polls += 1;
+      setReloadKey((key) => key + 1);
+      if (polls >= MAX_RUN_POLLS) setPendingRunId("");
+    }, RUN_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [pendingRunId, latest?.status]);
 
   useEffect(() => {
-    setDetail(undefined);
     setDetailError("");
-    if (!latestId) return;
+    if (!viewedId) return;
     let active = true;
-    getFlowcheckRun(latestId)
+    getFlowcheckRun(viewedId)
       .then((result) => { if (active) setDetail(result); })
       .catch((reason: unknown) => { if (active) setDetailError(messageOf(reason)); });
     return () => { active = false; };
-  }, [latestId]);
+  }, [viewedId, reloadKey]);
 
-  const shown = latest && detail?.run.id === latest.id ? detail.run : latest;
-  const flows = detail?.run.results?.flows ?? [];
-  const artifacts = detail?.artifacts ?? [];
-  const runId = detail?.run.id ?? "";
+  // Detail for another run must not label this run's flows or evidence while its own detail loads.
+  const detailFor = detail && detail.run.id === viewedId ? detail : undefined;
+  const shown = viewed && detailFor ? detailFor.run : viewed;
+  const flows = detailFor?.run.results?.flows ?? [];
+  const artifacts = detailFor?.artifacts ?? [];
+  const runId = detailFor?.run.id ?? "";
+  const newestNote = viewed && latest && viewed.id !== latest.id
+    ? `Showing the newest run that tested this flow, from ${dateFormat.format(viewed.startedAt)}.`
+    : undefined;
+
+  // The journey viewer shows the report's journeys only, so a scripted flow is listed here unless the report already covers its id.
+  const reportedIds = new Set((shown?.report?.journeys ?? []).map((journey) => journey.journeyId));
+  const scriptedFlows = flows.filter((flow) => !reportedIds.has(flow.flowId));
+  const testedElsewhere = tested.filter((flow) => !reportedIds.has(flow.id));
 
   const grouped = new Map<string, Artifact[]>();
   const other: Artifact[] = [];
@@ -314,19 +396,56 @@ export function FlowcheckPanel({ owner, repo, number, head }: {
       {startError && <p className="flowcheck-error" role="alert">{startError}</p>}
       {runs === undefined && !listError && <p className="flowcheck-loading" role="status">Loading Flowcheck runs…</p>}
       {listError && <p className="flowcheck-error" role="alert">Flowcheck runs could not be loaded. {listError}</p>}
-      {runs && runs.length === 0 && <p className="flowcheck-summary">No Flowcheck runs for this pull request yet.</p>}
+      {runs && !latest && <p className="flowcheck-summary">No Flowcheck runs for this pull request yet.</p>}
       {shown && (
         <>
           <p className="flowcheck-summary">{summaryOf(shown)}</p>
-          {!detail && !detailError && <p className="flowcheck-loading" role="status">Loading Flowcheck runs…</p>}
+          {shown.reason && reasonLabels[shown.reason] && (
+            <p className="flowcheck-summary">
+              {reasonLabels[shown.reason]}{" "}
+              {reasonHref(shown.reason) && <a href={reasonHref(shown.reason)}>{reasonAction(shown.reason)}</a>}
+            </p>
+          )}
+          {testedElsewhere.length > 0 && (
+            <section className="flowcheck-tested" aria-labelledby="flowcheck-tested-heading">
+              <h4 id="flowcheck-tested-heading">Flows tested for this pull request</h4>
+              <ul className="flowcheck-run-list" aria-label="Flows tested for this pull request">
+                {testedElsewhere.map((flow) => (
+                  <li key={flow.id} data-flow-id={flow.id}>
+                    <button
+                      className="flowcheck-run-select"
+                      type="button"
+                      aria-current={flow.id === selected.flow ? "true" : undefined}
+                      onClick={() => onFlowSelectionChange?.({ flow: flow.id })}
+                    >
+                      <span className="flowcheck-flow-title">{flow.title}</span>
+                      <span className="flowcheck-flow-result" data-status={flow.status}>{humanStatus(flow.status)}</span>
+                      <time dateTime={new Date(flow.run.startedAt).toISOString()}>{dateFormat.format(flow.run.startedAt)}</time>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+          {!shown.report && newestNote && <p className="flowcheck-summary">{newestNote}</p>}
+          {!detailFor && !detailError && <p className="flowcheck-loading" role="status">Loading Flowcheck runs…</p>}
           {detailError && <p className="flowcheck-error" role="alert">Run details could not be loaded. {detailError}</p>}
-          {flows.length > 0 && (
+          {shown.report && (
+            <FlowRunViewer
+              run={shown}
+              artifacts={artifacts}
+              selection={selected}
+              onSelect={(selection) => onFlowSelectionChange?.(selection)}
+              note={newestNote}
+            />
+          )}
+          {scriptedFlows.length > 0 && (
             <ul className="flowcheck-flows">
-              {flows.map((flow) => {
+              {scriptedFlows.map((flow) => {
                 const failure = [...flow.attempts].reverse().find((attempt) => attempt.message)?.message;
                 const evidence = grouped.get(flow.flowId) ?? [];
                 return (
-                  <li className="flowcheck-flow" key={flow.flowId}>
+                  <li className="flowcheck-flow" key={flow.flowId} data-selected={flow.flowId === selected.flow ? "true" : undefined}>
                     <div className="flowcheck-flow-head">
                       <span className="flowcheck-flow-title">{flow.title}</span>
                       <span className="flowcheck-flow-result" data-status={flow.status}>{statusLabels[flow.status]}</span>
@@ -345,7 +464,7 @@ export function FlowcheckPanel({ owner, repo, number, head }: {
               })}
             </ul>
           )}
-          {other.length > 0 && (
+          {!shown.report && other.length > 0 && (
             <div className="flowcheck-evidence flowcheck-evidence-other">
               <span className="flowcheck-flow-meta">Other evidence</span>
               {other.map((artifact) => (

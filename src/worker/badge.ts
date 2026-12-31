@@ -62,12 +62,12 @@ function textWidth(text: string) {
 }
 
 export function renderBadge(facts: BadgeFacts) {
-  const left = "greptile";
+  const left = "opengreptile";
   const right = badgeMessage(facts);
   const leftWidth = textWidth(left);
   const rightWidth = textWidth(right);
   const width = leftWidth + rightWidth;
-  const label = `open greptile: ${right}`;
+  const label = `OpenGreptile: ${right}`;
   const rightCentre = leftWidth + rightWidth / 2;
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="20" role="img" aria-label="${escapeXml(label)}">
 <title>${escapeXml(label)}</title>

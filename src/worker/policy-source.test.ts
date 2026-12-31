@@ -36,7 +36,7 @@ function repository(files: Record<string, string>) {
 describe('reading a repository policy for the rule tester', () => {
   it('reads the default branch before the first review', async () => {
     const repo = repository({
-      '.greptile/config.json': JSON.stringify({ reviewDrafts: true, commentTypes: ['logic'], strictness: 3 }),
+      '.opengreptile/config.json': JSON.stringify({ reviewDrafts: true, commentTypes: ['logic'], strictness: 3 }),
     });
     const defaultBranch = vi.fn(async () => repo.head);
 
@@ -56,7 +56,7 @@ describe('reading a repository policy for the rule tester', () => {
 
   it('answers with the rule tester output a fresh installation would see', async () => {
     const repo = repository({
-      '.greptile/config.json': JSON.stringify({
+      '.opengreptile/config.json': JSON.stringify({
         commentTypes: ['logic'],
         rules: [{ rule: 'Never log tokens', scope: ['src/**'], severity: 'high' }],
       }),
@@ -82,7 +82,7 @@ describe('reading a repository policy for the rule tester', () => {
   });
 
   it('prefers the head of a reviewed job and does not ask GitHub', async () => {
-    const repo = repository({ '.greptile/config.json': JSON.stringify({ reviewDrafts: true }) });
+    const repo = repository({ '.opengreptile/config.json': JSON.stringify({ reviewDrafts: true }) });
     const defaultBranch = vi.fn(async () => repo.head);
     const policy = await repositoryPolicy({
       owner: 'acme', repo: 'app', jobs: [{ head: repo.head, status: 'completed' }],
@@ -93,7 +93,7 @@ describe('reading a repository policy for the rule tester', () => {
   });
 
   it('falls back to the default branch when the stored head is no longer in the clone', async () => {
-    const repo = repository({ '.greptile/config.json': JSON.stringify({ reviewDrafts: true }) });
+    const repo = repository({ '.opengreptile/config.json': JSON.stringify({ reviewDrafts: true }) });
     const policy = await repositoryPolicy({
       owner: 'acme', repo: 'app', jobs: [{ head: 'f'.repeat(40), status: 'completed' }],
       repositoryPath: repo.directory, defaultBranch: async () => repo.head,

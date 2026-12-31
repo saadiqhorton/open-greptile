@@ -1,5 +1,6 @@
 import { githubUrl, safeGithubUrl } from "../api";
-import type { Job, PullRequestComment } from "../api";
+import type { Job } from "../api";
+import type { PullRequestComment } from "../../worker/types";
 import { dateFormat } from "../format";
 import { reviewSteps } from "../review-steps";
 import { Markdown } from "./Markdown";
@@ -34,7 +35,7 @@ export function ReviewOverview({ job, status, hidden, onOpenLive }: { job: Job; 
   return (
     <section className="review-tab-panel pr-overview" id={`overview-panel-${job.id}`} role="tabpanel" aria-labelledby={`overview-tab-${job.id}`} tabIndex={0} hidden={hidden}>
       {(queued || running) && (
-        <section className="card review-progress" aria-label="Open Greptile review progress">
+        <section className="card review-progress" aria-label="OpenGreptile review progress">
           <h3>Review progress</h3>
           <p className="subtle" role="status">
             {queued ? "Waiting for a worker." : activeStep >= 0 ? reviewSteps[activeStep][1] : "Review is running. Waiting for a progress update from the worker."}

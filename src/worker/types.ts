@@ -1,4 +1,5 @@
-import type { FlowcheckOverrides } from '../flowcheck/types.ts';
+import type { ReviewSettings } from '../review/policy.ts';
+import type { ReviewTier } from '../review/tier-contract.ts';
 
 export type Mode = 'preview' | 'automatic';
 export type ProviderName = 'ollama' | 'openai' | 'anthropic' | 'openai-compatible' | 'opencode' | 'codex-agent' | 'claude-code';
@@ -24,6 +25,10 @@ export interface Job {
   installationId: number;
   status: string;
   pullState?: PullRequestState;
+  /** When the pull request merged (ms since epoch), from Convex. Absent for pull requests that have not merged. */
+  mergedAt?: number;
+  /** The pull request's current head commit, which a force push can return to an older job. */
+  pullHead?: string;
   createdAt: number;
   updatedAt?: number;
   attempts?: number;
@@ -49,8 +54,8 @@ export interface RepoSettings {
   repo: string;
   mode?: Mode;
   provider?: ProviderName;
-  /** Flowcheck settings made on the dashboard. They win over the repository's .greptile/flowcheck.json. */
-  flowcheck?: FlowcheckOverrides;
+  /** Repository-level review defaults; the repository's own `.opengreptile.json` files still win. */
+  review?: ReviewSettings;
 }
 
 export const repoKey = (owner: string, repo: string) => `${owner}/${repo}`.toLowerCase();
@@ -90,6 +95,8 @@ export interface PriorFinding {
   url: string;
   path: string;
   title: string;
+  /** The line the thread was opened on; rows stored before it was kept have none. */
+  line?: number;
   severity?: string;
   category?: string;
   /** GitHub thread `isResolved`. */
@@ -135,4 +142,10 @@ export type StoredReview = import('../review/index.ts').ReviewResult & {
   durablePreview?: true;
   unresolved?: ReviewLink[];
   checks?: CheckEvidence[];
+  /** How many stored reviews this pull request has, this one included (footer `Reviews (N)`). */
+  reviews?: number;
+  /** The reviewed head commit: its link and full message, from the worker's clone. */
+  commit?: { sha: string; url: string; message: string };
+  /** The tier this review ran at: BASE, PLUS or APEX (TIER-8). */
+  tier?: ReviewTier;
 };

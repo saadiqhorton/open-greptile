@@ -368,7 +368,7 @@ function Repositories({ installationId }: { installationId: string }) {
         </span>
       </div>
       <p className="setup-hint">
-        Open Greptile reviews pull requests only in these repositories. To add or remove one, use <strong>Manage on GitHub</strong>:
+        OpenGreptile reviews pull requests only in these repositories. To add or remove one, use <strong>Manage on GitHub</strong>:
         it opens this installation on GitHub, the one place repository access is changed. Then press Refresh; reviews use the new access straight away.
       </p>
       <div className="setup-actions">

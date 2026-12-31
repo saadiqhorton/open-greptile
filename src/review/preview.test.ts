@@ -35,7 +35,7 @@ describe("rule tester (P2-06)", () => {
 
   it("shows the rules, the minimum severity and what would be posted", async () => {
     const preview = policyPreview(await policy({
-      ".greptile/config.json": {
+      ".opengreptile/config.json": {
         commentTypes: ["logic"],
         nitpickLevel: "off",
         rules: [{ id: "money", rule: "Never use floating point for money.", scope: ["src/**"], severity: "high" }],
@@ -47,7 +47,7 @@ describe("rule tester (P2-06)", () => {
     expect(preview.commentTypes).toEqual(["logic"]);
     expect(preview.nitpickLimit).toBe(0);
     expect(preview.rules).toEqual([
-      expect.objectContaining({ path: ".greptile/config.json", content: "[high] Never use floating point for money.", appliesTo: ["src/orders/reconcile.ts"] }),
+      expect.objectContaining({ path: ".opengreptile/config.json", content: "[high] Never use floating point for money.", appliesTo: ["src/orders/reconcile.ts"] }),
     ]);
 
     // P2 in src/ is below the rule's severity; the same P2 in docs/ is fine.
@@ -63,7 +63,7 @@ describe("rule tester (P2-06)", () => {
   });
 
   it("keeps every type and nitpick when nothing is configured", async () => {
-    const preview = policyPreview(await policy({ ".greptile/config.json": {} }), diff);
+    const preview = policyPreview(await policy({ ".opengreptile/config.json": {} }), diff);
     expect(preview.minimumSeverity["src/a.ts"]).toBeUndefined();
     expect(preview.commentTypes.sort()).toEqual(["logic", "style", "syntax"]);
     expect(preview.nitpickLimit).toBe("unlimited");
@@ -73,7 +73,7 @@ describe("rule tester (P2-06)", () => {
   });
 
   it("answers for an empty diff instead of failing", async () => {
-    const preview = policyPreview(await policy({ ".greptile/config.json": { commentTypes: ["syntax"] } }), "");
+    const preview = policyPreview(await policy({ ".opengreptile/config.json": { commentTypes: ["syntax"] } }), "");
     expect(preview.files).toEqual([]);
     expect(preview.commentTypes).toEqual(["syntax"]);
     expect(preview.samples.find((sample) => sample.category === "logic")).toMatchObject({ posted: false });

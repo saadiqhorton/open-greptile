@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { chmod, mkdir, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
 import { join, posix } from 'node:path';
@@ -12,7 +12,8 @@ import { buildGraph } from './graph/build.ts';
 import { blastRadius } from './graph/blast.ts';
 import { exportCommit, makeTreeWritable } from './sandbox/checkout.ts';
 import { buildDockerRunArgs, buildEnvFileText } from './sandbox/docker-args.ts';
-import { startEgressProxy, type EgressProxy } from './sandbox/egress.ts';
+import { execDocker } from './sandbox/image.ts';
+import { startIsolatedEgress, type IsolatedEgress } from './sandbox/network.ts';
 import type { FlowcheckStore } from './store.ts';
 import type {
   ChangedLines,
@@ -41,19 +42,26 @@ export interface FlowcheckRunInput {
   trigger: 'pull_request' | 'manual';
   runId?: string; // default crypto.randomUUID() (lowercase)
   store: FlowcheckStore;
+  /**
+   * Whether the pass saves its own run row. Default true. A composing caller that owns the shared
+   * run row (the worker service merging a journey pass into the same run) passes false so this
+   * pass's terminal result cannot overwrite the aggregate before the other pass has run.
+   */
+  persistRun?: boolean;
   evidence: EvidenceStore;
   workRoot: string; // absolute directory for per-run work folders
-  image: string; // sandbox image, for example open-greptile-flowcheck:local
+  image: string; // sandbox image, for example open-greptile-flowcheck:driver-v2
   dockerBin?: string; // default "docker"
-  egressGateway?: string; // host address reachable from the bridge network, default "172.17.0.1"
   ask?: (prompt: string) => Promise<string>; // optional model used only to rank flows
   prepareSandbox?: (signal?: AbortSignal) => Promise<void>; // makes the sandbox image ready; runs only when flows will run
+  /** Default startIsolatedEgress. Injection seam for tests: the lease itself is production code. */
+  startEgress?: typeof startIsolatedEgress;
   signal?: AbortSignal;
   now?: () => number; // default Date.now
   spawnDocker?: (
     args: string[],
     options: { signal?: AbortSignal; timeoutMs: number; name: string },
-  ) => Promise<{ code: number | null; timedOut: boolean }>; // injectable for tests; default spawns dockerBin with node:child_process spawn and no shell, and on timeout runs `docker kill <name>`
+  ) => Promise<{ code: number | null; timedOut: boolean }>; // injectable for tests; default confirms daemon removal and reaps the attached CLI before settling
 }
 
 type SpawnDocker = NonNullable<FlowcheckRunInput['spawnDocker']>;
@@ -86,15 +94,19 @@ class FlowcheckStop extends Error {
   }
 }
 
-const CONFIG_PATH = '.greptile/flowcheck.json';
-const FLOWS_DIR = '.greptile/flows';
+/** The Docker CLI is gone, but its daemon has not confirmed the workload stopped. Keep its lease. */
+class SandboxCleanupError extends Error {}
+
+const CONFIG_PATH = '.opengreptile/flowcheck.json';
+const FLOWS_DIR = '.opengreptile/flows';
 const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'];
 const SKIPPED_DIRS = new Set(['node_modules', 'dist']);
 const MAX_GRAPH_FILES = 3000;
 const MAX_GRAPH_BYTES = 20 * 1024 * 1024;
 const MAX_PROMPT_FILES = 200;
-const DEFAULT_EGRESS_GATEWAY = '172.17.0.1';
 const FLOW_STATUSES: readonly FlowStatus[] = ['passed', 'failed', 'error', 'skipped'];
+const CONTAINER_CLEANUP_TIMEOUT_MS = 10_000;
+const CONTAINER_EXIT_GRACE_MS = 5_000;
 
 /** Runs one Flowcheck pass for a pull request. Never throws: failures become a run with status 'error'. */
 export async function runFlowcheck(input: FlowcheckRunInput): Promise<FlowcheckRun> {
@@ -118,10 +130,12 @@ export async function runFlowcheck(input: FlowcheckRunInput): Promise<FlowcheckR
   }
 
   const run = buildRun(input, runId, startedAt, now(), outcome);
-  try {
-    input.store.saveRun(run);
-  } catch {
-    // The run is still returned so the caller sees its status. runFlowcheck never throws.
+  if (input.persistRun !== false) {
+    try {
+      input.store.saveRun(run);
+    } catch {
+      // The run is still returned so the caller sees its status. runFlowcheck never throws.
+    }
   }
   return run;
 }
@@ -361,12 +375,22 @@ async function runInSandbox(
   flows: Flow[],
   spawnDocker: SpawnDocker,
 ): Promise<Outcome> {
-  let proxy: EgressProxy | undefined;
+  const startEgress = input.startEgress ?? startIsolatedEgress;
+  let egress: IsolatedEgress | undefined;
+  let workloadStopped = true;
   try {
-    let egressUrl: string | undefined;
+    // Only an allowlist run gets a lease: none and open keep their existing none/bridge network.
     if (config.network === 'allowlist') {
-      proxy = await startEgressProxy({ allowedDomains: config.allowedDomains, host: '0.0.0.0' });
-      egressUrl = `http://${input.egressGateway ?? DEFAULT_EGRESS_GATEWAY}:${proxy.port}`;
+      try {
+        egress = await startEgress({
+          image: input.image,
+          allowedDomains: config.allowedDomains,
+          ...(input.signal === undefined ? {} : { signal: input.signal }),
+          ...(input.dockerBin === undefined ? {} : { dockerBin: input.dockerBin }),
+        });
+      } catch {
+        throw new FlowcheckStop('sandbox_failed');
+      }
     }
 
     await mkdir(layout.evidenceDir, { recursive: true, mode: 0o700 });
@@ -380,7 +404,7 @@ async function runInSandbox(
       planFile: layout.planFile,
       envFile: layout.envFile,
       network: config.network,
-      ...(egressUrl === undefined ? {} : { egressUrl }),
+      ...(egress === undefined ? {} : { egressUrl: egress.egressUrl, networkName: egress.networkName }),
       desktop: flows.some((flow) => flow.mode === 'desktop'),
     });
 
@@ -391,7 +415,8 @@ async function runInSandbox(
         timeoutMs: config.timeoutSeconds * 1000,
         name: layout.name,
       });
-    } catch {
+    } catch (error) {
+      workloadStopped = !(error instanceof SandboxCleanupError);
       throw new FlowcheckStop('sandbox_failed');
     }
 
@@ -402,7 +427,14 @@ async function runInSandbox(
     if (!results) throw new FlowcheckStop('sandbox_failed');
     return summarize(results);
   } finally {
-    await proxy?.close().catch(() => undefined);
+    // A failed daemon cleanup must not detach the proxy/network from an unconfirmed workload.
+    if (workloadStopped && egress !== undefined) {
+      try {
+        await egress.close();
+      } catch {
+        throw new FlowcheckStop('sandbox_failed');
+      }
+    }
   }
 }
 
@@ -483,38 +515,100 @@ function isSandboxResults(value: unknown): value is SandboxResults {
   return Array.isArray(value.flows) && value.flows.every(isFlowResult);
 }
 
-function containerStop(name: string, dockerBin: string, child: ReturnType<typeof spawn>): void {
-  const killer = spawn(dockerBin, ['kill', name], { stdio: 'ignore' });
-  killer.on('error', () => undefined);
-  child.kill('SIGKILL');
+/** A local CLI exit alone does not prove that the daemon stopped its container. */
+async function waitForContainerCliExit(exited: Promise<void>, hasExited: () => boolean): Promise<boolean> {
+  if (hasExited()) return true;
+  const { promise, resolve } = Promise.withResolvers<boolean>();
+  const timer = setTimeout(() => resolve(false), CONTAINER_EXIT_GRACE_MS);
+  void exited.then(() => resolve(true));
+  try {
+    return await promise;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
-/** Default: `dockerBin run` with no shell. On timeout or abort, kills the named container. */
-function defaultSpawnDocker(dockerBin: string): SpawnDocker {
-  return (args, options) =>
-    new Promise<SpawnResult>((resolve, reject) => {
-      const child = spawn(dockerBin, args, { stdio: 'ignore' });
-      let timedOut = false;
-      const stop = (): void => containerStop(options.name, dockerBin, child);
-      const onAbort = (): void => stop();
-      const timer = setTimeout(() => {
-        timedOut = true;
-        stop();
-      }, options.timeoutMs);
-      const release = (): void => {
-        clearTimeout(timer);
-        options.signal?.removeEventListener('abort', onAbort);
-      };
+async function containerStop(
+  name: string,
+  dockerBin: string,
+  child: ChildProcess,
+  exited: Promise<void>,
+  hasExited: () => boolean,
+): Promise<void> {
+  const exec = execDocker(dockerBin);
+  const remove = async (): Promise<void> => {
+    const result = await exec(['rm', '--force', name], CONTAINER_CLEANUP_TIMEOUT_MS);
+    if (result.code !== 0 && !/no such container/i.test(result.stderr)) {
+      throw new Error('Docker did not confirm container removal');
+    }
+  };
+  try {
+    try {
+      await remove();
+    } catch {
+      // A daemon-side kill can unblock removal. Its success is not the final confirmation.
+      await exec(['kill', name], CONTAINER_CLEANUP_TIMEOUT_MS).catch(() => undefined);
+    }
+    let reaped = await waitForContainerCliExit(exited, hasExited);
+    if (!reaped) {
+      child.kill('SIGKILL');
+      reaped = await waitForContainerCliExit(exited, hasExited);
+    }
+    // The first removal may report missing while `run` is still creating the container.
+    // Reconcile only after its attached CLI has exited, including when that CLI needed SIGKILL.
+    await remove();
+    if (!reaped) throw new Error('the attached Docker CLI did not exit after SIGKILL');
+  } catch {
+    throw new SandboxCleanupError('could not confirm that the sandbox workload stopped');
+  }
+}
 
-      if (options.signal?.aborted) stop();
-      options.signal?.addEventListener('abort', onAbort, { once: true });
-      child.on('error', (error) => {
-        release();
-        reject(error);
-      });
-      child.on('close', (code) => {
-        release();
-        resolve({ code, timedOut });
-      });
+/** Default: settle only after bounded daemon removal and reaping, including abort/error paths. */
+function defaultSpawnDocker(dockerBin: string): SpawnDocker {
+  return async (args, options) => {
+    options.signal?.throwIfAborted();
+    const child = spawn(dockerBin, args, { stdio: 'ignore' });
+    const exited = Promise.withResolvers<void>();
+    const stopped = Promise.withResolvers<void>();
+    let closed = false;
+    let code: number | null = null;
+    let spawnError: Error | undefined;
+    let timedOut = false;
+    let stopping: Promise<void> | undefined;
+    let stopFailure: unknown;
+    child.once('error', (error) => { spawnError = error; });
+    child.once('close', (exitCode) => {
+      closed = true;
+      code = exitCode;
+      exited.resolve();
     });
+    const stop = (): void => {
+      clearTimeout(timer);
+      if (stopping !== undefined || child.pid === undefined) return;
+      // Observe rejection immediately: the attached CLI can outlive a failed daemon command.
+      stopping = containerStop(options.name, dockerBin, child, exited.promise, () => closed).then(
+        () => { stopped.resolve(); },
+        (error: unknown) => { stopFailure = error; stopped.resolve(); },
+      );
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      stop();
+    }, options.timeoutMs);
+    options.signal?.addEventListener('abort', stop, { once: true });
+    // Register first, then recheck so an abort during registration cannot disappear.
+    if (options.signal?.aborted) stop();
+    try {
+      await Promise.race([exited.promise, stopped.promise]);
+      stop();
+      await stopping;
+      if (stopFailure !== undefined) throw stopFailure;
+      if (spawnError !== undefined) throw spawnError;
+      options.signal?.throwIfAborted();
+      return { code, timedOut };
+    } finally {
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', stop);
+    }
+  };
 }

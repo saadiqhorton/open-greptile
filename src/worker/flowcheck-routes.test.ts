@@ -47,6 +47,7 @@ beforeEach(async () => {
     store: new FlowcheckStore(new DatabaseSync(':memory:')),
     evidence: new EvidenceStore(root),
     startRun: startRun as FlowcheckRoutesDeps['startRun'],
+    startOnDemandRun: vi.fn(async () => 'run-on-demand-1') as FlowcheckRoutesDeps['startOnDemandRun'],
     findDraftHash: async (owner, repo, flowId) => drafts.get(`${owner}/${repo}/${flowId}`),
     sandbox: {
       status: async () => ({ docker: { available: true, version: '29.0.0' }, image: { name: 'open-greptile-flowcheck:local', state: 'missing' } }),
@@ -138,6 +139,26 @@ describe('artifactHandler', () => {
   it('returns 404 for a missing artifact', async () => {
     const result = await artifactHandler(deps, RUN_ID, 'missing.png');
     expect(result).toEqual({ status: 404, body: { error: 'artifact_not_found' } });
+  });
+
+  it('serves evidence through day 30, then reports expiry without deleting the result', async () => {
+    const finishedAt = 1_000;
+    const day30 = finishedAt + 30 * 24 * 60 * 60 * 1_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(day30);
+    try {
+      deps.store.saveRun(makeRun({ finishedAt }));
+      await deps.evidence.saveArtifact(RUN_ID, 'journey.webm', new Uint8Array([9]));
+      expect((await artifactHandler(deps, RUN_ID, 'journey.webm')).status).toBe(200);
+      clock.mockReturnValue(day30 + 1);
+      expect(await artifactHandler(deps, RUN_ID, 'journey.webm')).toEqual({
+        status: 410, body: { error: 'artifact_expired' },
+      });
+      expect(deps.store.loadRun(RUN_ID)).toMatchObject({ status: 'passed', finishedAt });
+      deps.store.saveRun(makeRun({ status: 'running', finishedAt }));
+      expect((await artifactHandler(deps, RUN_ID, 'journey.webm')).status).toBe(200);
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
 

@@ -6,11 +6,14 @@ import {
   SourceIndex, type ContextSnippet, type SemanticSearch,
 } from "./context.ts";
 import { buildReviewDiff } from "./diff.ts";
-import { ReviewPolicy } from "./policy.ts";
+import { ReviewPolicy, type ReviewSettings } from "./policy.ts";
 import { answerReviewQuestion, modelReview, type ModelResponse } from "./providers.ts";
 import { severityRank, severityWeight } from "./severity.ts";
 import { defaultSummarySettings } from "./summary.ts";
 import type { Finding, InlineFinding, ReviewerProgress, ReviewOptions, ReviewResult } from "./types.ts";
+import { riskLevels } from "../worker/auto-approve.ts";
+import { profileFor } from "./tiers.ts";
+import { verifyFindings } from "./tier-verify.ts";
 
 export { answerReviewQuestion } from "./providers.ts";
 export { ReviewEngineError } from "./types.ts";
@@ -21,13 +24,6 @@ export type { ReviewDiff, ReviewDiffFile } from "./diff.ts";
 export type { SemanticSearch } from "./context.ts";
 
 const MAX_CONTEXT_CHARS = 12000;
-/**
- * Changed-line characters per model call when the caller sets no batchChars. A
- * reasoning model's thinking grows faster than its input: measured on DeepSeek V4.1
- * Flash at low effort, 8,000 characters took 17 s, 24,000 took 66 s and 48,000 took
- * 197 s. Small batches run in parallel finish sooner than a few large ones.
- */
-const DEFAULT_REVIEW_BATCH_CHARS = 8_000;
 const MAX_LIVE_ACTIVE_DIFF_BYTES = 12 * 1024;
 // A single source line larger than one request cannot be safely split because
 // model citations must match the complete original line exactly.
@@ -70,6 +66,7 @@ export async function reviewPreflight(options: {
   repositoryPath: string;
   head: string;
   policyRef?: string;
+  settingsDefaults?: readonly ReviewSettings[];
   facts?: PullRequestFacts;
   draft?: boolean;
   signal?: AbortSignal;
@@ -77,14 +74,17 @@ export async function reviewPreflight(options: {
   const repository = new Repository(options.repositoryPath, options.signal);
   const policy = new ReviewPolicy();
   const ref = options.policyRef ?? options.head;
-  await policy.load(repository, await repository.tree(ref));
+  await policy.load(repository, await repository.tree(ref), options.settingsDefaults);
   if (options.draft && !policy.reviewDrafts()) return "draft";
   const match = policy.filter(options.facts ?? {});
   return match && filterReason(match);
 }
 
-export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
+export async function runReview(options: ReviewOptions & { include?: readonly string[] }): Promise<ReviewResult> {
   const repository = new Repository(options.repositoryPath, options.signal);
+  // CLI --include names changed files that the sensitive-path filter would otherwise hold back.
+  const included = new Set(options.include ?? []);
+  const reviewablePath = (path: string) => included.has(path) || sourceAllowed(path);
   const [base, head] = await Promise.all([repository.resolve(options.base), repository.resolve(options.head)]);
   const policyRef = options.policyRef ? await repository.resolve(options.policyRef) : base;
   const [changes, baseTree, headTree, policyTree] = await Promise.all([
@@ -93,16 +93,18 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
   ]);
   const rulesTree = policyTree ?? baseTree;
   const policy = new ReviewPolicy();
-  await policy.load(repository, rulesTree);
+  await policy.load(repository, rulesTree, options.settingsDefaults);
   const knowledgeOverview = trackedOverview(head, [...headTree.keys()]
-    .filter((path) => sourceAllowed(path) && policy.allowed(path)));
-  if (options.durable && options.provider.kind === "openai-compatible") {
+    .filter((path) => reviewablePath(path) && policy.allowed(path)));
+  const tier = options.tier ?? "BASE";
+  const profile = profileFor(tier, options.provider, options);
+  if (profile.durable && options.durable) {
     const { investigateChanges } = await import("./durable-review.ts");
     const result = await investigateChanges({
-      run: options.durable, options, repository, base, head, policyRef, policy, changes, baseTree, headTree, rulesTree,
+      run: options.durable, options: { ...options, provider: profile.provider }, repository, base, head, policyRef, policy, changes, baseTree, headTree, rulesTree, reviewablePath,
     });
     const verified = verifyResult(
-      result.inspectedPatches, result.snippets, result.response, policy, 0, 0, options.extras === true, result.summarySettings,
+      result.inspectedPatches, result.snippets, result.response, policy, 0, 0, options.extras === true, result.summarySettings, reviewablePath,
     );
     return {
       ...verified,
@@ -117,6 +119,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
       coverage: result.coverage,
       knowledgeOverview,
       diff: buildReviewDiff(result.patches, result.skipped),
+      tier,
     };
   }
   const patches: Patch[] = [];
@@ -125,7 +128,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
   for (const file of changes) {
     if (!policy.allowed(file.path) || !policy.allowed(file.basePath)) continue;
     const size = Math.max(baseTree.get(file.basePath)?.size ?? 0, headTree.get(file.path)?.size ?? 0);
-    if (!sourceAllowed(file.path) || !sourceAllowed(file.basePath)) {
+    if (!reviewablePath(file.path) || !reviewablePath(file.basePath)) {
       skipped++;
       continue;
     }
@@ -141,7 +144,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
     patches.push(patch);
   }
 
-  const batchChars = options.batchChars ?? DEFAULT_REVIEW_BATCH_CHARS;
+  const batchChars = profile.batchChars;
   const { batches, oversizedLines } = reviewBatches(patches, batchChars);
   const skippedLines = oversizedLines.length;
   skipped += new Set(oversizedLines.map(({ path }) => path)).size;
@@ -157,6 +160,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
       knowledgeOverview,
       summarySettings: policy.summary(changes.flatMap(({ path, basePath }) => [path, basePath])),
       diff: buildReviewDiff([], skipped),
+      tier,
     };
   }
 
@@ -204,12 +208,29 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
   options.record?.("index", performance.now() - indexStarted);
 
   const reviewedPaths = patches.map(({ file }) => file.path);
-  const rules = [...await rulesFor(repository, rulesTree, reviewedPaths), ...policy.rules(reviewedPaths)];
+  const customRules = new Map<string, { path: string; content: string; appliesTo: string[] }>();
+  for (const path of reviewedPaths) {
+    for (const { id, body } of options.customRules?.(path) ?? []) {
+      const rule = customRules.get(id) ?? { path: `custom-rule:${id}`, content: body, appliesTo: [] };
+      rule.appliesTo.push(path);
+      customRules.set(id, rule);
+    }
+  }
+  // Capped like the repository's own rules, so a large rule store cannot flood the prompt.
+  const rules = [...await rulesFor(repository, rulesTree, reviewedPaths), ...policy.rules(reviewedPaths), ...[...customRules.values()].slice(0, 20)];
+  // Organization risk definitions come first so the six-item cap never drops them (APPR-21).
+  const riskDefinitions = policy.riskDefinitions();
   const knowledge = [
+    ...(riskDefinitions ? [{ title: "Risk definitions", content: riskDefinitions }] : []),
     ...(options.knowledge ?? []),
+    ...policy.customContextItems(reviewedPaths),
     ...await policy.contextFiles(repository, headTree, reviewedPaths),
     ...await repositoryKnowledge(repository, rulesTree, (path) => policy.allowed(path)),
-  ].slice(0, 6).map(({ title, content }) => ({ title: title.slice(0, 120), content: content.slice(0, 2000) }));
+  ].slice(0, 6).map(({ title, content }) => ({
+    title: title.slice(0, 120),
+    // Settings accepts risk definitions up to its own limit, so they are not cut to the size of a background note.
+    content: content === riskDefinitions ? content : content.slice(0, 2000),
+  }));
   const summarySettings = policy.summary(patches.map(({ file }) => file.path));
   const modelStarted = performance.now();
   const batchProgress = { total: batches.length, completed: 0, active: 0 };
@@ -264,6 +285,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
   };
   reportBatchProgress();
   reportReviewerProgress();
+  let verifierDropped = 0;
   const responses = await runBounded(batches, options.batchConcurrency ?? 2, options.signal, async (batch, index, signal) => {
     batchProgress.active++;
     const batchPatches = patchesForBatch(patches, batch);
@@ -272,7 +294,7 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
     reportReviewerProgress();
     let succeeded = false;
     try {
-      const response = await modelReview(options.provider, JSON.stringify({
+      let response = await modelReview(profile.provider, JSON.stringify({
       changedLines: batch,
       patches: batchPatches.filter(({ text }) => text.length <= batchChars)
         .map(({ file, text }) => ({ path: file.path, diff: text })),
@@ -290,6 +312,13 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
         // Always stream: a streamed call that goes silent is caught as stalled and resent
         // within 90 s, where a buffered one can only time out after the whole budget.
       } : { onModelText: () => {} });
+      if (profile.verify && response.findings.length) {
+        const verified = await verifyFindings(profile.provider, response.findings,
+          // A finding on a removed line of a renamed file carries the old path, so fall back to the previous name.
+          (path) => (batchPatches.find(({ file }) => file.path === path) ?? batchPatches.find(({ file }) => file.basePath === path))?.text ?? "", signal);
+        verifierDropped += verified.dropped;
+        response = { ...response, findings: verified.findings };
+      }
       succeeded = true;
       for (const finding of response.findings) {
         const title = finding.title.trim().slice(0, 180);
@@ -318,14 +347,18 @@ export async function runReview(options: ReviewOptions): Promise<ReviewResult> {
       reportReviewerProgress();
     }
   });
+  if (verifierDropped) console.warn(`Finding verification dropped ${verifierDropped} unsupported findings.`);
   const result = mergeResponses(responses);
   options.record?.("model", performance.now() - modelStarted);
 
   return {
-    ...verifyResult(patches, snippets, result, policy, skipped, skippedLines, options.extras === true, summarySettings),
+    ...verifyResult(patches, snippets, result, policy, skipped, skippedLines, options.extras === true, summarySettings, reviewablePath),
+    tier,
+    // Every touched directory has a say, including through ignored files and old rename paths (APPR-15).
+    autoApprove: policy.autoApprove(changes.flatMap(({ path, basePath }) => [path, basePath])),
     knowledgeOverview,
     // The reviewed patch travels with the review so the dashboard can show it, and stays on this worker.
-    diff: buildReviewDiff(patches, skipped),
+    diff: buildReviewDiff(patches, skipped, reviewablePath),
   };
 }
 
@@ -370,6 +403,9 @@ function mergeResponses(responses: ModelResponse[]): ModelResponse {
       "Reviewed the changed source and relevant repository context.",
     findings: responses.flatMap(({ findings }) => findings),
     reviewReadiness: Math.min(5, ...responses.map(({ reviewReadiness }) => reviewReadiness)),
+    // One unassessed batch leaves the whole review unassessed; otherwise the highest batch level stands (APPR-20).
+    riskLevel: responses.some(({ riskLevel }) => riskLevel == null) ? null
+      : riskLevels[Math.max(...responses.map(({ riskLevel }) => riskLevels.indexOf(riskLevel!)))],
     diagram: responses.find(({ diagram }) => diagram)?.diagram ?? null,
     draftTests: responses.find(({ draftTests }) => draftTests)?.draftTests ?? null,
   };
@@ -430,6 +466,8 @@ export async function answerPullRequestQuestion(options: {
   semantic?: SemanticSearch;
   /** What the source search looks for: the question (chat, default) or the diff (code tour). */
   searchFrom?: "question" | "diff";
+  /** Dashboard review settings under the repository's own config (see ReviewOptions.settingsDefaults). */
+  settingsDefaults?: readonly ReviewSettings[];
   signal?: AbortSignal;
 }): Promise<string> {
   const repository = new Repository(options.repositoryPath, options.signal);
@@ -486,13 +524,13 @@ async function questionContext(
   head: string,
   patches: Patch[],
   changedPaths: string[],
-  options: { policyRef?: string; indexPath?: string; semantic?: SemanticSearch; searchFrom?: "question" | "diff"; query: string; signal?: AbortSignal },
+  options: { policyRef?: string; indexPath?: string; semantic?: SemanticSearch; searchFrom?: "question" | "diff"; query: string; signal?: AbortSignal; settingsDefaults?: readonly ReviewSettings[] },
 ): Promise<ContextSnippet[]> {
   try {
     const policyRef = options.policyRef ? await repository.resolve(options.policyRef) : base;
     const [headTree, policyTree] = await Promise.all([repository.tree(head), repository.tree(policyRef)]);
     const policy = new ReviewPolicy();
-    await policy.load(repository, policyTree);
+    await policy.load(repository, policyTree, options.settingsDefaults);
     const index = new SourceIndex(options.indexPath, snapshotKey(head));
     try {
       await index.update(repository, headTree, (path) => policy.allowed(path));
@@ -527,6 +565,7 @@ function verifyResult(
   skippedLines: number,
   extras: boolean,
   summarySettings = defaultSummarySettings(),
+  reviewablePath: (path: string) => boolean = sourceAllowed,
 ): ReviewResult {
   const findings: InlineFinding[] = [];
   const outsideDiff: Finding[] = [];
@@ -538,7 +577,7 @@ function verifyResult(
   for (const finding of sorted) {
     if (findings.length + outsideDiff.length >= 5) break;
     if (!finding.title.trim() || !finding.body.trim()) continue;
-    if (!sourceAllowed(finding.path) || finding.line <= 0 || !finding.evidence.trim()) {
+    if (!reviewablePath(finding.path) || finding.line <= 0 || !finding.evidence.trim()) {
       rejected++;
       continue;
     }
@@ -585,6 +624,8 @@ function verifyResult(
       severity: finding.severity,
       title: finding.title.trim().slice(0, 180),
       body: finding.body.trim().slice(0, 2000),
+      // Learning groups votes by comment type, so it travels with the finding.
+      category: finding.category,
       suggestion,
       // A stored review without this flag keeps its suggestion as plain text.
       ...(suggestion && replacement && finding.suggestionIsReplacement === true ? { suggestionIsReplacement: true } : {}),
@@ -606,7 +647,7 @@ function verifyResult(
     verdict: hasFindings ? "findings" : skipped || rejected ? "incomplete" : "clean",
     // The model judges complexity and fit with repository patterns. Verified
     // issues can only lower that rating, and incomplete coverage cannot read as
-    // safe to merge. Greptile's exact scoring formula is not public.
+    // safe to merge. The exact scoring formula is not public.
     confidence: Math.min(
       response.reviewReadiness,
       Math.max(0, 5 - findingPenalty),
@@ -615,10 +656,12 @@ function verifyResult(
     findings,
     outsideDiff,
     filesReviewed: patches.length,
+    // Undefined when the model gave no level, so a risk ceiling withholds approval (APPR-18).
+    riskLevel: response.riskLevel ?? undefined,
     // The renderer (GitHub) and the dashboard decide whether the source is safe
     // and small enough to draw; oversized or unsafe source degrades to text.
     diagram: (extras || summarySettings.sections.diagram.enabled) &&
-      /^(?:sequenceDiagram|flowchart|graph)\b/.test(response.diagram?.trim() ?? "")
+      /^(?:sequenceDiagram|erDiagram|classDiagram|flowchart|graph)\b/.test(response.diagram?.trim() ?? "")
       ? response.diagram?.trim().slice(0, MAX_DIAGRAM_SOURCE)
       : undefined,
     draftTests: extras ? response.draftTests?.trim().slice(0, 4000) || undefined : undefined,

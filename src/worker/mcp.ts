@@ -1,28 +1,23 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { z } from 'zod';
+import { fileChangedSince, installedRepositories, pullRequestCommitFiles } from './github.ts';
 import { listJobs } from './remote.ts';
 import { runKey } from './jobs.ts';
-import { loadReview } from './store.ts';
+import { loadReview, withPullDetails } from './store.ts';
+import { createMcpServer } from './mcp-server.ts';
+import { localTools } from './mcp-local-tools.ts';
+import { catalogTools } from './mcp-tools/catalog.ts';
+import { reviewTools } from './mcp-tools/reviews.ts';
+import { settingsTools } from './mcp-tools/settings.ts';
+import { analyticsTools } from './mcp-tools/analytics.ts';
+import { findingTools } from './mcp-tools/findings.ts';
+import { pullRequestTools } from './mcp-tools/pull-requests.ts';
+import { commentTools } from './mcp-tools/comments.ts';
+import type { McpDeps } from './mcp-tools/types.ts';
 
-const server = new McpServer({ name: 'open-greptile-worker', version: '0.1.0' });
-const textResult = (data: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(data) }] });
+const deps: McpDeps = {
+  repositories: () => installedRepositories().catch(() => []),
+  jobs: async () => withPullDetails(await listJobs()),
+};
 
-server.registerTool('list_reviews', {
-  title: 'List GitHub review jobs',
-  description: 'List recent review jobs and their status from this worker’s Convex instance.',
-  inputSchema: { limit: z.number().int().min(1).max(50).default(15) },
-  annotations: { readOnlyHint: true },
-}, async ({ limit }) => textResult((await listJobs()).slice(0, limit)));
-
-server.registerTool('get_review', {
-  title: 'Get a review from this worker',
-  description: 'Read full findings and cited locations from a locally stored review, if the review ran on this worker.',
-  inputSchema: { id: z.string().max(100) },
-  annotations: { readOnlyHint: true },
-}, async ({ id }) => {
-  const job = (await listJobs()).find((entry) => entry.id === id);
-  const result = job && loadReview(runKey(job));
-  return textResult(result ?? { error: 'review_unavailable' });
-});
+const server = createMcpServer([...localTools({ listJobs, loadStoredReview: (job) => loadReview(runKey(job)) }), ...reviewTools(deps), ...catalogTools(deps), ...settingsTools(deps), ...analyticsTools(deps), ...findingTools(deps), ...pullRequestTools(deps), ...commentTools({ ...deps, commitFiles: pullRequestCommitFiles, fileChangedSince })]);
 await server.connect(new StdioServerTransport());

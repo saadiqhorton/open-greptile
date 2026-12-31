@@ -4,19 +4,19 @@ Brownfield adoption on 2026-11-29. The full product description is in [README.md
 
 ## Observed
 
-- **What it is:** Open Greptile is a self-hosted, MIT-licensed reviewer for GitHub pull requests.
+- **What it is:** OpenGreptile is free, self-hosted, MIT-licensed software for reviewing GitHub pull requests. OpenGreptile has no product billing, subscriptions, credits, seats, invoices, checkout, or paid-feature gates. Review-depth, workload, concurrency, and flow settings control behavior, not monetization. Hosting and upstream model providers can charge independently; third-party inference is not promised to be free.
 - **Review flow:**
   1. A GitHub App webhook reaches an always-on Node worker, which checks its HMAC signature.
   2. The worker reads the diff plus related files (found with a SQLite FTS5 keyword index) and asks a model for findings.
   3. It checks each finding against real source lines.
   4. It previews findings in a private dashboard, or publishes them as PR review comments (`REVIEW_MODE=preview|automatic`).
 - **Privacy boundary:** Convex only coordinates jobs and holds metadata (job state, counts, error codes). Diffs, source, prompts, findings, credentials and maintainer notes stay on the worker. This is a core design rule.
-- **Model providers:** Ollama (default `qwen2.5-coder:7b`), the OpenAI API, the Anthropic API, Codex CLI and Claude Code CLI. The two CLIs use the subscription sign-in already on the host.
+- **Model providers:** Ollama (default `qwen2.5-coder:7b`), the OpenAI API, the Anthropic API, Codex CLI and Claude Code CLI. CLI sign-ins use credentials already configured on the host; upstream providers may charge independently.
 - **Other features:**
   - local CLI review (`npm run review`)
   - follow-up questions by replying to the bot's inline comments
   - reactions on findings feed into later prompts
-  - project rules read from `AGENTS.md` or `.greptile/rules.md`
+  - project rules read from `AGENTS.md` or `.opengreptile/rules.md`
   - `REVIEW_EXTRAS` (diagrams and draft tests)
   - related repos
   - a read-only MCP server on Convex at `/mcp` (OAuth consent or scoped bearer keys; see [convex/MCP.md](../../convex/MCP.md))

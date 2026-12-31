@@ -9,8 +9,8 @@ export class FlowcheckConfigError extends Error {
 }
 
 const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,63}$/;
-const RESERVED_ENV_PREFIXES = ['FLOWCHECK_', 'GIT_', 'LD_', 'DOCKER_'];
-const RESERVED_ENV_NAMES = new Set(['PATH', 'HOME', 'HOSTNAME']);
+export const RESERVED_ENV_PREFIXES = ['FLOWCHECK_', 'GIT_', 'LD_', 'DOCKER_'];
+export const RESERVED_ENV_NAMES = new Set(['PATH', 'HOME', 'HOSTNAME']);
 const HOSTNAME = /^(\*\.)?[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
 
 function isHttpUrl(value: string): boolean {
@@ -143,7 +143,7 @@ function describeIssue(issue: Issue): string {
   return issue.path.length > 0 ? `${formatPath(issue.path)} ${issue.message}` : issue.message;
 }
 
-/** Validates the parsed JSON of .greptile/flowcheck.json. Throws FlowcheckConfigError naming the bad field. */
+/** Validates the parsed JSON of .opengreptile/flowcheck.json. Throws FlowcheckConfigError naming the bad field. */
 export function parseFlowcheckConfig(input: unknown): FlowcheckConfig {
   const result = configSchema.safeParse(input);
   if (!result.success) {
@@ -156,12 +156,12 @@ export function parseFlowcheckConfig(input: unknown): FlowcheckConfig {
   };
 }
 
-/** Parses the raw text of .greptile/flowcheck.json, then validates it with parseFlowcheckConfig. */
+/** Parses the raw text of .opengreptile/flowcheck.json, then validates it with parseFlowcheckConfig. */
 export function parseFlowcheckConfigText(text: string): FlowcheckConfig {
   return parseFlowcheckConfig(parseConfigJson(text));
 }
 
-/** The JSON value of .greptile/flowcheck.json, before validation. */
+/** The JSON value of .opengreptile/flowcheck.json, before validation. */
 export function parseConfigJson(text: string): unknown {
   try {
     return JSON.parse(text);
@@ -191,7 +191,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Lays the dashboard's settings over the JSON of .greptile/flowcheck.json (an empty object when the
+ * Lays the dashboard's settings over the JSON of .opengreptile/flowcheck.json (an empty object when the
  * repository has none). The result still goes through parseFlowcheckConfig, so the same rules apply.
  */
 export function applyFlowcheckOverrides(file: unknown, overrides: FlowcheckOverrides | undefined): unknown {

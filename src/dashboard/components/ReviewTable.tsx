@@ -5,6 +5,7 @@ import { githubUrl, update } from "../api";
 import type { Job } from "../api";
 import { jobOutcome, shortTime } from "../format";
 import type { ReviewTab } from "../location";
+import type { FlowSelection } from "../flow-viewer-state";
 import { ReviewDetail } from "./ReviewDetail";
 import { PanelResize, usePanelWidth } from "./PanelResize";
 
@@ -17,6 +18,8 @@ interface ReviewTableProps {
   /** The file and line a deep link asks the diff tab to open. */
   file?: string;
   line?: number;
+  flowSelection?: FlowSelection;
+  onFlowSelectionChange: (selection: FlowSelection) => void;
   onSelect: (id: string, mode?: "push" | "replace") => void;
   onTabChange: (tab: ReviewTab) => void;
   onOpenFinding: (review: string, file: string, line?: number) => void;
@@ -47,7 +50,7 @@ export function BoardSkeleton() {
   );
 }
 
-export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSelect, onTabChange, onOpenFinding, resolving, hasMore, loadingMore, onLoadMore, windowLimit, onConnect }: ReviewTableProps) {
+export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, flowSelection, onFlowSelectionChange, onSelect, onTabChange, onOpenFinding, resolving, hasMore, loadingMore, onLoadMore, windowLimit, onConnect }: ReviewTableProps) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "attention" | "active" | "clean">("all");
   const [pullFilter, setPullFilter] = useState<"open" | "closed">("open");
@@ -135,6 +138,14 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSele
       window.requestAnimationFrame(() => searchRef.current?.focus());
       return true;
     }
+    if (key === "mod+a") {
+      if (!busy) toggleAllShown();
+      return true;
+    }
+    if (key === "shift+o") {
+      setPullFilter((current) => (current === "open" ? "closed" : "open"));
+      return true;
+    }
   }, jobs.length > 0);
 
   const filtered = query.trim() !== "" || filter !== "all";
@@ -154,6 +165,12 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSele
   const toggleChecked = (id: string) => setChecked((current) => {
     const next = new Set(current);
     if (!next.delete(id)) next.add(id);
+    return next;
+  });
+  const toggleAllShown = () => setChecked((current) => {
+    const next = new Set(current);
+    if (shownChecked === matching.length) matching.forEach((job) => next.delete(job.id));
+    else matching.forEach((job) => next.add(job.id));
     return next;
   });
 
@@ -237,12 +254,7 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSele
           {notice && <p className="inbox-bulk-status" role="status" aria-live="polite" aria-atomic="true">{notice}</p>}
         </div>
         <div className="inbox-head-row">
-          <input className="row-check" type="checkbox" aria-label="Select all shown pull requests" disabled={busy} checked={matching.length > 0 && shownChecked === matching.length} ref={(box) => { if (box) box.indeterminate = shownChecked > 0 && shownChecked < matching.length; }} onChange={() => setChecked((current) => {
-            const next = new Set(current);
-            if (shownChecked === matching.length) matching.forEach((job) => next.delete(job.id));
-            else matching.forEach((job) => next.add(job.id));
-            return next;
-          })} />
+          <input className="row-check" type="checkbox" aria-label="Select all shown pull requests" disabled={busy} checked={matching.length > 0 && shownChecked === matching.length} ref={(box) => { if (box) box.indeterminate = shownChecked > 0 && shownChecked < matching.length; }} onChange={toggleAllShown} />
           <div><span title="Pull request">PR</span><span>Review · PR state</span></div>
         </div>
         <div className="inbox-list" role="list" aria-label="Pull request reviews" ref={listRef}>
@@ -253,7 +265,7 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSele
             const pullStateLabel = pullState === "merged" ? "Merged" : pullState === "closed" ? "Closed" : "Open";
             // The filter that skipped a pull request belongs on its row (P2-03).
             const byline = [job.author, job.changedFiles === undefined ? "" : `${job.changedFiles} ${job.changedFiles === 1 ? "file" : "files"}`, job.reviewId ? "Published" : "", job.filterReason ? `reason: ${job.filterReason}` : ""].filter(Boolean).join(" · ");
-            return <article className="inbox-row" data-selected={isSelected} key={job.id} role="listitem">
+            return <article className="inbox-row" data-selected={isSelected} data-job-id={job.id} key={job.id} role="listitem">
               <input className="row-check" type="checkbox" disabled={busy} aria-label={`Select ${job.owner}/${job.repo} #${job.number}`} checked={checked.has(job.id)} onChange={() => toggleChecked(job.id)} />
               <button className="inbox-row-main" type="button" aria-pressed={isSelected} aria-label={`${job.title ?? job.head.slice(0, 7)}, ${job.owner}/${job.repo} #${job.number}${job.author ? `, ${job.author}` : ""}, ${pullStateLabel}, ${outcome.label}${job.filterReason ? `, ${job.filterReason}` : ""}`} onClick={() => { if (!isSelected) choose(job.id); else setListOpen(false); }}>
                 <span className="inbox-row-title">{job.title ?? job.head.slice(0, 7)}</span>
@@ -270,7 +282,7 @@ export function ReviewTable({ jobs, refresh, selectedId, tab, file, line, onSele
       </aside>
       <PanelResize panelId="inbox-column" label="Resize review inbox" min={220} max={560} fraction={0.48} onResize={inboxPanel.resize} />
       <div className="review-pane" ref={paneRef} role="region" aria-label="Selected pull request">
-        {selected ? <ReviewDetail key={selected.id} job={selected} refresh={refresh} tab={tab} onTabChange={onTabChange} file={file} line={line} onOpenFinding={onOpenFinding} /> : <div className="review-select-state"><h3>Select a pull request</h3><p>Choose a review from the list to see its readiness, findings, code tour and chat.</p></div>}
+        {selected ? <ReviewDetail key={selected.id} job={selected} refresh={refresh} tab={tab} onTabChange={onTabChange} file={file} line={line} flowSelection={flowSelection} onFlowSelectionChange={onFlowSelectionChange} onOpenFinding={onOpenFinding} /> : <div className="review-select-state"><h3>Select a pull request</h3><p>Choose a review from the list to see its readiness, findings, code tour and chat.</p></div>}
       </div>
     </section>
   );

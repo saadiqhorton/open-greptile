@@ -7,6 +7,7 @@ import { closeSync, existsSync, openSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { browserProxyFromEnv } from './browser-proxy.mjs';
 import { execTimeoutMs } from './steps-desktop.mjs';
 
 const DEFAULT_PLAN_PATH = '/flowcheck/plan.json';
@@ -175,7 +176,10 @@ async function loadPlaywright() {
 
 async function launchChromium() {
   const { chromium } = await loadPlaywright();
-  return chromium.launch({ args: ['--no-sandbox'] });
+  // Chromium ignores the container's proxy variables on its own. Refuse to start the scripted
+  // browser without the egress route when the allowlist container states one.
+  const proxy = browserProxyFromEnv();
+  return chromium.launch({ args: ['--no-sandbox'], ...(proxy ? { proxy } : {}) });
 }
 
 function normalizeOutcome(raw) {

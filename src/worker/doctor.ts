@@ -21,7 +21,7 @@ function positiveNumber(value: string | undefined) {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
 }
 
-console.info('Open Greptile doctor — checking the real path\n');
+console.info('OpenGreptile doctor — checking the real path\n');
 const results = await runDoctor({
   env,
   modelTimeoutMs: positiveNumber(env.DOCTOR_MODEL_TIMEOUT_MS),

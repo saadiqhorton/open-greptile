@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Job } from './types.ts';
 
@@ -28,9 +30,17 @@ const mocks = vi.hoisted(() => ({
   isPreferenceKeyManual: vi.fn(),
   purgeReviewsBefore: vi.fn(),
   getWorkerSetting: vi.fn(),
+  storedReviewIds: vi.fn((): unknown[] => []),
+  loadReview: vi.fn(),
+  commitFiles: vi.fn(async (): Promise<unknown[]> => []),
+  fileChangedSince: vi.fn(async (): Promise<boolean> => false),
+  flowcheck: vi.fn(),
+  eventFor: vi.fn(),
+  reviewDefaults: vi.fn((): unknown[] => []),
 }));
 vi.mock('node:fs', () => ({ mkdirSync: vi.fn() }));
 vi.mock('./config.ts', () => ({ dataDir: '/tmp', getProvider: vi.fn() }));
+vi.mock('./api-v1/rules-store.ts', async (importOriginal) => ({ ...await importOriginal<typeof import('./api-v1/rules-store.ts')>(), listStoredRules: () => [] }));
 vi.mock('./remote.ts', () => ({ request: mocks.request }));
 vi.mock('./github.ts', () => ({
   publishReview: mocks.publish,
@@ -38,6 +48,9 @@ vi.mock('./github.ts', () => ({
   reportReviewCheck: mocks.reportCheck,
   supersedeReviewCheckFor: mocks.supersedeCheck,
   answerThread: mocks.answerThread,
+  pullRequestCommitFiles: mocks.commitFiles,
+  fileChangedSince: mocks.fileChangedSince,
+  reactToPull: vi.fn(async () => {}),
   fetchRepository: mocks.fetch,
   WorkerError: class extends Error {
     code: string;
@@ -52,7 +65,15 @@ vi.mock('./github.ts', () => ({
 vi.mock('./store.ts', () => ({
   getKnowledge: () => 'Private repo rule',
   reviewFeedback: () => [],
+  takeReviewInstructions: () => undefined,
+  takeReviewTier: () => undefined,
+  saveReviewTier: () => undefined,
+  storedReviewIds: mocks.storedReviewIds,
+  loadReview: mocks.loadReview,
+  listFeedbackVotes: () => [],
   settingsFor: mocks.settings,
+  reviewDefaults: mocks.reviewDefaults,
+  priorReviewCount: () => 0,
   saveReview: mocks.save,
   saveBadge: mocks.saveBadge,
   saveTimings: mocks.timings,
@@ -81,8 +102,12 @@ vi.mock('../review/index.ts', () => ({
   reviewPreflight: mocks.preflight,
   ReviewEngineError: class extends Error {},
 }));
+vi.mock('./flowcheck-hook.ts', () => ({ runFlowcheckForJob: mocks.flowcheck }));
+vi.mock('./flowcheck-service.ts', () => ({
+  getFlowcheckService: () => ({ eventFor: mocks.eventFor }),
+}));
 
-import { cancelActiveReviewForPull, processJob, reviewProgress } from './jobs.ts';
+import { cancelActiveReviewForPull, learnFromClosedPull, processJob, reviewProgress } from './jobs.ts';
 import { liveModelKey, liveModelSnapshot } from './live-model.ts';
 
 const job: Job = {
@@ -108,7 +133,7 @@ beforeEach(() => {
   delete process.env.OPENCODE_PLAN;
   mocks.settings.mockReturnValue({ provider: 'ollama', mode: 'preview' });
   mocks.fetch.mockResolvedValue({
-    repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
+    repositoryPath: '/tmp/private', base: '0'.repeat(40), policyRef: '2'.repeat(40), head: job.head,
     previousDiscussion: { unresolved: [], feedback: [], findings: [], readFailed: false },
     facts: { labels: ['wip'], author: 'octocat', baseBranch: 'main', title: 'Fix the total', description: 'Body', draft: false },
   });
@@ -117,6 +142,10 @@ beforeEach(() => {
     diff: { files: [{ path: 'src/private.ts', status: 'M', additions: 1, deletions: 1, patch: 'diff --git a/src/private.ts b/src/private.ts\n+private diff line that must stay local' }], skipped: 0 },
   });
   mocks.request.mockResolvedValue({ ok: true });
+  mocks.flowcheck.mockResolvedValue({
+    flowcheckStatus: 'passed', flowcheckFlowCount: 2, flowcheckPassedCount: 2,
+  });
+  mocks.eventFor.mockReturnValue('synchronize');
   mocks.publish.mockResolvedValue(12);
   mocks.preflight.mockResolvedValue(undefined);
   // Memory: no prior findings, no learned preferences, no retention override.
@@ -152,15 +181,18 @@ describe('worker and coordinator boundary', () => {
       findings: [finding],
       // The reviewed diff is stored on the worker so the dashboard can show it (P1-01).
       diff: expect.objectContaining({ files: [expect.objectContaining({ path: 'src/private.ts', status: 'M' })] }),
-    }));
+    }), { repo: 'acme/app', number: 42 });
     expect(mocks.saveBadge).toHaveBeenCalledWith('acme', 'app', 42, { verdict: 'findings', findings: 1, highest: 'P1' });
     expect(mocks.publish).not.toHaveBeenCalled();
-    expect(mocks.request.mock.calls).toEqual([
-      ['renew', { id: 'job', lease: 'lease' }],
-      ['finish', {
-        id: 'job', lease: 'lease', status: 'completed', findingCount: 1,
-        severityCounts: { p0: 0, p1: 1, p2: 0 }, reviewId: undefined,
-      }],
+    const finish = mocks.request.mock.calls.find(([route]) => route === 'finish')?.[1];
+    expect(finish).toMatchObject({
+      id: 'job', lease: 'lease', status: 'completed', findingCount: 1,
+      severityCounts: { p0: 0, p1: 1, p2: 0 }, reviewId: undefined,
+    });
+    // Only the explicit metadata contract may cross this privacy boundary.
+    expect(Object.keys(finish).sort()).toEqual([
+      'findingCount', 'flowcheckFlowCount', 'flowcheckPassedCount', 'flowcheckStatus',
+      'id', 'lease', 'reviewId', 'severityCounts', 'status',
     ]);
     // No patch, source line or finding text crosses to the coordinator, not even inside a summary.
     const coordinatorTraffic = JSON.stringify(mocks.request.mock.calls);
@@ -169,12 +201,59 @@ describe('worker and coordinator boundary', () => {
     expect(coordinatorTraffic).not.toContain('src/private.ts');
   });
 
+
+  it('does not let Flowcheck failure fail the review', async () => {
+    mocks.flowcheck.mockRejectedValue(new Error('Flowcheck failed'));
+    await processJob(job);
+    expect(mocks.request).toHaveBeenLastCalledWith('finish', expect.objectContaining({ status: 'completed' }));
+  });
+
   it('keeps clean automatic PRs quiet and reports a completed job', async () => {
     mocks.settings.mockReturnValue({ provider: 'ollama', mode: 'automatic' });
     mocks.review.mockResolvedValue({ summary: 'Clean', findings: [], outsideDiff: [] });
     await processJob(job);
     expect(mocks.publish).not.toHaveBeenCalled();
     expect(mocks.request).toHaveBeenLastCalledWith('finish', expect.objectContaining({ findingCount: 0, status: 'completed' }));
+  });
+
+  it('OUT-9 publishes the clean summary through publishReview when postCleanSummary is on', async () => {
+    // The real policy loads from a real repository, so the dashboard layer decides whether the clean summary posts.
+    const directory = await mkdtemp('/tmp/jobs-clean-summary-');
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], { cwd: directory, encoding: 'utf8' }).trim();
+    git('init', '--quiet');
+    git('commit', '--quiet', '--allow-empty', '-m', 'base');
+    const head = git('rev-parse', 'HEAD');
+    mocks.settings.mockReturnValue({ provider: 'ollama', mode: 'automatic' });
+    mocks.fetch.mockResolvedValue({ repositoryPath: directory, policyRef: head, head, previousDiscussion: { unresolved: [], feedback: [], findings: [], readFailed: false }, facts: {} });
+    mocks.review.mockResolvedValue({ summary: 'Clean', findings: [], outsideDiff: [] });
+    mocks.reviewDefaults.mockReturnValue([{ postCleanSummary: true }]);
+    try {
+      await processJob({ ...job, head });
+      expect(mocks.publish).toHaveBeenCalledTimes(1);
+      expect(mocks.publish).toHaveBeenCalledWith(expect.objectContaining({ head }), expect.objectContaining({ summary: 'Clean', findings: [] }), expect.any(Function), expect.any(Object));
+    } finally {
+      mocks.reviewDefaults.mockReturnValue([]);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('OUT-9 keeps the clean summary quiet when postCleanSummary is off', async () => {
+    const directory = await mkdtemp('/tmp/jobs-clean-quiet-');
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], { cwd: directory, encoding: 'utf8' }).trim();
+    git('init', '--quiet');
+    git('commit', '--quiet', '--allow-empty', '-m', 'base');
+    const head = git('rev-parse', 'HEAD');
+    mocks.settings.mockReturnValue({ provider: 'ollama', mode: 'automatic' });
+    mocks.fetch.mockResolvedValue({ repositoryPath: directory, policyRef: head, head, previousDiscussion: { unresolved: [], feedback: [], findings: [], readFailed: false }, facts: {} });
+    mocks.review.mockResolvedValue({ summary: 'Clean', findings: [], outsideDiff: [] });
+    mocks.reviewDefaults.mockReturnValue([{ postCleanSummary: false }]);
+    try {
+      await processJob({ ...job, head });
+      expect(mocks.publish).not.toHaveBeenCalled();
+    } finally {
+      mocks.reviewDefaults.mockReturnValue([]);
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it('aborts the in-flight local review when its pull request closes', async () => {
@@ -302,6 +381,26 @@ describe('worker and coordinator boundary', () => {
     expect(JSON.stringify(mocks.request.mock.calls)).not.toContain('wip');
   });
 
+  it('applies the dashboard filters before reviewing a queued pull request', async () => {
+    // The real preflight against a real repository: only the dashboard layer asks to skip `wip`.
+    const directory = await mkdtemp('/tmp/jobs-preflight-');
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args], { cwd: directory, encoding: 'utf8' }).trim();
+    git('init', '--quiet');
+    git('commit', '--quiet', '--allow-empty', '-m', 'base');
+    const head = git('rev-parse', 'HEAD');
+    const { reviewPreflight } = await vi.importActual<typeof import('../review/index.ts')>('../review/index.ts');
+    mocks.preflight.mockImplementation((options: Parameters<typeof reviewPreflight>[0]) => reviewPreflight({ ...options, repositoryPath: directory, head, policyRef: head }));
+    mocks.reviewDefaults.mockReturnValue([{ disabledLabels: ['wip'] }]);
+    try {
+      await processJob(job);
+      expect(mocks.filterReason).toHaveBeenCalledWith('job', 'excluded label: wip');
+      expect(mocks.review).not.toHaveBeenCalled();
+    } finally {
+      mocks.reviewDefaults.mockReturnValue([]);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('clears an old filter reason when a rerun is no longer filtered', async () => {
     await processJob(job);
     expect(mocks.clearReason).toHaveBeenCalledWith('job');
@@ -330,7 +429,7 @@ describe('worker and coordinator boundary', () => {
     expect(mocks.syncDescription).not.toHaveBeenCalled();
     expect(mocks.request).toHaveBeenLastCalledWith('finish', expect.objectContaining({ status: 'completed', reviewId: undefined }));
     // The stored review is marked so the worker refuses to publish it later.
-    expect(mocks.save).toHaveBeenCalledWith('job:1', expect.objectContaining({ durablePreview: true }));
+    expect(mocks.save).toHaveBeenCalledWith('job:1', expect.objectContaining({ durablePreview: true }), undefined);
     // The durable run never rebuilds the semantic index.
     expect(mocks.semanticIndex).not.toHaveBeenCalled();
     // Private content still never crosses to the coordinator.
@@ -391,7 +490,7 @@ describe('durable memory wiring', () => {
 
   it('persists a resolved thread as addressed', async () => {
     mocks.fetch.mockResolvedValue({
-      repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), policyRef: '2'.repeat(40), head: job.head,
       previousDiscussion: priorDiscussion({ resolved: true }),
       facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
     });
@@ -404,7 +503,7 @@ describe('durable memory wiring', () => {
 
   it('persists a moved line on an unresolved thread as outdated, not open', async () => {
     mocks.fetch.mockResolvedValue({
-      repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), policyRef: '2'.repeat(40), head: job.head,
       previousDiscussion: priorDiscussion({ resolved: false, lineChanged: true }),
       facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
     });
@@ -455,7 +554,7 @@ describe('durable memory wiring', () => {
     // An addressed finding on src/orders.ts derives `area:src` as "keep reviewing",
     // but the maintainer rewrote that statement; their wording must survive.
     mocks.fetch.mockResolvedValue({
-      repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), policyRef: '2'.repeat(40), head: job.head,
       previousDiscussion: priorDiscussion({ resolved: true }),
       facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
     });
@@ -477,7 +576,7 @@ describe('durable memory wiring', () => {
 
   it('does not derive back a preference whose manual row a maintainer deleted', async () => {
     mocks.fetch.mockResolvedValue({
-      repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), policyRef: '2'.repeat(40), head: job.head,
       previousDiscussion: priorDiscussion({ resolved: true }),
       facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
     });
@@ -497,7 +596,7 @@ describe('durable memory wiring', () => {
 
   it('drops the pending row for a finding once its discussion URL arrives', async () => {
     mocks.fetch.mockResolvedValue({
-      repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), policyRef: '2'.repeat(40), head: job.head,
       previousDiscussion: priorDiscussion({ resolved: true }),
       facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
     });
@@ -530,7 +629,7 @@ describe('durable memory wiring', () => {
     // The query threw, so the empty lists say nothing about the pull request's
     // real findings; the comments are still on GitHub.
     mocks.fetch.mockResolvedValue({
-      repositoryPath: '/tmp/private', base: '0'.repeat(40), head: job.head,
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), policyRef: '2'.repeat(40), head: job.head,
       previousDiscussion: { unresolved: [], feedback: [], findings: [], readFailed: true },
       facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
     });
@@ -568,5 +667,146 @@ describe('durable memory wiring', () => {
     mocks.purgeReviewsBefore.mockImplementation(() => { throw new Error('database is locked'); });
     await processJob(job);
     expect(mocks.request).toHaveBeenLastCalledWith('finish', expect.objectContaining({ status: 'completed' }));
+  });
+});
+
+describe('FIX-13 later commits and finding state', () => {
+  const prior = {
+    url: 'https://github.com/acme/app/pull/42#discussion_r1',
+    path: 'src/orders.ts',
+    title: 'A retried order can be charged twice',
+  };
+  const flaggedAt = 1_000;
+  const priorDiscussion = (overrides: Record<string, unknown> = {}) => ({
+    unresolved: [], feedback: [], readFailed: false, findings: [{ ...prior, resolved: false, lineChanged: false, ...overrides }],
+  });
+  const flaggedByStoredReview = (pullNumber = 42) => {
+    mocks.storedReviewIds.mockReturnValue([{ id: 'job-42:1', savedAt: flaggedAt, pull: { repo: 'acme/app', number: pullNumber } }]);
+    mocks.loadReview.mockReturnValue({ findings: [{ path: prior.path, title: prior.title }], outsideDiff: [] });
+  };
+  const addressedRows = () => mocks.saveFindingStates.mock.calls
+    .flatMap(([, rows]) => rows as Array<Record<string, unknown>>)
+    .filter((row) => row.state === 'addressed');
+
+  beforeEach(() => {
+    mocks.fetch.mockResolvedValue({
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), policyRef: '2'.repeat(40), head: job.head,
+      previousDiscussion: priorDiscussion(),
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
+    });
+    mocks.storedReviewIds.mockReturnValue([]);
+    mocks.commitFiles.mockResolvedValue([]);
+    mocks.fileChangedSince.mockReset();
+    mocks.fileChangedSince.mockResolvedValue(false);
+  });
+
+  it('FIX-13 marks an open finding addressed when a later commit touched its file', async () => {
+    flaggedByStoredReview();
+    mocks.commitFiles.mockResolvedValue([{ sha: 'c2', authoredAt: 2_000, files: [prior.path] }]);
+    await processJob(job);
+
+    expect(mocks.commitFiles).toHaveBeenCalledWith(job, flaggedAt);
+    expect(addressedRows()).toEqual([
+      expect.objectContaining({ url: prior.url, path: prior.path, title: prior.title, resolved: false, state: 'addressed' }),
+    ]);
+    // Only the worker's finding state changes; the thread is never resolved on GitHub.
+    expect(mocks.answerThread).not.toHaveBeenCalled();
+  });
+
+  it('FIX-13 keeps an addressed finding addressed when the commits cannot be read', async () => {
+    flaggedByStoredReview();
+    mocks.listFindingStates.mockReturnValue([{ ...prior, resolved: false, lineChanged: false, state: 'addressed', observedAt: 1 }]);
+    mocks.commitFiles.mockRejectedValue(new Error('GitHub is unavailable'));
+    await processJob(job);
+
+    expect(addressedRows()).toEqual([expect.objectContaining({ url: prior.url, state: 'addressed' })]);
+  });
+
+  it('FIX-13 marks a finding addressed when its file differs from the reviewed commit even though no later commit is dated after it', async () => {
+    mocks.storedReviewIds.mockReturnValue([{ id: 'job-42:1', savedAt: flaggedAt, pull: { repo: 'acme/app', number: 42 } }]);
+    mocks.loadReview.mockReturnValue({ findings: [{ path: prior.path, title: prior.title }], outsideDiff: [], commit: { sha: 'e'.repeat(40), url: 'u', message: 'm' } });
+    mocks.fileChangedSince.mockResolvedValue(true);
+    await processJob(job);
+
+    expect(mocks.fileChangedSince).toHaveBeenCalledWith(job, prior.path, 'e'.repeat(40));
+    expect(addressedRows()).toEqual([expect.objectContaining({ url: prior.url, state: 'addressed' })]);
+  });
+
+  it('FIX-13 keeps what a later commit proved and the saved states when a file comparison fails', async () => {
+    const other = { url: 'https://github.com/acme/app/pull/42#discussion_r2', path: 'src/billing.ts', title: 'Totals drift' };
+    mocks.fetch.mockResolvedValue({
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), policyRef: '2'.repeat(40), head: job.head,
+      previousDiscussion: { unresolved: [], feedback: [], readFailed: false, findings: [
+        { ...prior, resolved: false, lineChanged: false }, { ...other, resolved: false, lineChanged: false },
+      ] },
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
+    });
+    mocks.storedReviewIds.mockReturnValue([{ id: 'job-42:1', savedAt: flaggedAt, pull: { repo: 'acme/app', number: 42 } }]);
+    mocks.loadReview.mockReturnValue({
+      findings: [{ path: prior.path, title: prior.title }, { path: other.path, title: other.title }], outsideDiff: [],
+      commit: { sha: 'e'.repeat(40), url: 'u', message: 'm' },
+    });
+    mocks.commitFiles.mockResolvedValue([{ sha: 'c2', authoredAt: 2_000, files: [prior.path] }]);
+    mocks.fileChangedSince.mockRejectedValue(new Error('token request failed'));
+    await processJob(job);
+
+    expect(addressedRows().map((row) => row.url)).toEqual([prior.url]);
+  });
+
+  it('FIX-13 keeps a finding a later commit addressed when the pull request closes', async () => {
+    mocks.listFindingStates.mockReturnValue([{ ...prior, resolved: false, lineChanged: false, state: 'addressed', observedAt: 1 }]);
+    await learnFromClosedPull(job, async () => ({ ...priorDiscussion(), readFailed: false }) as never);
+
+    expect(addressedRows()).toEqual([expect.objectContaining({ url: prior.url, state: 'addressed' })]);
+  });
+
+  it('FIX-13 keeps an open finding open when no later commit touched its file', async () => {
+    flaggedByStoredReview();
+    mocks.commitFiles.mockResolvedValue([{ sha: 'c2', authoredAt: 2_000, files: ['src/other.ts'] }]);
+    await processJob(job);
+
+    expect(addressedRows()).toEqual([]);
+  });
+
+  it('FIX-13 ignores a commit pushed before the review that flagged the finding', async () => {
+    flaggedByStoredReview();
+    mocks.commitFiles.mockResolvedValue([{ sha: 'c0', authoredAt: 500, files: [prior.path] }]);
+    await processJob(job);
+
+    expect(addressedRows()).toEqual([]);
+  });
+
+  it('FIX-13 leaves a resolved finding to its own state without reading commits', async () => {
+    mocks.fetch.mockResolvedValue({
+      repositoryPath: '/tmp/private', base: '0'.repeat(40), policyRef: '2'.repeat(40), head: job.head,
+      previousDiscussion: priorDiscussion({ resolved: true }),
+      facts: { labels: [], author: 'octocat', baseBranch: 'main', title: 'Fix', description: 'Body', draft: false },
+    });
+    flaggedByStoredReview();
+    await processJob(job);
+
+    expect(mocks.commitFiles).not.toHaveBeenCalled();
+  });
+
+  it('FIX-13 reads no commits when no stored review flagged the finding', async () => {
+    await processJob(job);
+
+    expect(mocks.commitFiles).not.toHaveBeenCalled();
+  });
+
+  it('FIX-13 ignores a stored review of another pull request', async () => {
+    flaggedByStoredReview(7);
+    await processJob(job);
+
+    expect(mocks.commitFiles).not.toHaveBeenCalled();
+  });
+
+  it('FIX-13 keeps the review completed when reading the commits fails', async () => {
+    flaggedByStoredReview();
+    mocks.commitFiles.mockRejectedValue(new Error('GitHub is unavailable'));
+    await processJob(job);
+
+    expect(mocks.request).toHaveBeenLastCalledWith('finish', expect.objectContaining({ status: 'completed' }));
+    expect(addressedRows()).toEqual([]);
   });
 });

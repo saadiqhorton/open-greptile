@@ -62,6 +62,7 @@ async function ollama(response: object) {
   return {
     provider: { kind: "ollama" as const, model: "fixture", baseUrl: "http://127.0.0.1:" + address.port },
     input: () => JSON.parse(input),
+    rawInput: () => input,
   };
 }
 
@@ -169,13 +170,13 @@ function localHistory() {
 describe("review regression fixtures", () => {
   it("keeps a cosmetic PR clean while applying review policy and ignoring generated source", async () => {
     const repo = localHistory();
-    repo.write(".greptile/config.json", JSON.stringify({
+    repo.write(".opengreptile/config.json", JSON.stringify({
       ignorePatterns: "**/*.generated.ts",
       instructions: "Keep the contract backward compatible.",
       rules: [{ id: "verbosity", rule: "Review the detailed diagnostics.", scope: ["lib/**"] }],
     }));
-    repo.write("lib/.greptile/config.json", JSON.stringify({ disabledRules: ["verbosity"] }));
-    repo.write("lib/.greptile/files.json", JSON.stringify({ files: [{ path: "contract.md", scope: ["config.ts"] }] }));
+    repo.write("lib/.opengreptile/config.json", JSON.stringify({ disabledRules: ["verbosity"] }));
+    repo.write("lib/.opengreptile/files.json", JSON.stringify({ files: [{ path: "contract.md", scope: ["config.ts"] }] }));
     repo.write("lib/contract.md", "Return a consistent API value.\n");
     repo.write("lib/config.ts", "export const maxRetries = 3;\n");
     repo.write("lib/value.generated.ts", "const maxRetries = 'should-not-be-sent';\n");
@@ -217,6 +218,24 @@ describe("review regression fixtures", () => {
     expect(model.input().patches[0].diff).toContain("rename from before.ts");
   });
 
+  it("verifies a removed-line finding on a renamed file against the renamed file's patch", async () => {
+    const repo = localHistory();
+    const lines = Array.from({ length: 12 }, (_, order) => "export const item" + order + " = " + order + ";");
+    repo.write("before.ts", lines.join("\n") + "\n");
+    const base = repo.commit("base");
+    repo.git("mv", "before.ts", "after.ts");
+    lines[4] = "export const item4 = 99;";
+    repo.write("after.ts", lines.join("\n") + "\n");
+    const head = repo.commit("rename and edit");
+    const removed = { path: "before.ts", line: 5, side: "LEFT", severity: "P1", title: "Removed value", body: "The old value was relied on.", evidence: "export const item4 = 4;", category: "logic", nitpick: false, suggestion: null, suggestionIsReplacement: null };
+    const model = await ollama({ summary: "Renamed constants and changed one value.", findings: [removed], diagram: null, draftTests: null });
+    await runReview({ repositoryPath: repo.directory, base, head, tier: "APEX", provider: model.provider });
+    // With APEX the verifier runs last, so its input carries the hunk it was given for the old path.
+    const verifierInput = model.rawInput();
+    expect(verifierInput).toContain("before.ts");
+    expect(verifierInput).toContain("item4 = 99");
+  });
+
   it("sends an Anthropic-compatible strict schema", async () => {
     const fetcher = vi.fn(async (_url, options) => {
       const payload = JSON.parse(options.body);
@@ -234,7 +253,7 @@ describe("review regression fixtures", () => {
 describe("comment types and nitpicks (P2-05)", () => {
   it("enforces the configured types and nitpick level after validating each citation", async () => {
     const repo = localHistory();
-    repo.write(".greptile/config.json", JSON.stringify({ commentTypes: ["logic"], nitpickLevel: "low" }));
+    repo.write(".opengreptile/config.json", JSON.stringify({ commentTypes: ["logic"], nitpickLevel: "low" }));
     const lines = Array.from({ length: 8 }, (_, index) => `export const value${index} = ${index};`);
     repo.write("lib/values.ts", lines.join("\n") + "\n");
     const base = repo.commit("base");
@@ -279,7 +298,7 @@ describe("comment types and nitpicks (P2-05)", () => {
 describe("rule severity filters findings (P2-06)", () => {
   it("drops a finding below the severity a structured rule sets for its scope", async () => {
     const repo = localHistory();
-    repo.write(".greptile/config.json", JSON.stringify({
+    repo.write(".opengreptile/config.json", JSON.stringify({
       rules: [{ id: "money", rule: "Never use floating point for money.", scope: ["lib/**"], severity: "high" }],
     }));
     const lines = Array.from({ length: 6 }, (_, index) => `export const value${index} = ${index};`);

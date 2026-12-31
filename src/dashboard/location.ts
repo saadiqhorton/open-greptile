@@ -1,27 +1,36 @@
 import { useCallback, useEffect, useState } from "react";
+import type { Severity } from "../review/severity.ts";
 
-export type Page = "reviews" | "settings" | "setup";
-export type ReviewTab = "overview" | "review" | "diff" | "tour" | "chat" | "live";
+export type Page = "reviews" | "flowcheck" | "settings" | "setup" | "analytics" | "repositories";
+export type FlowcheckTab = "attention" | "runs" | "environments" | "configuration" | "flows";
+export type ReviewTab = "overview" | "review" | "diff" | "tour" | "chat" | "live" | "flowcheck";
 
 /**
  * Dashboard state kept in the URL search params:
- * - `?page=settings` for the settings page, `?page=setup` for the Setup page (reviews is the default and is omitted)
+ * - `?page=flowcheck&tab=attention|runs|environments|configuration|flows&repo=owner/repo` for Flowcheck (configuration is the surface Settings tab; flows shows the flow chosen with `&flow=<id>`)
+ * - `?page=analytics` for Analytics, `?page=settings` for settings, or `?page=setup` for Setup (reviews is the default)
  * - `?review=<job id>` for the selected review
- * - `&tab=diff|tour|chat` for the review tab (review is the default and is omitted)
+ * - `&tab=diff|tour|chat|flowcheck` for the review tab (review is the default)
  * - `&file=<path>&line=<n>` for the file and line the full diff should open at
+ * - Flowcheck review state may also include `flow`, `step` and `check`
  */
 export interface DashboardLocation {
   page: Page;
   review?: string;
-  tab: ReviewTab;
-  /** Only meaningful on the diff tab: the file the viewer opens and scrolls to. */
+  tab: ReviewTab | FlowcheckTab;
+  repo?: string;
   file?: string;
-  /** Only meaningful with `file`: the line (or the finding on it) to scroll to. */
   line?: number;
+  flow?: string;
+  step?: string;
+  check?: string;
 }
 
-const tabs: ReviewTab[] = ["overview", "review", "diff", "tour", "chat", "live"];
+const tabs: ReviewTab[] = ["overview", "review", "diff", "tour", "chat", "live", "flowcheck"];
+const flowcheckTabs: FlowcheckTab[] = ["attention", "runs", "environments", "configuration", "flows"];
 const jobId = /^[\w-]{1,100}$/;
+const repositoryName = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
+const locationToken = /^[\w.-]{1,100}$/;
 
 /**
  * A repository-relative path for a diff deep link. Git allows most characters in a
@@ -36,15 +45,34 @@ function safeFilePath(value: string) {
   return !value.split("/").some((segment) => segment === "..");
 }
 
+function safeToken(value: string) {
+  return locationToken.test(value);
+}
+
 export function readLocation(search = window.location.search): DashboardLocation {
   const params = new URLSearchParams(search);
-  if (params.get("page") === "settings") return { page: "settings", tab: "review" };
-  if (params.get("page") === "setup") return { page: "setup", tab: "review" };
+  const page = params.get("page");
+  if (page === "flowcheck") {
+    const tab = params.get("tab");
+    const repo = params.get("repo") ?? "";
+    return {
+      page,
+      tab: flowcheckTabs.includes(tab as FlowcheckTab) ? tab as FlowcheckTab : "attention",
+      ...(repositoryName.test(repo) ? { repo } : {}),
+    };
+  }
+  if (page === "settings") return { page: "settings", tab: "review" };
+  if (page === "setup") return { page: "setup", tab: "review" };
+  if (page === "analytics") return { page: "analytics", tab: "review" };
+  if (page === "repositories") return { page: "repositories", tab: "review" };
   const review = params.get("review") ?? "";
   const tab = params.get("tab") as ReviewTab | null;
   const selected = review && tab && tabs.includes(tab) ? tab : "review";
   const file = params.get("file") ?? "";
   const line = Number(params.get("line"));
+  const flow = params.get("flow") ?? "";
+  const step = params.get("step") ?? "";
+  const check = params.get("check") ?? "";
   if (selected === "diff" && safeFilePath(file)) {
     return {
       page: "reviews",
@@ -54,23 +82,41 @@ export function readLocation(search = window.location.search): DashboardLocation
       ...(Number.isInteger(line) && line > 0 && line <= 1_000_000 ? { line } : {}),
     };
   }
-  return { page: "reviews", review: jobId.test(review) ? review : undefined, tab: selected };
+  return {
+    page: "reviews",
+    review: jobId.test(review) ? review : undefined,
+    tab: selected,
+    ...(selected === "flowcheck" && safeToken(flow) ? { flow } : {}),
+    ...(selected === "flowcheck" && safeToken(step) ? { step } : {}),
+    ...(selected === "flowcheck" && safeToken(check) ? { check } : {}),
+  };
 }
 
-export function locationSearch({ page, review, tab, file, line }: DashboardLocation): string {
+export function locationSearch(location: DashboardLocation): string {
   const params = new URLSearchParams();
-  if (page === "settings" || page === "setup") params.set("page", page);
-  else if (review) {
-    params.set("review", review);
-    if (tab !== "review") params.set("tab", tab);
-    if (tab === "diff" && file) {
-      params.set("file", file);
-      if (line) params.set("line", String(line));
+  if (location.page === "flowcheck") {
+    params.set("page", "flowcheck");
+    params.set("tab", flowcheckTabs.includes(location.tab as FlowcheckTab) ? location.tab : "attention");
+    if (location.repo && repositoryName.test(location.repo)) params.set("repo", location.repo);
+  } else if (location.page === "settings" || location.page === "setup" || location.page === "analytics" || location.page === "repositories") {
+    params.set("page", location.page);
+  } else if (location.review) {
+    params.set("review", location.review);
+    if (location.tab !== "review") params.set("tab", location.tab);
+    if (location.tab === "diff" && location.file) {
+      params.set("file", location.file);
+      if (location.line) params.set("line", String(location.line));
+    }
+    if (location.tab === "flowcheck") {
+      if (location.flow) params.set("flow", location.flow);
+      if (location.step) params.set("step", location.step);
+      if (location.check) params.set("check", location.check);
     }
   }
   const search = params.toString();
   return search ? `?${search}` : "";
 }
+
 
 /**
  * Keeps the location in React state and in the History API. `push` adds a
@@ -96,4 +142,77 @@ export function useDashboardLocation() {
   }, []);
 
   return [location, navigate] as const;
+}
+
+export type AnalyticsPeriod = "week" | "month" | "quarter" | "year" | "all" | "custom";
+export const analyticsPeriods: AnalyticsPeriod[] = ["week", "month", "quarter", "year", "all", "custom"];
+
+/**
+ * Analytics filters. They live in the same URL as the page (`?page=analytics&period=...`), so a reload or a
+ * shared link shows the same report. Repositories and authors are multi-select: one `repository` or `author`
+ * key per name.
+ */
+export interface AnalyticsFilters {
+  period: AnalyticsPeriod;
+  from: string;
+  to: string;
+  repositories: string[];
+  authors: string[];
+  severity: "" | Severity;
+  status: "" | "open" | "addressed";
+  security: boolean;
+}
+
+export const defaultAnalyticsFilters: AnalyticsFilters = {
+  period: "month",
+  from: "",
+  to: "",
+  repositories: [],
+  authors: [],
+  severity: "",
+  status: "",
+  security: false,
+};
+
+const analyticsDate = /^\d{4}-\d{2}-\d{2}$/;
+
+function namesOf(params: URLSearchParams, key: string): string[] {
+  return [...new Set(params.getAll(key).map((name) => name.trim()).filter(Boolean))];
+}
+
+/** Reads the Analytics filters from search params; anything unrecognised falls back to the default. */
+export function readAnalyticsFilters(search: string = window.location.search): AnalyticsFilters {
+  const params = new URLSearchParams(search);
+  const period = params.get("period") as AnalyticsPeriod | null;
+  const severity = params.get("severity");
+  const status = params.get("status");
+  const date = (key: string) => {
+    const value = params.get(key) ?? "";
+    return analyticsDate.test(value) ? value : "";
+  };
+  return {
+    period: period !== null && analyticsPeriods.includes(period) ? period : defaultAnalyticsFilters.period,
+    from: date("from"),
+    to: date("to"),
+    repositories: namesOf(params, "repository"),
+    authors: namesOf(params, "author"),
+    severity: severity === "P0" || severity === "P1" || severity === "P2" ? severity : "",
+    status: status === "open" || status === "addressed" ? status : "",
+    security: params.get("security") === "1",
+  };
+}
+
+/** The `?page=analytics...` search for the filters; custom dates are kept only for the custom period. */
+export function analyticsSearch(filters: AnalyticsFilters): string {
+  const params = new URLSearchParams({ page: "analytics", period: filters.period });
+  if (filters.period === "custom") {
+    if (filters.from) params.set("from", filters.from);
+    if (filters.to) params.set("to", filters.to);
+  }
+  for (const repository of filters.repositories) params.append("repository", repository);
+  for (const author of filters.authors) params.append("author", author);
+  if (filters.severity) params.set("severity", filters.severity);
+  if (filters.status) params.set("status", filters.status);
+  if (filters.security) params.set("security", "1");
+  return `?${params}`;
 }

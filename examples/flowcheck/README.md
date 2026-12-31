@@ -31,8 +31,8 @@ Any other path returns 404.
 
 | Flow | File | Surface | Steps |
 | --- | --- | --- | --- |
-| Home page loads | `.greptile/flows/home-loads.json` | `examples/flowcheck/app/server.mjs` | Open `/`, expect "Dashboard", screenshot `home` |
-| Upgrade the free plan to Pro | `.greptile/flows/billing-upgrade.json` | `examples/flowcheck/app/server.mjs` | Open `/settings/billing`, click "Upgrade to Pro", expect "Pro plan is active", screenshot `billing-after-upgrade` |
+| Home page loads | `.opengreptile/flows/home-loads.json` | `examples/flowcheck/app/server.mjs` | Open `/`, expect "Dashboard", screenshot `home` |
+| Upgrade the free plan to Pro | `.opengreptile/flows/billing-upgrade.json` | `examples/flowcheck/app/server.mjs` | Open `/settings/billing`, click "Upgrade to Pro", expect "Pro plan is active", screenshot `billing-after-upgrade` |
 
 Both flows list `examples/flowcheck/app/server.mjs` as their surface, so a PR that
 changes the server selects both flows.
@@ -42,14 +42,14 @@ changes the server selects both flows.
 Flowcheck reads its config and flows from the **base** branch, so they must be on
 the branch the PR targets:
 
-1. Commit the `examples/flowcheck/.greptile/` folder to the base branch (for example `main`).
+1. Commit the `examples/flowcheck/.opengreptile/` folder to the base branch (for example `main`).
 2. Open a pull request that changes `examples/flowcheck/app/server.mjs`.
 3. The worker runs `setup.install` (`true`), then starts the app with
    `node examples/flowcheck/app/server.mjs` from the workspace root, where the repo is
    checked out, waits for `http://localhost:3000/healthz`, and runs the flows in
    Playwright.
 
-Config in `.greptile/flowcheck.json`:
+Config in `.opengreptile/flowcheck.json`:
 
 - `enabled: true` (the default; `false` turns Flowcheck off for the repository).
 - `network: none`, so the sandbox has no outbound network.

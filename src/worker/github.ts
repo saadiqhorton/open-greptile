@@ -7,14 +7,17 @@ import { createAppAuth } from '@octokit/auth-app';
 import { dataDir, github } from './config.ts';
 import { githubApiUrl } from './config-schema.ts';
 import { errorDetail, redact } from './redact.ts';
-import { beginPublication, cancelPublication, publication, recordPublication } from './store.ts';
+import { beginPublication, cancelPublication, publication, recordPublication, reviewDefaults } from './store.ts';
 import { normalizeSeverity, severityRank } from '../review/severity.ts';
+import { Repository } from '../review/git.ts';
+import { ReviewPolicy } from '../review/policy.ts';
 import type { Job, PriorDiscussion, PriorFinding, PullRequestComment, StoredReview } from './types.ts';
 import { answerReviewQuestion, type Provider } from '../review/index.ts';
 import {
   defaultSummarySettings, githubText, mergeDescription, publicBadgeUrl, renderDescriptionBlock,
-  renderFindingComment, renderSummary, type SummarySettings,
+  renderFindingComment, renderSummary, scoreVerdict, type SummarySettings, unescapeGithubText,
 } from '../review/summary.ts';
+import { applyAutoApproval, decideAutoApproval, readPull, type AutoApprovalInput, type AutoApproveClient, type PullResponse, type ReviewRecord } from './auto-approve.ts';
 
 const git = promisify(execFile);
 const fullSha = /^[a-f0-9]{40}$/i;
@@ -144,7 +147,20 @@ function readPrivateKey(path: string) {
   return key;
 }
 
-let installedCache: { expiresAt: number; entries: Array<{ owner: string; repo: string }> } | undefined;
+let installedCache: { expiresAt: number; entries: InstalledRepository[] } | undefined;
+
+/** A repository the installation can access. `repositoryId` is the GitHub numeric id that the `/v1` routes expose. */
+export type InstalledRepository = { owner: string; repo: string; repositoryId: number };
+
+/** The listing call, injectable so a fake client can drive the mapping. */
+export interface InstalledRepositoriesClient {
+  listRepos(query: object): Promise<Array<{ id: number; name: string; owner: { login: string } }>>;
+}
+
+export async function installedRepositoriesWith(client: InstalledRepositoriesClient): Promise<InstalledRepository[]> {
+  const records = await client.listRepos({ per_page: 100 });
+  return records.map((repo) => ({ owner: repo.owner.login, repo: repo.name, repositoryId: repo.id }));
+}
 
 /**
  * Drops the cached list, so the next dashboard request asks GitHub again. Reviews never use
@@ -154,12 +170,13 @@ export function forgetInstalledRepositories() {
   installedCache = undefined;
 }
 
-export async function installedRepositories() {
+export async function installedRepositories(): Promise<InstalledRepository[]> {
   if (!github.success) return [];
   if (installedCache && installedCache.expiresAt > Date.now()) return installedCache.entries;
   const { octokit } = await installationClient(github.data.installationId);
-  const records = await octokit.paginate(octokit.rest.apps.listReposAccessibleToInstallation, { per_page: 100 });
-  const entries = records.map((repo) => ({ owner: repo.owner.login, repo: repo.name }));
+  const entries = await installedRepositoriesWith({
+    listRepos: (query) => octokit.paginate(octokit.rest.apps.listReposAccessibleToInstallation, query as never) as unknown as Promise<Array<{ id: number; name: string; owner: { login: string } }>>,
+  });
   installedCache = { entries, expiresAt: Date.now() + 60_000 };
   return entries;
 }
@@ -217,22 +234,24 @@ async function currentPull(job: Job, octokit: Octokit) {
   );
 }
 
-const findingHeader = /^\*\*(P[0-2]|[A-Z]+)(?: · (logic|syntax|style))? · (.+)\*\*/;
+const findingHeader = /^\*\*(P[0-2]|[A-Z]+)(?: · (logic|syntax|style))? · (.+)\*\*/m;
+const categoryTrailer = /<!-- opengreptile:category=([a-z ]+) -->/;
 
 /**
  * Reads the bot's finding header: `**P1 · Title**` or the legacy
  * `**CRITICAL · Title**`, plus a comment type (`**P1 · logic · Title**`) when a
- * body carries one. Severity is the P-level the review used, normalized so a
- * legacy label and a current one compare equal; a marker that is neither is
- * left off rather than reported as a severity GitHub never sent. The renderer
- * emits only the severity today, so `category` is absent unless a body says
- * otherwise.
+ * header carries one. The renderer writes the type as a hidden trailer instead,
+ * so the trailer is read too. Severity is the P-level the review used, normalized
+ * so a legacy label and a current one compare equal; a marker that is neither is
+ * left off rather than reported as a severity GitHub never sent. The title is
+ * unescaped so it compares equal to the raw title the review stored.
  */
 export function priorFindingHeader(body: string) {
   const match = findingHeader.exec(body);
   if (!match) return undefined;
-  const [, marker, category, title] = match;
-  return { title: title.slice(0, 180), severity: normalizeSeverity(marker), category };
+  const [, marker, headerCategory, title] = match;
+  const category = categoryTrailer.exec(body)?.[1] ?? headerCategory;
+  return { title: unescapeGithubText(title).slice(0, 180), severity: normalizeSeverity(marker), category };
 }
 
 /** The title of a bot finding comment, which the prior-finding reconciliation keys on. */
@@ -333,6 +352,38 @@ export async function defaultBranchHead(owner: string, repo: string, signal?: Ab
   }
 }
 
+/** Makes commits available in the worker's bare clone, for a review requested by commit keys. */
+export async function fetchCommitsIntoClone(owner: string, repo: string, shas: string[], signal?: AbortSignal): Promise<string> {
+  if (!github.success) throw new WorkerError('github_installation_mismatch', false, 'the GitHub App settings are incomplete; run `npm run doctor`');
+  const { token } = await installationClient(github.data.installationId);
+  const repoPath = await bareRepository(owner, repo, signal);
+  await fetchObjects(repoPath, owner, repo, token, shas, signal);
+  return repoPath;
+}
+
+/** The bot's threads on a pull request that has closed, read once so what was left alone can be learned from. */
+export async function closedPullDiscussion(job: Job): Promise<PriorDiscussion> {
+  const { octokit } = await installationClient(job.installationId);
+  return previousDiscussion(job, priorDiscussionClient(octokit));
+}
+
+/** A pull request's current range, for a review requested by its number; undefined when there is none. */
+export async function pullRequestForReview(owner: string, repo: string, number: number) {
+  if (!github.success) throw new WorkerError('github_installation_mismatch', false, 'the GitHub App settings are incomplete; run `npm run doctor`');
+  const { octokit } = await installationClient(github.data.installationId);
+  try {
+    const { data: pull } = await octokit.rest.pulls.get({ owner, repo, pull_number: number });
+    return {
+      state: pull.state === 'open' ? 'open' as const : 'closed' as const,
+      baseSha: pull.base.sha, headSha: pull.head.sha,
+      sourceBranch: pull.head.ref, targetBranch: pull.base.ref,
+    };
+  } catch (error) {
+    if ((error as { status?: number }).status === 404) return undefined;
+    throw new WorkerError('github_failed', false, `the GitHub API could not read the pull request: ${redact(errorDetail(error))}`);
+  }
+}
+
 export async function fetchRepository(job: Job, signal?: AbortSignal) {
   const { octokit, token } = await connection(job);
   const pull = await currentPull(job, octokit);
@@ -347,6 +398,10 @@ export async function fetchRepository(job: Job, signal?: AbortSignal) {
       }))).catch(() => []),
     previousDiscussion(job, priorDiscussionClient(octokit)),
   ]);
+  // Status toggles resolve from the base-branch policy, like the review's own rules (OUT-22, OUT-47).
+  const repository = new Repository(repoPath, signal);
+  const policy = new ReviewPolicy();
+  await policy.load(repository, await repository.tree(pull.base.sha), reviewDefaults(job.owner, job.repo));
   return {
     repositoryPath: repoPath,
     base: stdout.trim(),
@@ -358,6 +413,8 @@ export async function fetchRepository(job: Job, signal?: AbortSignal) {
     checks: checks.filter((check) => check.url?.startsWith('https://github.com/')).map((check) => ({ ...check, url: check.url! })),
     ciEvidence: checks.length ? JSON.stringify(checks) : undefined,
     previousDiscussion: discussion,
+    statusCheck: policy.statusCheck(),
+    statusComments: policy.statusCommentsEnabled(),
   };
 }
 
@@ -520,6 +577,7 @@ export async function currentPullLifecycle(installationId: number, owner: string
     state: pull.state,
     headSha: pull.head.sha,
     updatedAt: pull.updated_at ?? null,
+    draft: pull.draft,
     mergedAt: pull.merged_at ?? null,
   };
 }
@@ -614,6 +672,12 @@ export async function previousDiscussion(job: Job, client: PriorDiscussionClient
       if (!header || !comment.url.startsWith('https://github.com/')) continue;
       const count = (content: string) => comment.reactionGroups.find((group) => group.content === content)?.users.totalCount ?? 0;
       const entry = { url: comment.url, path: comment.path, title: header.title, up: count('THUMBS_UP'), down: count('THUMBS_DOWN') };
+      const line = comment.originalLine ?? undefined;
+      // Worker-only diagnostic (never sent to Convex): the thumbs counts a run read,
+      // with the same redaction as the other diagnostics. Comments with no thumbs are silent.
+      if (entry.up > 0 || entry.down > 0) {
+        console.log(JSON.stringify({ url: redact(entry.url), path: redact(entry.path), title: redact(entry.title), up: entry.up, down: entry.down }));
+      }
       // An unresolved thread whose anchored line moved is reported `outdated`, not
       // `open`: the flagged line is gone, so re-posting the comment would point at
       // code that no longer exists. It stays in `feedback`, and the model may still
@@ -627,6 +691,7 @@ export async function previousDiscussion(job: Job, client: PriorDiscussionClient
         url: comment.url,
         path: comment.path,
         title: header.title,
+        ...(line === undefined ? {} : { line }),
         ...(header.severity ? { severity: header.severity } : {}),
         ...(header.category ? { category: header.category } : {}),
         resolved: thread.isResolved,
@@ -656,7 +721,8 @@ function pullFacts(pull: PullData) {
     author: pull.user?.login?.slice(0, 100),
     baseBranch: pull.base.ref?.slice(0, 200),
     title: pull.title?.slice(0, 300),
-    description: (pull.body ?? '').slice(0, 4_000),
+    // GitHub's own body limit: keyword filters must see the whole description.
+    description: (pull.body ?? '').slice(0, 65_536),
     ...(typeof pull.draft === 'boolean' ? { draft: pull.draft } : {}),
   };
 }
@@ -744,9 +810,9 @@ async function githubAnchors(pages: FilePages, job: Job, result: StoredReview) {
   return { result: { ...result, findings, outsideDiff }, patches: files };
 }
 
-export async function publishReview(job: Job, result: StoredReview, beforePost: () => Promise<void>) {
+export async function publishReview(job: Job, result: StoredReview, beforePost: () => Promise<void>, options: { statusCheck?: boolean } = {}) {
   const { octokit } = await connection(job);
-  return publishReviewWith(publishClient(octokit), job, result, beforePost);
+  return publishReviewWith(publishClient(octokit), job, result, beforePost, options);
 }
 
 /**
@@ -763,7 +829,7 @@ export async function publishReview(job: Job, result: StoredReview, beforePost: 
  * visible to anyone who can read the pull request, and no path, title or source
  * line may reach it.
  */
-export const reviewCheckName = 'Open Greptile';
+export const reviewCheckName = 'OpenGreptile';
 
 export interface ReviewCheckFacts {
   conclusion: 'success' | 'neutral' | 'failure';
@@ -771,20 +837,34 @@ export interface ReviewCheckFacts {
   summary: string;
 }
 
-export function reviewCheckFacts(review: Pick<StoredReview, 'verdict' | 'findings' | 'outsideDiff'>): ReviewCheckFacts {
+/** What a check run reads: the verdict, its findings, and the confidence score when the review has one. */
+export type ReviewCheckInput = Pick<StoredReview, 'verdict' | 'findings' | 'outsideDiff'> & Partial<Pick<StoredReview, 'confidence' | 'summarySettings'>>;
+
+export function reviewCheckFacts(review: ReviewCheckInput): ReviewCheckFacts {
   const all = [...review.findings, ...review.outsideDiff];
   const highest = [...all].sort((a, b) => severityRank[a.severity] - severityRank[b.severity])[0]?.severity;
+  // A clean or incomplete verdict still fails when the repository requires a higher confidence score (OUT-37).
+  const required = review.summarySettings?.requiredConfidenceScore ?? 0;
+  if ((review.verdict === 'clean' || review.verdict === 'incomplete') && review.confidence !== undefined && review.confidence < required) {
+    return {
+      conclusion: 'failure',
+      title: `OpenGreptile: confidence ${review.confidence}/5 is below the required ${required}/5`,
+      summary: review.verdict === 'clean'
+        ? 'No actionable regressions were found, but this repository requires a higher confidence score to pass.'
+        : 'Not every changed file could be reviewed, and this repository requires a higher confidence score to pass.',
+    };
+  }
   if (review.verdict === 'clean') {
     return {
       conclusion: 'success',
-      title: 'Open Greptile: no actionable findings',
-      summary: 'This revision was reviewed and no actionable regressions were found.',
+      title: 'OpenGreptile: no actionable findings',
+      summary: `This revision was reviewed and no actionable regressions were found.${review.confidence === undefined ? '' : ` Confidence ${review.confidence}/5: ${scoreVerdict(review.confidence)}.`}`,
     };
   }
   if (review.verdict === 'incomplete') {
     return {
       conclusion: 'neutral',
-      title: 'Open Greptile: review incomplete',
+      title: 'OpenGreptile: review incomplete',
       summary: 'Not every changed file could be reviewed, so this check neither passes nor fails the revision.',
     };
   }
@@ -794,13 +874,13 @@ export function reviewCheckFacts(review: Pick<StoredReview, 'verdict' | 'finding
   if (count === 0) {
     return {
       conclusion: 'failure',
-      title: 'Open Greptile: earlier findings are still unresolved',
+      title: 'OpenGreptile: earlier findings are still unresolved',
       summary: 'This revision has unresolved findings from an earlier review. See the review comments and the dashboard.',
     };
   }
   return {
     conclusion: 'failure',
-    title: `Open Greptile: ${count} finding${count === 1 ? '' : 's'} to review`,
+    title: `OpenGreptile: ${count} finding${count === 1 ? '' : 's'} to review`,
     summary: `${count} finding${count === 1 ? '' : 's'} ${count === 1 ? 'needs' : 'need'} attention before merge${highest ? ` (highest severity ${highest})` : ''}. The details are in the review comments and on the dashboard.`,
   };
 }
@@ -822,7 +902,7 @@ async function existingReviewCheck(client: CheckClient, job: Job) {
 export async function upsertReviewCheck(
   client: CheckClient,
   job: Job,
-  review: Pick<StoredReview, 'verdict' | 'findings' | 'outsideDiff'>,
+  review: ReviewCheckInput,
 ) {
   const facts = reviewCheckFacts(review);
   const details = process.env.PUBLIC_URL
@@ -852,7 +932,7 @@ export async function supersedeReviewCheck(client: CheckClient, job: Job) {
   await client.updateCheckRun({
     ...checkTarget(job), check_run_id: existing.id, status: 'completed', conclusion: 'neutral',
     output: {
-      title: 'Open Greptile: superseded',
+      title: 'OpenGreptile: superseded',
       summary: 'A newer commit replaced this revision, so its review result no longer applies.',
     },
   });
@@ -860,7 +940,7 @@ export async function supersedeReviewCheck(client: CheckClient, job: Job) {
 }
 
 /** Live-mode wrapper: a check-run failure must never fail the review itself. */
-export async function reportReviewCheck(job: Job, review: Pick<StoredReview, 'verdict' | 'findings' | 'outsideDiff'>) {
+export async function reportReviewCheck(job: Job, review: ReviewCheckInput) {
   try {
     const { octokit } = await connection(job);
     const { checks } = publishClient(octokit);
@@ -887,6 +967,148 @@ export async function supersedeReviewCheckFor(job: Job) {
       `(${redact(errorDetail(error))}).`,
     );
     return false;
+  }
+}
+
+/** An issue comment as the skip path reads it. */
+export type IssueCommentRecord = { id: number; body?: string | null; user?: { login?: string } | null };
+
+/** The issue-comment calls a skip comment needs, injectable so a fake client can drive it. */
+export interface SkipCommentClient {
+  listComments(query: object): Promise<IssueCommentRecord[]>;
+  createComment(query: object): Promise<unknown>;
+  updateComment(query: object): Promise<unknown>;
+}
+
+function skipCommentClient(octokit: Octokit): SkipCommentClient {
+  return {
+    listComments: (query) => octokit.paginate(octokit.rest.issues.listComments, query as never) as unknown as Promise<IssueCommentRecord[]>,
+    createComment: (query) => octokit.rest.issues.createComment(query as never),
+    updateComment: (query) => octokit.rest.issues.updateComment(query as never),
+  };
+}
+
+/** Hidden prefix of the one skip comment OpenGreptile keeps per pull request. */
+const skipCommentPrefix = '<!-- open-greptile-skip';
+
+/**
+ * Posts a status comment for a skipped or filtered review, at most once per head.
+ * The comment carries a hidden marker naming the head. A bot comment already on the
+ * pull request is updated in place for a new head, so the thread keeps one status
+ * comment. Returns whether it wrote anything. `enabled: false` makes no API call.
+ */
+export async function postSkipCommentWith(
+  client: SkipCommentClient,
+  job: Job,
+  reason: string,
+  options: { enabled?: boolean } = {},
+) {
+  if (options.enabled === false) return false;
+  const issue = { owner: job.owner, repo: job.repo, issue_number: job.number };
+  const expectedBot = process.env.GITHUB_BOT_LOGIN?.toLowerCase();
+  const marker = `${skipCommentPrefix}:${job.head} -->`;
+  const body = `${marker}\nOpenGreptile skipped this review: ${reason}.`;
+  const ours = (await client.listComments({ ...issue, per_page: 100 })).filter((comment) =>
+    comment.body?.includes(skipCommentPrefix) === true &&
+    (!expectedBot || comment.user?.login?.toLowerCase() === expectedBot));
+  if (ours.some((comment) => comment.body?.includes(marker))) return false;
+  const existing = ours.at(-1);
+  if (existing) {
+    await client.updateComment({ owner: job.owner, repo: job.repo, comment_id: existing.id, body });
+  } else {
+    await client.createComment({ ...issue, body });
+  }
+  return true;
+}
+
+/** Live-mode wrapper: a status comment on a skipped or filtered pull request. Optional; never fails the job. */
+export async function postSkipComment(job: Job, reason: string) {
+  try {
+    const { octokit } = await connection(job);
+    await postSkipCommentWith(skipCommentClient(octokit), job, reason);
+  } catch (error) {
+    console.warn(
+      `The skip comment on ${job.owner}/${job.repo}#${job.number} could not be posted ` +
+      `(${redact(errorDetail(error))}). Status comments are optional; the job is unaffected.`,
+    );
+  }
+}
+
+/** Hidden prefix of the answer to a question asked by mention; one answer per asking comment. */
+const questionAnswerPrefix = '<!-- open-greptile-answer';
+
+/** Posts a chat answer as a PR comment, at most once per asking comment (a redelivery finds the first). */
+export async function postQuestionAnswerWith(
+  client: Pick<SkipCommentClient, 'listComments' | 'createComment'>,
+  target: { owner: string; repo: string; number: number; commentId: number },
+  answer: string,
+) {
+  const issue = { owner: target.owner, repo: target.repo, issue_number: target.number };
+  const marker = `${questionAnswerPrefix}:${target.commentId} -->`;
+  const expectedBot = process.env.GITHUB_BOT_LOGIN?.toLowerCase();
+  const existing = await client.listComments({ ...issue, per_page: 100 });
+  // A participant can quote the marker, so only the bot's own comment counts as the answer.
+  const answered = existing.some((comment) => comment.body?.includes(marker) &&
+    (!expectedBot || comment.user?.login?.toLowerCase() === expectedBot));
+  if (answered) return false;
+  await client.createComment({ ...issue, body: `${marker}\n\n${githubText(answer)}` });
+  return true;
+}
+
+/** Live-mode poster for a question answer; the caller owns error handling. */
+export async function postQuestionAnswer(
+  target: { installationId: number; owner: string; repo: string; number: number; commentId: number },
+  answer: string,
+) {
+  const { octokit } = await installationClient(target.installationId);
+  return postQuestionAnswerWith(skipCommentClient(octokit), target, answer);
+}
+
+/**
+ * Settles the bot's approval for an automatic run (APPR-6, APPR-8). The decision uses the
+ * loaded regular review filter. A run with no review (a skip) passes no policy, so the
+ * decision withholds and dismisses any earlier bot approval. A GitHub failure only logs:
+ * the review stands.
+ */
+export async function autoApproveReview(
+  job: Job,
+  review: AutoApprovalInput['review'] | undefined,
+  policy: AutoApprovalInput['policy'],
+  reviewFilter: AutoApprovalInput['reviewFilter'],
+  options: { failedRun?: boolean } = {},
+) {
+  try {
+    const { octokit } = await connection(job);
+    const client: AutoApproveClient = {
+      getPull: async (query) => await octokit.rest.pulls.get(query) as unknown as PullResponse,
+      listReviews: async (query) => await octokit.paginate(octokit.rest.pulls.listReviews, { ...query, per_page: 100 }) as ReviewRecord[],
+      createReview: (query) => octokit.rest.pulls.createReview(query),
+      dismissReview: (query) => octokit.rest.pulls.dismissReview(query),
+      listFiles: async (query) => await octokit.paginate(octokit.rest.pulls.listFiles, { ...query, per_page: 100 }),
+    };
+    const pull = await readPull(client, job, policy);
+    // Without a review the decision withholds on `disabled` before it reads this placeholder.
+    const decision = review
+      ? decideAutoApproval({ policy, review, reviewedHead: job.head, pull, reviewFilter })
+      : decideAutoApproval({ policy: undefined, review: noReview, reviewedHead: job.head, pull, reviewFilter });
+    await applyAutoApproval(client, job, decision, options);
+  } catch (error) {
+    console.warn(`Auto-approval for ${job.owner}/${job.repo}#${job.number} failed; the review is unaffected: ${redact(errorDetail(error))}`);
+  }
+}
+
+const noReview = { verdict: 'incomplete', findings: [], outsideDiff: [] } as unknown as AutoApprovalInput['review'];
+
+/** Reactions mark a review's progress on the PR. They are optional: a failure only logs and never changes the review. */
+export async function reactToPull(job: Job, content: 'eyes' | '+1' | 'confused') {
+  try {
+    const { octokit } = await connection(job);
+    await octokit.rest.reactions.createForIssue({ owner: job.owner, repo: job.repo, issue_number: job.number, content });
+  } catch (error) {
+    console.warn(
+      `The ${content} reaction on ${job.owner}/${job.repo}#${job.number} could not be posted ` +
+      `(${redact(errorDetail(error))}). Reactions are optional; the review is unaffected.`,
+    );
   }
 }
 
@@ -938,6 +1160,7 @@ export async function publishReviewWith(
   job: Job,
   result: StoredReview,
   beforePost: () => Promise<void>,
+  options: { statusCheck?: boolean } = {},
 ) {
   const key = `${job.installationId}/${job.owner}/${job.repo}/${job.number}/${job.head}`.toLowerCase();
   const marker = `<!-- open-greptile:${job.head} -->`;
@@ -952,7 +1175,7 @@ export async function publishReviewWith(
   const sync = () => syncDescription(client, job, syncTarget, beforePost);
   /** Publishing also reports the verdict as a check run, whatever path publishes (P2-02). */
   const reportCheck = async () => {
-    if (!client.checks) return;
+    if (!client.checks || options.statusCheck === false) return;
     try {
       await upsertReviewCheck(client.checks, job, syncTarget);
     } catch {
@@ -992,9 +1215,10 @@ export async function publishReviewWith(
       : body;
     const { data } = await client.createReview({
       ...params(job), commit_id: job.head, event: 'COMMENT', body: reviewBody,
-      comments: anchored.result.findings.map((finding) => ({
+      // `updateSummaryOnly` publishes the summary without inline comments (OUT-25).
+      comments: settings.updateSummaryOnly ? [] : anchored.result.findings.map((finding) => ({
         path: finding.path, line: finding.line, side: finding.side,
-        body: renderFindingComment(finding, anchored.patches.get(finding.path)),
+        body: renderFindingComment(finding, anchored.patches.get(finding.path), settings.commentHeader, { fixWithAI: settings.fixWithAI }),
       })),
     });
     recordPublication(key, data.id);
@@ -1055,4 +1279,81 @@ export async function answerThread(job: Job, provider: Provider, signal: AbortSi
     }
     throw new WorkerError('publication_uncertain', true);
   }
+}
+
+/**
+ * True when Convex refused a rerun outright (409, or another 4xx), so the automatic trigger can go back.
+ * A timeout or 5xx leaves it unknown: the job may already be queued as the rerun.
+ */
+export function rerunRejected(error: unknown): boolean {
+  return error instanceof WorkerError && (error.code === 'job_changed' || (error.code === 'convex_request_failed' && !error.retry));
+}
+
+/**
+ * True when a rerun that ended without an answer (a timeout, a lost response) provably queued nothing: the job read back has the
+ * status and generation it had before. Any read failure counts as unknown, so the trigger stays taken.
+ */
+export async function rerunNotApplied(
+  before: { id: string; status: string; generation: number },
+  jobs: () => Promise<Array<{ id: string; status: string; generation: number }>>,
+): Promise<boolean> {
+  try {
+    const now = (await jobs()).find((item) => item.id === before.id);
+    return now !== undefined && now.status === before.status && now.generation === before.generation;
+  } catch {
+    return false;
+  }
+}
+
+/** One commit on a pull request, with every path it touched (a rename contributes both names). Read-only. */
+export interface CommitFiles {
+  sha: string;
+  /** The author date: a rebase rewrites the committer date of every commit, which would look like a fix. */
+  authoredAt: number;
+  files: string[];
+}
+
+/**
+ * True when a file's content differs between two commits, so a fix amended into the reviewed commit is seen (its author date
+ * does not move) while a rebase that leaves the file alone is not. `read` returns the file's blob id at a commit, or null when absent.
+ * A failed read rejects: the answer is unknown, and a caller that keeps earlier states on failure relies on that.
+ */
+export async function fileChangedBetween(read: (ref: string) => Promise<string | null>, from: string, to: string): Promise<boolean> {
+  if (from === to) return false;
+  const [before, after] = await Promise.all([read(from), read(to)]);
+  return before !== null && before !== after;
+}
+
+/** Whether `path` differs between the commit a finding was reviewed at and the pull request's head. Read-only. Rejects when GitHub cannot be read. */
+export async function fileChangedSince(job: Job, path: string, reviewedSha: string): Promise<boolean> {
+  const head = job.pullHead ?? job.head;
+  if (reviewedSha === head) return false;
+  const { octokit } = await connection(job);
+  const read = async (ref: string) => {
+    try {
+      const { data } = await octokit.rest.repos.getContent({ owner: job.owner, repo: job.repo, path, ref });
+      return Array.isArray(data) ? null : data.sha;
+    } catch (error) {
+      if ((error as { status?: number }).status === 404) return null;
+      throw error;
+    }
+  };
+  return fileChangedBetween(read, reviewedSha, head);
+}
+
+/** The commits on a pull request made after `sinceMs`, each with the files it modified. Read-only: nothing is written to GitHub. */
+export async function pullRequestCommitFiles(job: Job, sinceMs: number): Promise<CommitFiles[]> {
+  const { octokit } = await connection(job);
+  const commits = await octokit.paginate(octokit.rest.pulls.listCommits, { ...params(job), per_page: 100 });
+  const later = commits.filter((commit) => {
+    const authoredAt = Date.parse(commit.commit.author?.date ?? '');
+    return Number.isFinite(authoredAt) && authoredAt > sinceMs;
+  });
+  const result: CommitFiles[] = [];
+  for (const commit of later) {
+    const { data } = await octokit.rest.repos.getCommit({ owner: job.owner, repo: job.repo, ref: commit.sha });
+    const files = (data.files ?? []).flatMap((file) => (file.previous_filename ? [file.filename, file.previous_filename] : [file.filename]));
+    result.push({ sha: commit.sha, authoredAt: Date.parse(commit.commit.author?.date ?? ''), files });
+  }
+  return result;
 }

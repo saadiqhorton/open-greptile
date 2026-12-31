@@ -3,6 +3,7 @@
 import { resolve } from 'node:path';
 import type { EvidenceStore } from '../flowcheck/evidence.ts';
 import { contentTypeFor } from '../flowcheck/evidence.ts';
+import { isEvidenceExpired } from '../flowcheck/retention.ts';
 import type { SandboxStatus } from '../flowcheck/sandbox/image.ts';
 import type { FlowcheckStore } from '../flowcheck/store.ts';
 import type { FlowApproval } from '../flowcheck/types.ts';
@@ -12,10 +13,23 @@ export interface FlowcheckRoutesDeps {
   evidence: EvidenceStore;
   /** Starts a run in the background and returns its runId. */
   startRun: (input: { owner: string; repo: string; number: number; head: string; trigger: 'manual' }) => Promise<string>;
+  /** Starts a run of saved flows on the default branch, with no pull request. Throws OnDemandRefusal when it cannot start. */
+  startOnDemandRun: (input: { owner: string; repo: string; flowIds?: string[] }) => Promise<string>;
   /** The sha256 of the current DRAFT flow with this id in the repo, or undefined when there is no draft. */
   findDraftHash: (owner: string, repo: string, flowId: string) => Promise<string | undefined>;
   /** The worker's sandbox image. startBuild returns false when this worker cannot build it (demo mode). */
   sandbox: { status: () => Promise<SandboxStatus>; startBuild: () => boolean };
+}
+
+/** An on-demand run that cannot start. The route turns it into a 409 and nothing is saved. */
+export class OnDemandRefusal extends Error {
+  readonly code: 'build_needed' | 'no_flows' | 'run_in_progress';
+
+  constructor(code: 'build_needed' | 'no_flows' | 'run_in_progress') {
+    super(code);
+    this.name = 'OnDemandRefusal';
+    this.code = code;
+  }
 }
 
 export interface RouteResult {
@@ -26,6 +40,8 @@ export interface RouteResult {
 const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const REPO = /^[A-Za-z0-9._-]{1,100}$/;
 const FLOW_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
+// Saved flows (journeys) are keyed by a UUID or a slug, never anything with a path or space.
+const JOURNEY_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const COMMIT = /^[0-9a-f]{40}$/;
 const CONTENT_HASH = /^[0-9a-f]{64}$/i;
 const LIMIT = /^[0-9]{1,3}$/;
@@ -92,6 +108,10 @@ export async function runHandler(deps: FlowcheckRoutesDeps, id: string): Promise
 export async function artifactHandler(deps: FlowcheckRoutesDeps, id: string, name: string): Promise<RouteResult> {
   const notFound: RouteResult = { status: 404, body: { error: 'artifact_not_found' } };
   if (typeof id !== 'string' || typeof name !== 'string') return notFound;
+  const run = deps.store.loadRun(id);
+  if (run && isEvidenceExpired(run, Date.now())) {
+    return { status: 410, body: { error: 'artifact_expired' } };
+  }
   try {
     const file = resolve(deps.evidence.resolveArtifact(id, name));
     return ok({ file, contentType: contentTypeFor(name) });
@@ -135,6 +155,30 @@ export async function manualRunHandler(deps: FlowcheckRoutesDeps, body: unknown)
   return { status: 202, body: { runId } };
 }
 
+/**
+ * POST /api/flowcheck/runs/on-demand. Body: { owner, repo, flowIds? }. Runs the saved flows (all of
+ * them without flowIds) on the default branch. 409 build_needed or no_flows when nothing can start.
+ */
+export async function onDemandRunHandler(deps: FlowcheckRoutesDeps, body: unknown): Promise<RouteResult> {
+  const input = recordBody(body);
+  const ref = repoRef(input?.owner, input?.repo);
+  if (!ref) return INVALID;
+  let flowIds: string[] | undefined;
+  if (input?.flowIds !== undefined) {
+    if (!Array.isArray(input.flowIds) || input.flowIds.length > 100) return INVALID;
+    const ids = input.flowIds.map((value: unknown) => (typeof value === 'string' && JOURNEY_ID.test(value) ? value : undefined));
+    if (ids.some((id) => id === undefined)) return INVALID;
+    flowIds = ids as string[];
+  }
+  try {
+    const runId = await deps.startOnDemandRun({ ...ref, ...(flowIds === undefined ? {} : { flowIds }) });
+    return { status: 202, body: { runId } };
+  } catch (error) {
+    if (error instanceof OnDemandRefusal) return { status: 409, body: { error: error.code } };
+    throw error;
+  }
+}
+
 /** GET /api/flowcheck/candidates?owner&repo. Head-only flows seen on PR heads, newest first. */
 export async function listCandidatesHandler(deps: FlowcheckRoutesDeps, query: { owner?: string; repo?: string }): Promise<RouteResult> {
   const ref = repoRef(query.owner, query.repo);
@@ -165,6 +209,7 @@ type RouteEntry = { method: string; handler: string; pattern: RegExp };
 const ROUTES: RouteEntry[] = [
   { method: 'GET', handler: 'listRunsHandler', pattern: /^\/api\/flowcheck\/runs$/ },
   { method: 'POST', handler: 'manualRunHandler', pattern: /^\/api\/flowcheck\/runs$/ },
+  { method: 'POST', handler: 'onDemandRunHandler', pattern: /^\/api\/flowcheck\/runs\/on-demand$/ },
   { method: 'GET', handler: 'runHandler', pattern: /^\/api\/flowcheck\/runs\/([^/]+)$/ },
   { method: 'GET', handler: 'artifactHandler', pattern: /^\/api\/flowcheck\/runs\/([^/]+)\/artifacts\/([^/]+)$/ },
   { method: 'POST', handler: 'approveHandler', pattern: /^\/api\/flowcheck\/flows\/approve$/ },

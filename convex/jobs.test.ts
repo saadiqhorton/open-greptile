@@ -254,6 +254,23 @@ describe("GitHub delivery and worker leases", () => {
     expect((await worker("rerun", { id: running.id })).status).toBe(409);
   });
 
+  test("STAT-20 history returns the merge time of a merged pull request and no open time", async () => {
+    const { deliver, worker } = setup();
+    await deliver();
+    const running = await (await worker("claim")).json();
+    expect((await worker("finish", {
+      id: running.id, lease: running.lease, status: "completed", findingCount: 0,
+    })).status).toBe(200);
+    const mergedAt = Date.parse("2026-11-28T12:00:01Z");
+    expect((await worker("close", {
+      installationId: 44, repositoryId: 20, number: 17, head: oldestHead,
+      sourceAt: mergedAt, mergedAt,
+    })).status).toBe(200);
+    const [job] = await (await worker("history")).json();
+    expect(job).toMatchObject({ pullState: "merged", mergedAt });
+    expect(job).not.toHaveProperty("openedAt");
+  });
+
   test("queues projected thread reply IDs without retaining comment text", async () => {
     const { deliver, worker, t } = setup();
     const reply = {
@@ -418,6 +435,93 @@ describe("GitHub delivery and worker leases", () => {
     expect((await tools.json()).result.tools).toHaveLength(2);
   });
 
+  test("MCP-4 refresh grant rotates the access token and a replayed refresh token revokes the grant", async () => {
+    const { t } = setup();
+    const registered = await t.fetch("/mcp/oauth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        redirect_uris: [redirectUri],
+        client_name: "refresh fixture",
+        token_endpoint_auth_method: "none",
+      }),
+    });
+    expect(registered.status).toBe(201);
+    const client = await registered.json();
+    const verifier = "refresh-verifier".repeat(4);
+    const hashed = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+    const challenge = btoa(String.fromCharCode(...hashed)).replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
+    const auth = await t.fetch("/mcp/oauth/authorize?" + new URLSearchParams({
+      client_id: client.client_id,
+      redirect_uri: redirectUri,
+      response_type: "code",
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      state: "refresh-state",
+      scope: "reviews:read",
+      resource: origin + "/mcp",
+    }));
+    const consentUrl = new URL(auth.headers.get("Location")!);
+    const requestId = consentUrl.searchParams.get("request")!;
+    const approval = await t.fetch(consentUrl.pathname, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: origin },
+      body: new URLSearchParams({ token: consentToken, request: requestId, decision: "approve" }).toString(),
+    });
+    expect(approval.status).toBe(200);
+    const link = /<a href="([^"]+)"/.exec(await approval.text())?.[1]?.replace(/&amp;/g, "&");
+    const code = new URL(link!).searchParams.get("code")!;
+
+    const first = await t.fetch("/mcp/oauth/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        client_id: client.client_id,
+        code,
+        code_verifier: verifier,
+        redirect_uri: redirectUri,
+        resource: origin + "/mcp",
+      }).toString(),
+    });
+    expect(first.status).toBe(200);
+    const issued = await first.json();
+    expect(typeof issued.refresh_token).toBe("string");
+
+    const refresh = (refreshToken: string) => t.fetch("/mcp/oauth/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: client.client_id,
+        refresh_token: refreshToken,
+        resource: origin + "/mcp",
+      }).toString(),
+    });
+    const listTools = (accessToken: string) => t.fetch("/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + accessToken,
+        Accept: "application/json, text/event-stream",
+        "Content-Type": "application/json",
+        "MCP-Protocol-Version": "2025-06-18",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+
+    const rotated = await refresh(issued.refresh_token);
+    expect(rotated.status).toBe(200);
+    const next = await rotated.json();
+    expect(next.access_token).not.toBe(issued.access_token);
+    expect(next.refresh_token).not.toBe(issued.refresh_token);
+    const tools = await listTools(next.access_token);
+    expect(tools.status).toBe(200);
+    expect((await tools.json()).result.tools).toHaveLength(2);
+
+    expect((await refresh(issued.refresh_token)).status).toBe(400);
+    expect((await refresh(next.refresh_token)).status).toBe(400);
+  });
+
   test("rejects raw worker errors and fences manual publication by generation", async () => {
     const { deliver, worker } = setup();
     await deliver();
@@ -434,6 +538,16 @@ describe("GitHub delivery and worker leases", () => {
     expect(second.generation).toBe(2);
     await worker("finish", { id, lease: second.lease, status: "completed" });
     expect((await worker("published", { id, generation: 1, reviewId: 98 })).status).toBe(409);
+  });
+
+  test("TRIG-4 a rerun records that the pull request is a draft now and history carries its current head", async () => {
+    const { deliver, worker } = setup();
+    await deliver();
+    const first = await (await worker("claim")).json();
+    await worker("finish", { id: first.id, lease: first.lease, status: "completed", findingCount: 0 });
+    expect((await worker("rerun", { id: first.id, draft: true })).status).toBe(200);
+    const [job] = await (await worker("history")).json();
+    expect(job).toMatchObject({ draft: true, pullHead: job.head, status: "queued" });
   });
 
   test("a rerun that does not run Flowcheck clears the previous Flowcheck fields", async () => {

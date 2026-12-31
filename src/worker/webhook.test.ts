@@ -1,11 +1,18 @@
 import { createHmac } from 'node:crypto';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { projectClosedEvent, projectClosedStatus, projectEvent, projectOpenStatus, receiveWebhook } from './webhook.ts';
 
 const enqueue = vi.hoisted(() => vi.fn());
+const startFlowcheck = vi.hoisted(() => vi.fn());
+const recordPullEvent = vi.hoisted(() => vi.fn());
+const eventFor = vi.hoisted(() => vi.fn());
 vi.mock('./remote.ts', () => ({ request: enqueue }));
 const cancelActiveReview = vi.hoisted(() => vi.fn());
 vi.mock('./jobs.ts', () => ({ cancelActiveReviewForPull: cancelActiveReview }));
+vi.mock('./flowcheck-hook.ts', () => ({ startFlowcheckForPull: startFlowcheck }));
+vi.mock('./flowcheck-service.ts', () => ({
+  getFlowcheckService: () => ({ recordPullEvent, eventFor }),
+}));
 const currentPullLifecycle = vi.hoisted(() => vi.fn());
 const invalidateSummary = vi.hoisted(() => vi.fn());
 vi.mock('./github.ts', () => ({ currentPullLifecycle, invalidatePullRequestSummary: invalidateSummary }));
@@ -27,15 +34,36 @@ const payload = {
   },
 };
 
+const issueComment = (overrides: Record<string, unknown> = {}) => ({
+  action: 'created',
+  installation: { id: installationId },
+  repository: { id: 20, owner: { login: 'example' }, name: 'repo' },
+  issue: { number: 17, state: 'open', pull_request: { url: 'https://api.github.com/repos/example/repo/pulls/17' } },
+  comment: {
+    id: 91, body: '@open-greptile[bot] flowcheck', author_association: 'MEMBER',
+    user: { login: 'maintainer', type: 'User' },
+  },
+  ...overrides,
+});
+
 function signed(body: string, secret = 'webhook-secret') {
   return 'sha256=' + createHmac('sha256', secret).update(body).digest('hex');
 }
 
 beforeEach(() => {
   enqueue.mockReset();
+  startFlowcheck.mockReset();
+  recordPullEvent.mockReset();
+  eventFor.mockReset();
   cancelActiveReview.mockReset();
   currentPullLifecycle.mockReset();
   invalidateSummary.mockReset();
+  process.env.GITHUB_BOT_LOGIN = 'open-greptile[bot]';
+});
+const savedBotLogin = process.env.GITHUB_BOT_LOGIN;
+afterEach(() => {
+  if (savedBotLogin === undefined) delete process.env.GITHUB_BOT_LOGIN;
+  else process.env.GITHUB_BOT_LOGIN = savedBotLogin;
 });
 
 describe('worker-side GitHub webhook intake', () => {
@@ -113,6 +141,47 @@ describe('worker-side GitHub webhook intake', () => {
     expect(result.status).toBe(204);
     expect(enqueue).toHaveBeenCalledWith('enqueue', expect.not.objectContaining({ body: expect.anything() }));
     expect(JSON.stringify(enqueue.mock.calls[0])).not.toContain('privacy-sentinel');
+  });
+
+  it('records the supported pull event locally before enqueueing only its projection', async () => {
+    const body = JSON.stringify(payload);
+    await receiveWebhook({
+      bytes: Buffer.from(body), event: 'pull_request', signature: signed(body),
+      secret: 'webhook-secret', allowedInstallationId: installationId,
+    });
+    expect(recordPullEvent).toHaveBeenCalledWith({
+      owner: 'example', repo: 'repo', number: 17, head,
+      event: 'opened', sourceAt: Date.parse('2026-11-28T12:00:00Z'),
+    });
+    expect(recordPullEvent.mock.invocationCallOrder[0]).toBeLessThan(enqueue.mock.invocationCallOrder[0]);
+  });
+
+  it('starts one signed Flowcheck comment run without forwarding its body', async () => {
+    const body = JSON.stringify(issueComment());
+    await receiveWebhook({
+      bytes: Buffer.from(body), event: 'issue_comment', signature: signed(body),
+      secret: 'webhook-secret', allowedInstallationId: installationId,
+    });
+    expect(startFlowcheck).toHaveBeenCalledOnce();
+    expect(startFlowcheck).toHaveBeenCalledWith({ owner: 'example', repo: 'repo', number: 17, commentId: 91 });
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(JSON.stringify(enqueue.mock.calls)).not.toContain('@open-greptile');
+  });
+
+  it('ignores untrusted, review, and other-installation issue comments', async () => {
+    for (const raw of [
+      issueComment({ action: 'edited' }),
+      issueComment({ comment: { id: 92, body: '@open-greptile[bot] review', author_association: 'MEMBER', user: { login: 'maintainer', type: 'User' } } }),
+      issueComment({ comment: { id: 93, body: '@open-greptile[bot] flowcheck', author_association: 'CONTRIBUTOR', user: { login: 'outsider', type: 'User' } } }),
+      issueComment({ installation: { id: installationId + 1 } }),
+    ]) {
+      const body = JSON.stringify(raw);
+      await receiveWebhook({
+        bytes: Buffer.from(body), event: 'issue_comment', signature: signed(body),
+        secret: 'webhook-secret', allowedInstallationId: installationId,
+      });
+    }
+    expect(startFlowcheck).not.toHaveBeenCalled();
   });
 
   it('records a signed merged event and stops the matching active local review', async () => {

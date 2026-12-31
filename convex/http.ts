@@ -134,7 +134,9 @@ for (const route of workerRoutes) {
 
         const { id, lease } = body;
         if (typeof id !== "string" || !id || id.length > 128) return badRequest();
-        if (route === "rerun") return result(await ctx.runMutation(jobs.rerun, { id }));
+        if (route === "rerun") {
+          return result(await ctx.runMutation(jobs.rerun, { id, ...(typeof body.draft === "boolean" ? { draft: body.draft } : {}) }));
+        }
         if (route === "published") {
           const { generation, reviewId } = body;
           if (!positiveInteger(generation) || !positiveInteger(reviewId)) return badRequest();

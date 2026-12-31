@@ -52,13 +52,13 @@ export function diffStats(patch: string): { additions: number; deletions: number
  * out. The secret-path filter applies here as well, so a patch for a
  * credential file can never be persisted even if a caller passes one.
  */
-export function buildReviewDiff(patches: Patch[], skipped = 0): ReviewDiff {
+export function buildReviewDiff(patches: Patch[], skipped = 0, allowed = sourceAllowed): ReviewDiff {
   const files: ReviewDiffFile[] = [];
   let chars = 0;
   let omitted = skipped;
   for (const patch of patches) {
     const file = patch.file;
-    if (!sourceAllowed(file.path) || !sourceAllowed(file.basePath)) {
+    if (!allowed(file.path) || !allowed(file.basePath)) {
       omitted++;
       continue;
     }

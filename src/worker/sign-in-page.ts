@@ -39,13 +39,13 @@ function shell(options: { stylesheet?: string; title: string; heading: string; i
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#0a0a0b" />
     <meta name="robots" content="noindex" />
-    <title>Open Greptile · ${escapeHtml(options.title)}</title>
+    <title>OpenGreptile · ${escapeHtml(options.title)}</title>
     ${options.stylesheet ? `<link rel="stylesheet" href="${escapeHtml(options.stylesheet)}" />` : ''}
   </head>
   <body>
     <main class="sign-in">
       <section class="card sign-in-card" aria-labelledby="sign-in-title">
-        <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Open Greptile</div>
+        <div class="brand"><span class="brand-mark" aria-hidden="true"></span>OpenGreptile</div>
         <h1 id="sign-in-title">${escapeHtml(options.heading)}</h1>
         <p class="subtle">${escapeHtml(options.intro)}</p>
         ${options.body}

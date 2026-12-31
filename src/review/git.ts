@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import { ReviewEngineError } from "./types.ts";
 
 const execute = promisify(execFile);
-const MAX_GIT_OUTPUT = 32 * 1024 * 1024;
+export const MAX_GIT_OUTPUT = 32 * 1024 * 1024;
 
 export interface BlobEntry {
   path: string;
@@ -33,10 +33,11 @@ export class Repository {
     this.signal = signal;
   }
 
-  async read(args: string[]): Promise<string> {
+  async read(args: string[], pathspecs: "literal" | "magic" = "literal"): Promise<string> {
     this.signal?.throwIfAborted();
     try {
-      const result = await execute("git", ["--no-pager", "--literal-pathspecs", ...args], {
+      const flags = pathspecs === "literal" ? ["--literal-pathspecs"] : [];
+      const result = await execute("git", ["--no-pager", ...flags, ...args], {
         cwd: this.path,
         maxBuffer: MAX_GIT_OUTPUT,
         signal: this.signal,
@@ -98,11 +99,25 @@ export class Repository {
 
   async patch(base: string, head: string, file: ChangedFile): Promise<Patch> {
     const paths = Array.from(new Set([file.basePath, file.path]));
-    const diff = await this.read([
-      "diff", "--patch", "--no-color", "--no-ext-diff", "--no-textconv",
+    const options = [
+      "--no-color", "--no-ext-diff", "--no-textconv",
       "--no-indent-heuristic", "--diff-algorithm=myers", "--find-renames",
-      "--src-prefix=a/", "--dst-prefix=b/", "--unified=3", base, head, "--", ...paths,
-    ]);
+    ];
+    const patchOf = (specs: string[], pathspecs?: "magic") => this.read(
+      ["diff", "--patch", ...options, "--src-prefix=a/", "--dst-prefix=b/", "--unified=3", base, head, "--", ...specs],
+      pathspecs,
+    );
+    let diff = await patchOf(paths);
+    // A pathspec also matches everything under a directory of the same name, so a file replaced by a directory would
+    // bring the directory's files (an unnamed `.env` among them) into its patch. Exclude them by their exact names.
+    if (diff.indexOf("\ndiff --git ") !== -1) {
+      const names = (await this.read(["diff", "--name-status", "-z", ...options, base, head, "--", ...paths]))
+        .split("\0").filter((token) => token !== "" && !/^[ACDMRTUX]\d*$/.test(token));
+      const extra = [...new Set(names)].filter((name) => !paths.includes(name));
+      if (extra.length > 0) {
+        diff = await patchOf([...paths.map((path) => `:(literal)${path}`), ...extra.map((path) => `:(exclude,literal)${path}`)], "magic");
+      }
+    }
     const right = new Map<number, string>();
     const left = new Map<number, string>();
     let oldLine: number | undefined;

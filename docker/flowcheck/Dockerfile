@@ -1,4 +1,10 @@
 # Sandbox image for Flowcheck runs. See README.md in this folder.
+# One image serves three roles: entrypoint.sh runs run-flow.mjs, or driver.mjs when
+# FLOWCHECK_MODE=driver, and the worker starts egress-proxy.mjs as a separate proxy
+# container with `node /opt/flowcheck/egress-proxy.mjs`. The tag the worker builds carries
+# the driver channel's protocol version (open-greptile-flowcheck:driver-v1, see
+# src/flowcheck/sandbox/image.ts), so an image for an older channel is never reused for
+# this one.
 FROM mcr.microsoft.com/playwright:v1.65.1-noble
 
 # Pinned Tailscale release, for example 1.80.3. Empty means no Tailscale.
@@ -37,7 +43,7 @@ RUN set -eu; \
       rm -rf "$d"; \
     fi
 
-COPY run-flow.mjs steps-browser.mjs steps-desktop.mjs /opt/flowcheck/
+COPY run-flow.mjs steps-browser.mjs steps-desktop.mjs driver.mjs egress-proxy.mjs browser-proxy.mjs /opt/flowcheck/
 RUN chmod 0644 /opt/flowcheck/*.mjs
 
 COPY entrypoint.sh /usr/local/bin/flowcheck-entrypoint

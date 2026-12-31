@@ -16,6 +16,11 @@ export interface SummarySectionSettings {
   enabled: boolean;
   /** Collapsed by default. A section that is enabled but collapsed still renders. */
   collapsed: boolean;
+  /**
+   * Whether the section sits in a details block. Unset keeps the section's own
+   * default: text, findings and diagram always do; confidence only when collapsed.
+   */
+  collapsible?: boolean;
 }
 
 export type SummaryTarget = "review" | "description" | "both";
@@ -25,6 +30,16 @@ export interface SummarySettings {
   target: SummaryTarget;
   /** Embed the badge image in the summary when a public badge URL is configured. */
   badge: boolean;
+  /** Greptile hideFooter: drops the trailing reviews, commit and files-reviewed lines. */
+  hideFooter?: boolean;
+  /** Greptile updateSummaryOnly: post the review without inline comments. Unset posts them. */
+  updateSummaryOnly?: boolean;
+  /** Greptile commentHeader: text placed above each inline finding comment. */
+  commentHeader?: string;
+  /** Greptile requiredConfidenceScore (0-5): the score a review needs to pass. Unset or 0 requires none. */
+  requiredConfidenceScore?: number;
+  /** Greptile fixWithAI: `false` drops the Prompt To Fix With AI block from finding comments. Unset keeps it (the default). */
+  fixWithAI?: boolean;
 }
 
 export function defaultSummarySettings(): SummarySettings {
@@ -43,6 +58,8 @@ export function defaultSummarySettings(): SummarySettings {
 export interface SummaryReview {
   summary: string;
   verdict: ReviewResult["verdict"];
+  /** The tier the review ran at; BASE is the default and shows no label. */
+  tier?: ReviewResult["tier"];
   confidence: number;
   findings: InlineFinding[];
   outsideDiff: Finding[];
@@ -54,15 +71,36 @@ export interface SummaryReview {
   };
   unresolved?: Array<{ path: string; title: string; url: string }>;
   checks?: Array<{ name: string; status: string; conclusion: string | null; url: string }>;
+  /** Stored reviews of this pull request, this one included (`Reviews (N)`). */
+  reviews?: number;
+  /** The reviewed head commit; the message is worker data and is previewed, escaped, in the footer. */
+  commit?: { sha: string; url: string; message: string };
 }
 
 export const descriptionStart = "<!-- open-greptile:summary:start -->";
 export const descriptionEnd = "<!-- open-greptile:summary:end -->";
 
+/** Says what the review covered; the score label alone cannot tell an incomplete review apart. */
 function verdictSentence(verdict: SummaryReview["verdict"]) {
   if (verdict === "clean") return "No actionable findings. The reviewed changes appear ready to merge.";
   if (verdict === "incomplete") return "Coverage incomplete; review the remaining changes before merge.";
   return "Review findings before merge.";
+}
+
+const scoreVerdicts = [
+  { label: "Critical problems", action: "major rethink" },
+  { label: "Critical problems", action: "major rethink" },
+  { label: "Significant bugs", action: "PR needs rework" },
+  { label: "Implementation issues", action: "address feedback first" },
+  { label: "Minor polish needed", action: "merge after small fixes" },
+  { label: "Production ready", action: "merge" },
+] as const;
+
+/** The 0-5 confidence score's label and suggested action (OUT-10). */
+export function scoreVerdict(score: number) {
+  const rounded = Math.min(5, Math.max(0, Math.round(score)));
+  const { label, action } = scoreVerdicts[rounded]!;
+  return `**${label}** (${action})`;
 }
 
 /** Keeps untrusted text from mentioning a user or breaking out of a table cell. */
@@ -70,12 +108,31 @@ export function githubText(text: string) {
   return text.replace(/[\\`*_{}\[\]<>~|]/g, "\\$&").replaceAll("@", "@\u200b");
 }
 
+/** Reverses `githubText`, so a title read back from a posted comment compares equal to the raw title. */
+export function unescapeGithubText(text: string) {
+  return text.replaceAll("@\u200b", "@").replace(/\\([\\`*_{}\[\]<>~|])/g, "$1");
+}
+
 function githubCell(text: string) {
   return githubText(text).replace(/\r?\n/g, " ");
 }
 
+const commitPreviewLimit = 200;
+
+/** The commit message on one line, cut to a fixed length. Cut before escaping, so escapes never count against it. */
+export function commitPreview(message: string) {
+  const flat = message.replace(/\s+/g, " ").trim();
+  return flat.length <= commitPreviewLimit ? flat : `${flat.slice(0, commitPreviewLimit - 1).trimEnd()}…`;
+}
+
 function details(title: string, body: string, collapsed: boolean) {
   return `<details${collapsed ? "" : " open"}>\n<summary>${title}</summary>\n\n${body}\n\n</details>`;
+}
+
+/** A section in a details block, or a plain heading and body. Unset `collapsible` keeps the section's own default: confidence wraps only when collapsed. */
+function sectionBlock(id: SummarySectionId, title: string, body: string, section: SummarySectionSettings) {
+  const wrapped = section.collapsible ?? (id === "confidence" ? section.collapsed : true);
+  return wrapped ? details(title, body, section.collapsed) : `${title}\n\n${body}`;
 }
 
 function fencedMarkdown(language: string, body: string) {
@@ -144,7 +201,7 @@ function promptToFixBlock(finding: InlineFinding) {
  * A single-line suggestion on a changed RIGHT line becomes one-click fixable;
  * a multi-line suggestion, a deletion, or a line outside the diff stays text.
  */
-export function renderFindingComment(finding: InlineFinding, patch?: string) {
+export function renderFindingComment(finding: InlineFinding, patch?: string, commentHeader?: string, options: { fixWithAI?: boolean } = {}) {
   const header = `**${finding.severity} · ${githubText(finding.title)}**`;
   const parts = [header, githubText(finding.body)];
   if (finding.suggestion) {
@@ -155,11 +212,15 @@ export function renderFindingComment(finding: InlineFinding, patch?: string) {
       : undefined;
     parts.push(block ?? `**Suggested fix**\n\n${githubText(finding.suggestion)}`);
   }
-  parts.push(promptToFixBlock(finding));
-  return parts.join("\n\n");
+  if (options.fixWithAI !== false) parts.push(promptToFixBlock(finding));
+  // The comment type is hidden from readers and read back by the worker when it
+  // reconciles the thread, so learned type preferences see what was posted.
+  if (finding.category) parts.push(`<!-- opengreptile:category=${finding.category.replace(/[^a-z ]/gi, "")} -->`);
+  const heading = commentHeader?.trim();
+  return (heading ? [heading, ...parts] : parts).join("\n\n");
 }
 
-const diagramStart = /^(?:sequenceDiagram|flowchart|graph)\b/;
+const diagramStart = /^(?:sequenceDiagram|erDiagram|classDiagram|flowchart|graph)\b/;
 const unsafeDiagram = /(?:%%\{|click\s|javascript:|<|`|\u0000)/i;
 export const diagramRenderLimit = 4_000;
 
@@ -179,6 +240,22 @@ export function diagramBlock(source: string | undefined): DiagramBlock {
   return { kind: "mermaid", source: text };
 }
 
+/** The Mermaid type a diagram source opens with, or undefined for other text. */
+export function diagramKind(source: string) {
+  return source.trim().match(diagramStart)?.[0] as "sequenceDiagram" | "erDiagram" | "classDiagram" | "flowchart" | "graph" | undefined;
+}
+
+/** The section heading for a diagram, named after its type (OUT-15, OUT-16, OUT-17, OUT-18). */
+export function diagramTitle(source: string) {
+  switch (diagramKind(source)) {
+    case "erDiagram": return "Entity Relation Diagram";
+    case "classDiagram": return "Class Diagram";
+    case "flowchart":
+    case "graph": return "Flow Diagram";
+    default: return "Sequence Diagram";
+  }
+}
+
 function badgeMarkdown(url: string | undefined, review: Pick<SummaryReview, "verdict" | "findings" | "outsideDiff">) {
   if (!url) return undefined;
   const findings = review.findings.length + review.outsideDiff.length;
@@ -186,7 +263,7 @@ function badgeMarkdown(url: string | undefined, review: Pick<SummaryReview, "ver
     .map(({ severity }) => severity)
     .sort((a, b) => severityRank[a] - severityRank[b])[0];
   const label = review.verdict === "clean" ? "clean" : review.verdict === "incomplete" ? "incomplete" : `${highest ?? "P2"} · ${findings} finding${findings === 1 ? "" : "s"}`;
-  return `[![Open Greptile: ${label}](${url})](${url})`;
+  return `[![OpenGreptile: ${label}](${url})](${url})`;
 }
 
 const fileStatusLabels: Record<string, string> = {
@@ -270,15 +347,17 @@ export function renderSummary(
   if (options.marker) lines.push(options.marker);
   const badge = settings.badge ? badgeMarkdown(options.badgeUrl, review) : undefined;
   if (badge) lines.push(badge);
+  const tierLabel = review.tier === "PLUS" ? "Plus" : review.tier === "APEX" ? "Apex" : undefined;
+  if (tierLabel) lines.push(`Review tier: ${tierLabel}`);
 
   if (settings.sections.text.enabled) {
-    lines.push(details("<h3>Open Greptile Summary</h3>", githubText(review.summary), settings.sections.text.collapsed));
+    lines.push(sectionBlock("text", "<h3>OpenGreptile Summary</h3>", githubText(review.summary), settings.sections.text));
   }
 
   if (settings.sections.confidence.enabled) {
     const heading = `<h3>Confidence Score: ${review.confidence}/5</h3>`;
-    const note = verdictSentence(review.verdict);
-    lines.push(settings.sections.confidence.collapsed ? details(heading, note, true) : `${heading}\n\n${note}`);
+    const note = `${scoreVerdict(review.confidence)}\n\n${verdictSentence(review.verdict)}`;
+    lines.push(sectionBlock("confidence", heading, note, settings.sections.confidence));
   }
 
   if (settings.sections.findings.enabled) {
@@ -308,7 +387,12 @@ export function renderSummary(
         ...(finding.suggestion ? [`  **Suggested fix:** ${githubText(finding.suggestion)}`] : []),
       ].join("\n")).join("\n"));
     }
-    lines.push(details("<h3>Important Files Changed</h3>", blocks.join("\n\n"), settings.sections.findings.collapsed));
+    // Unresolved threads from earlier reviews link to their own comments; they belong to the findings section (OUT-13).
+    if (review.unresolved?.length) {
+      blocks.push("### Unresolved from earlier reviews\n\n" + review.unresolved.map((item) =>
+        `- ${githubText(item.path)} · [${githubText(item.title)}](<${item.url}>)`).join("\n"));
+    }
+    lines.push(sectionBlock("findings", "<h3>Important Files Changed</h3>", blocks.join("\n\n"), settings.sections.findings));
   }
 
   if (settings.sections.diagram.enabled) {
@@ -317,19 +401,24 @@ export function renderSummary(
       const body = diagram.kind === "mermaid"
         ? "```mermaid\n" + diagram.source + "\n```"
         : "The diagram could not be rendered safely. Showing its source:\n\n" + fenceFor(diagram.source) + "text\n" + diagram.source + "\n" + fenceFor(diagram.source);
-      lines.push(details("<h3>Sequence Diagram</h3>", body, settings.sections.diagram.collapsed));
+      lines.push(sectionBlock("diagram", `<h3>${diagramTitle(diagram.source)}</h3>`, body, settings.sections.diagram));
     }
   }
 
-  if (review.unresolved?.length) {
-    lines.push(`### Unresolved from earlier reviews\n\n${review.unresolved.map((item) =>
-      `- ${githubText(item.path)} · [${githubText(item.title)}](<${item.url}>)`).join("\n")}`);
-  }
   if (review.checks?.length) {
     lines.push(`### CI at review time\n\n${review.checks.slice(0, 6).map((item) =>
       `- [${githubText(item.name)}](<${item.url}>) · ${githubText(item.conclusion ?? item.status)}`).join("\n")}`);
   }
-  lines.push(`<sub>Files reviewed: ${review.filesReviewed}${all.length ? ` · Findings: ${all.length}` : ""}</sub>`);
+  if (!settings.hideFooter && (review.reviews !== undefined || review.commit)) {
+    const parts: string[] = [];
+    if (review.reviews !== undefined) parts.push(`Reviews (${review.reviews})`);
+    if (review.commit) {
+      const preview = commitPreview(review.commit.message);
+      parts.push(`Last reviewed commit: [${review.commit.sha.slice(0, 7)}](<${review.commit.url}>)${preview ? ` · ${githubText(preview)}` : ""}`);
+    }
+    lines.push(`<sub>${parts.join(" · ")}</sub>`);
+  }
+  if (!settings.hideFooter) lines.push(`<sub>Files reviewed: ${review.filesReviewed}${all.length ? ` · Findings: ${all.length}` : ""}</sub>`);
   return lines.filter(Boolean).join("\n\n").slice(0, 60_000);
 }
 

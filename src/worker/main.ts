@@ -1,5 +1,4 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { randomUUID } from 'node:crypto';
 import { readFile, rm, stat } from 'node:fs/promises';
 import { join, resolve, extname, sep } from 'node:path';
 import { z } from 'zod';
@@ -7,9 +6,9 @@ import { coordinator, dataDir, defaultProvider, github, mode as defaultMode, pro
 import { createSetup } from './setup-api.ts';
 import { demoJobs, demoPolicy, demoReview, demoTimings } from './demo.ts';
 import { badgeFacts, BadgeCache, renderBadge, reviewJobFor } from './badge.ts';
-import { defaultBranchHead, fetchRepository, forgetInstalledRepositories, installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, WorkerError } from './github.ts';
+import { defaultBranchHead, fetchCommitsIntoClone, pullRequestForReview, pullRequestCommitFiles, fileChangedSince, forgetInstalledRepositories, installedRepositories, pullMergeStatus, pullRequestSummary, publishReview, rerunNotApplied, rerunRejected, WorkerError } from './github.ts';
 import { repositoryPolicy as policyForRepository } from './policy-source.ts';
-import { cancelActiveReviewForPull, reviewProgress, runKey, runWorker } from './jobs.ts';
+import { cancelActiveReviewForPull, learnFromClosedPull, reviewProgress, runKey, runWorker } from './jobs.ts';
 import { liveModelSnapshotForJob } from './live-model.ts';
 import { listJobs, request } from './remote.ts';
 import { errorDetail, redact } from './redact.ts';
@@ -17,15 +16,23 @@ import { answerForReview } from './chat.ts';
 import {
   clearFailureReason, deletePreference, deleteRepositoryData, getKnowledge, getOverview, getWorkerSetting, listFindingStates,
   listPreferences, loadBadge, loadFailureReason, loadFilterReason, isDurablePreview, loadReview, savePreferences, saveSettings,
-  setKnowledge, setWorkerSetting, settingsFor,
+  setKnowledge, setWorkerSetting, settingsFor, organizationReviewSettings, reviewDefaults, saveOrganizationReviewSettings,
+  saveReviewTrigger, takeReviewTrigger, withPullDetails, saveReviewInstructions,
 } from './store.ts';
 import { reviewFiles } from './review-files.ts';
+import { DEPLOYMENT_DISCOVERY_PATH, deploymentDiscovery } from './deployment-discovery.ts';
 import { projectClosedStatus, projectOpenStatus, receiveWebhook } from './webhook.ts';
-import { parseBody, rawBody, respond } from './http-util.ts';
+import { parseBody, rawBody, respond, sendEvidenceFile } from './http-util.ts';
 import { configuredEmbedder, keywordIndexPath, semanticIndexPath } from './semantic.ts';
+import { reviewRoutes } from './api-v1/reviews.ts';
+import { failInterruptedCreatedReviews, reviewCreateRoutes } from './api-v1/review-create.ts';
+import { checkoutCommits, applyDiffOnBase, refusedReviewCreateRoutes, runCommitReview } from './api-v1/review-create-runtime.ts';
+import { reviewSettingsRoutes } from './api-v1/review-settings.ts';
+import { settingsTools } from './mcp-tools/settings.ts';
+import { analyticsReport } from './analytics.ts';
 import { slowReviewMs, summarizeTimings, timingStats } from './timings.ts';
 import { repoKey, type Job } from './types.ts';
-import { ReviewPolicy } from '../review/policy.ts';
+import { ReviewPolicy, reviewSettingsSchema } from '../review/policy.ts';
 import { retentionDays } from '../review/durable-retention.ts';
 import { policyPreview } from '../review/preview.ts';
 import {
@@ -34,16 +41,24 @@ import {
 } from './auth.ts';
 import { accountPath, createAccount, loadAccount, newSessionSecret, replaceAccount, SetupCode } from './account-store.ts';
 import { changePasswordPage, setupPage, signInPage, stylesheetFrom, unavailablePage, type PageMessage } from './sign-in-page.ts';
-import { diffChangedLines } from '../flowcheck/changes.ts';
-import { EvidenceStore, readEvidenceFile } from '../flowcheck/evidence.ts';
-import { flowcheckOverridesSchema } from '../flowcheck/config.ts';
-import { runFlowcheck } from '../flowcheck/runner.ts';
-import { openFlowcheckStore, type FlowcheckStore } from '../flowcheck/store.ts';
-import { sandboxImage } from './flowcheck-hook.ts';
+import { openEvidenceFile } from '../flowcheck/evidence.ts';
+import { FlowcheckService, getFlowcheckService } from './flowcheck-service.ts';
 import {
   approvalsHandler, approveHandler, artifactHandler, flowcheckRouteFor, listCandidatesHandler, listRunsHandler,
-  manualRunHandler, revokeHandler, runHandler, sandboxBuildHandler, sandboxStatusHandler, type FlowcheckRoutesDeps, type RouteResult,
+  manualRunHandler, onDemandRunHandler, revokeHandler, runHandler, sandboxBuildHandler, sandboxStatusHandler, type FlowcheckRoutesDeps, type RouteResult,
 } from './flowcheck-routes.ts';
+import { handleApiV1 } from './api-v1/router.ts';
+import { apiV1Routes, type V1Repository } from './api-v1/routes.ts';
+import { createApiKey, listApiKeys, revokeApiKey } from './api-v1/keys.ts';
+import { ruleRoutes } from './api-v1/rules.ts';
+import { handleMcpHttp } from './mcp-server.ts';
+import { catalogTools } from './mcp-tools/catalog.ts';
+import { analyticsTools } from './mcp-tools/analytics.ts';
+import { findingTools } from './mcp-tools/findings.ts';
+import { pullRequestTools } from './mcp-tools/pull-requests.ts';
+import { commentTools } from './mcp-tools/comments.ts';
+import { reviewTools } from './mcp-tools/reviews.ts';
+import type { McpDeps } from './mcp-tools/types.ts';
 
 const demo = process.argv.includes('--demo');
 const host = process.env.DASHBOARD_HOST ?? '127.0.0.1';
@@ -82,7 +97,7 @@ const repoSchema = z.object({ owner: z.string(), repo: z.string() });
 const settingsSchema = repoSchema.extend({
   mode: z.enum(['preview', 'automatic']).nullish(),
   provider: z.enum(['ollama', 'openai', 'anthropic', 'openai-compatible', 'opencode', 'codex-agent', 'claude-code']).nullish(),
-  flowcheck: flowcheckOverridesSchema.nullish(),
+  review: reviewSettingsSchema.nullish(),
 });
 const knowledgeSchema = repoSchema.extend({ content: z.string().max(30_000) });
 const previewSchema = repoSchema.extend({ diff: z.string().trim().min(1).max(40_000) });
@@ -95,9 +110,14 @@ const memoryDeleteSchema = repoSchema.extend({ key: memoryKey });
 // anything and `retentionDays` decides; that keeps a junk value from becoming a 500.
 const retentionSchema = z.object({ days: z.union([z.number(), z.string()]) });
 const chatSchema = z.object({
-  question: z.string().trim().min(1).max(1500),
+  question: z.string().trim().min(1).max(8_000),
   findingIndex: z.number().int().min(0).max(11).optional(),
   history: z.array(z.strictObject({ role: z.enum(['user', 'assistant']), content: z.string().max(1200) })).max(8).optional(),
+});
+const apiKeySchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  expiresInDays: z.union([z.literal(30), z.literal(90), z.literal(365), z.null()]),
+  role: z.enum(['VIEWER', 'MEMBER', 'ADMIN']).optional(),
 });
 
 
@@ -105,7 +125,7 @@ const chatSchema = z.object({
 async function history() {
   if (demo) return demoJobs;
   if (!isConfigured()) return [];
-  const jobs = await listJobs();
+  const jobs = withPullDetails(await listJobs());
   // The reason a job was filtered, and the reason it failed, are worker data: the
   // coordinator stores the outcome and the fixed error code, not the explanation
   // (P2-03, first-run doctor).
@@ -120,6 +140,8 @@ async function history() {
   });
 }
 
+/** Longer than the 10 s coordinator request timeout, so a rerun that timed out has landed or never will. */
+const RERUN_SETTLE_MS = 15_000;
 const historyPageSize = 20;
 // Convex `jobs.history` returns at most the 100 newest jobs.
 const historyMaxLimit = 100;
@@ -139,6 +161,7 @@ async function repositoryPolicy(owner: string, repo: string) {
   return policyForRepository({
     owner,
     repo,
+    defaults: reviewDefaults(owner, repo),
     jobs,
     repositoryPath: resolve(dataDir, 'git', owner.toLowerCase(), repo.toLowerCase()),
     ...(!demo && isConfigured() ? { defaultBranch: async () => (await defaultBranchHead(owner, repo)).ref } : {}),
@@ -151,104 +174,104 @@ async function dashboardRepos() {
   return installedRepositories().catch(() => history());
 }
 
+/** `/v1` and `/mcp` read the same repository list the dashboard shows. */
+const apiRepositories = async () => (await dashboardRepos() as V1Repository[]).map(({ owner, repo, repositoryId }) => ({ owner, repo, repositoryId }));
+
+// Interrupted creations from before this start can never finish, so they are marked failed first.
+failInterruptedCreatedReviews();
+// Demo mode refuses review creation before any record is written; the created-review reads still answer.
+const reviewCreate = demo
+  ? refusedReviewCreateRoutes()
+  : reviewCreateRoutes({
+      repositories: apiRepositories,
+      checkout: (input) => checkoutCommits(input, (request) => fetchCommitsIntoClone(request.owner, request.repo, request.shas, request.signal)),
+      review: runCommitReview,
+      applyDiff: applyDiffOnBase,
+      pullRequest: (input) => pullRequestForReview(input.owner, input.repo, input.number),
+    });
+
+const v1Routes = [
+  ...apiV1Routes({ repositories: apiRepositories }),
+  ...ruleRoutes(),
+  ...reviewCreate,
+  ...reviewRoutes({ jobs: history }),
+  ...reviewSettingsRoutes({ repositories: apiRepositories }),
+];
+
+/** The `/mcp` tools read the same repository and job lists as `/v1`. */
+const mcpDeps: McpDeps = { repositories: apiRepositories, jobs: history };
+const mcpTools = [...reviewTools(mcpDeps), ...catalogTools(mcpDeps), ...settingsTools(mcpDeps), ...analyticsTools(mcpDeps), ...findingTools(mcpDeps), ...pullRequestTools(mcpDeps),
+  // Demo mode never contacts GitHub, so no later commit can mark a demo comment addressed.
+  ...commentTools({ ...mcpDeps, commitFiles: demo ? async () => [] : pullRequestCommitFiles, fileChangedSince: demo ? async () => false : fileChangedSince })];
+
 function getRepo(repositories: Array<{ owner: string; repo: string }>, owner: string, repo: string) {
   const match = repositories.find((entry) => repoKey(entry.owner, entry.repo) === repoKey(owner, repo));
   if (!match) throw new WorkerError('repository_not_found');
   return settingsFor(match.owner, match.repo);
 }
 
-/** Flowcheck (09-flowcheck.md) is part of every review; a repository turns it off in its own config. */
-const flowcheck = openFlowcheck();
+/** HTTP and queued reviews share the same worker-local Flowcheck composition. */
+const flowcheckService = demo
+  ? new FlowcheckService({ root: join(dataDir, 'flowcheck'), simulate: true })
+  : getFlowcheckService();
+flowcheckService.migrateLegacySettings();
 
-function openFlowcheck(): FlowcheckRoutesDeps {
-  const root = join(dataDir, 'flowcheck');
-  const store = openFlowcheckStore(join(root, 'flowcheck.sqlite'));
-  const evidence = new EvidenceStore(join(root, 'evidence'));
-  const workRoot = join(root, 'work');
-  return {
-    store,
-    evidence,
-    findDraftHash: async (owner, repo, flowId) => store.findCandidateHash(owner, repo, flowId),
-    startRun: (input) => startFlowcheckRun(input, { store, evidence, workRoot }),
-    sandbox: {
-      status: () => sandboxImage.status(),
-      // The demo serves fixtures; it never builds a real image.
-      startBuild: () => {
-        if (demo) return false;
-        sandboxImage.build().catch((error: unknown) => console.error(`Flowcheck sandbox image build failed: ${redact(errorDetail(error))}`));
-        return true;
-      },
+const flowcheck: FlowcheckRoutesDeps = {
+  store: flowcheckService.store,
+  evidence: flowcheckService.evidence,
+  findDraftHash: async (owner, repo, flowId) => flowcheckService.store.findCandidateHash(owner, repo, flowId),
+  startRun: (input) => flowcheckService.startRun(input),
+  startOnDemandRun: (input) => flowcheckService.startOnDemandRun(input),
+  sandbox: {
+    status: () => flowcheckService.sandbox.status(),
+    startBuild: () => {
+      if (demo) return false;
+      flowcheckService.sandbox.build().catch((error: unknown) => console.error(`Flowcheck sandbox image build failed: ${redact(errorDetail(error))}`));
+      return true;
     },
-  };
-}
-
-/** Starts a manual run in the background and returns its id at once. The outcome is only logged. */
-async function startFlowcheckRun(
-  input: { owner: string; repo: string; number: number; head: string; trigger: 'manual' },
-  deps: { store: FlowcheckStore; evidence: EvidenceStore; workRoot: string },
-): Promise<string> {
-  const { owner, repo, number, head } = input;
-  if (!github.success) throw new WorkerError('github_failed');
-  const installed = await installedRepositories();
-  if (!installed.some((entry) => repoKey(entry.owner, entry.repo) === repoKey(owner, repo))) {
-    throw new WorkerError('repository_not_found');
-  }
-  const runId = randomUUID();
-  // fetchRepository reads only these fields. The base comes from the live pull (policyRef), not from the request.
-  const job = { owner, repo, number, head, installationId: github.data.installationId } as Job;
-  const label = `${owner}/${repo}#${number}`;
-  void (async () => {
-    try {
-      const snapshot = await fetchRepository(job);
-      const changes = await diffChangedLines(snapshot.repositoryPath, snapshot.policyRef, head);
-      const run = await runFlowcheck({
-        owner, repo, number, head, runId,
-        baseSha: snapshot.policyRef,
-        overrides: settingsFor(owner, repo).flowcheck,
-        repositoryPath: snapshot.repositoryPath,
-        changes,
-        trigger: 'manual',
-        store: deps.store,
-        evidence: deps.evidence,
-        workRoot: deps.workRoot,
-        image: sandboxImage.name,
-        prepareSandbox: (signal) => sandboxImage.ensure(signal),
-      });
-      console.info(`flowcheck ${label}: manual run ${run.status}`);
-    } catch {
-      console.error(`flowcheck ${label}: manual run failed`);
-    }
-  })();
-  return runId;
-}
+  },
+};
 
 /** The Flowcheck dashboard API. flowcheck-routes.ts holds the rules; this maps them to HTTP. */
 async function flowcheckApi(req: IncomingMessage, res: ServerResponse, url: URL) {
-  const route = flowcheckRouteFor(req.method ?? '', url.pathname);
-  if (!route) return respond(res, 404, { error: 'route_not_found' });
+  const method = req.method ?? '';
+  const route = flowcheckRouteFor(method, url.pathname);
+  const administrative = /^\/api\/flowcheck\/(?:settings|author-preferences|environment|journeys|proposals)(?:\/|$)/.test(url.pathname);
+  if (!route && !administrative) return respond(res, 404, { error: 'route_not_found' });
+  if (demo && method === 'POST' && ['/api/flowcheck/runs', '/api/flowcheck/environment/build', '/api/flowcheck/environment/simulate'].includes(url.pathname)) {
+    return respond(res, 409, { error: 'demo_read_only' });
+  }
   const query = Object.fromEntries(url.searchParams);
-  const { params } = route;
   const approvedBy = auth.kind === 'password' ? auth.username : 'dashboard';
+  // Only environment configuration needs a larger envelope for a 100,000-character script.
+  const body = method === 'GET' || method === 'HEAD'
+    ? undefined
+    : await parseBody(req, z.unknown(), method === 'PUT' && url.pathname === '/api/flowcheck/environment' ? 1_048_576 : 128_000);
+  const administered = await flowcheckService.api({ method, path: url.pathname, query, body, actor: approvedBy });
+  if (administered) return respond(res, administered.status, administered.body);
+  if (!route) return respond(res, 404, { error: 'route_not_found' });
+  const { params } = route;
   let outcome: RouteResult;
   switch (route.handler) {
     case 'listRunsHandler': outcome = await listRunsHandler(flowcheck, query); break;
     case 'listCandidatesHandler': outcome = await listCandidatesHandler(flowcheck, query); break;
     case 'approvalsHandler': outcome = await approvalsHandler(flowcheck, query); break;
     case 'runHandler': outcome = await runHandler(flowcheck, params.id); break;
-    case 'manualRunHandler': outcome = await manualRunHandler(flowcheck, await parseBody(req, z.unknown())); break;
-    case 'approveHandler': outcome = await approveHandler(flowcheck, await parseBody(req, z.unknown()), approvedBy); break;
-    case 'revokeHandler': outcome = await revokeHandler(flowcheck, await parseBody(req, z.unknown())); break;
+    case 'manualRunHandler': outcome = await manualRunHandler(flowcheck, body); break;
+    case 'onDemandRunHandler': outcome = await onDemandRunHandler(flowcheck, body); break;
+    case 'approveHandler': outcome = await approveHandler(flowcheck, body, approvedBy); break;
+    case 'revokeHandler': outcome = await revokeHandler(flowcheck, body); break;
     case 'sandboxStatusHandler': outcome = await sandboxStatusHandler(flowcheck); break;
     case 'sandboxBuildHandler': outcome = sandboxBuildHandler(flowcheck); break;
     case 'artifactHandler': {
       outcome = await artifactHandler(flowcheck, params.id, params.name);
       if (outcome.status !== 200) break;
-      // The dashboard links to artifacts, so the bytes are streamed. The file path stays on the worker.
+      // The dashboard links to artifacts, so the bytes are streamed with byte-range support. The file path stays
+      // on the worker; sendEvidenceFile closes the handle on completion, abort and error.
       const { file, contentType } = outcome.body as { file: string; contentType: string };
-      const bytes = await readEvidenceFile(file).catch(() => undefined);
-      if (!bytes) return respond(res, 404, { error: 'artifact_not_found' });
-      res.writeHead(200, { 'content-type': contentType, 'cache-control': 'no-store' });
-      res.end(bytes);
+      const opened = await openEvidenceFile(file).catch(() => undefined);
+      if (!opened) return respond(res, 404, { error: 'artifact_not_found' });
+      await sendEvidenceFile(req, res, opened, contentType);
       return;
     }
     default: return respond(res, 404, { error: 'route_not_found' });
@@ -262,7 +285,30 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   if (method !== 'GET' && req.headers.origin !== url.origin) return respond(res, 403, { error: 'invalid_origin' });
   // The Setup page's routes: same session and origin rules as the rest of the API.
   if (await setup.api(req, res, url)) return;
+  if (path === '/api/api-keys' && method === 'GET') return respond(res, 200, { keys: listApiKeys() });
+  if (path === '/api/api-keys' && method === 'POST') {
+    const { name, expiresInDays, role } = await parseBody(req, apiKeySchema);
+    // The body can arrive long after the gate ran, so a session signed out meanwhile must not mint a key.
+    if (auth.kind === 'password' && !currentSession(req)) return respond(res, 401, { error: 'unauthenticated' });
+    return respond(res, 201, createApiKey({ name, expiresInDays, role, creator: auth.kind === 'password' ? auth.username : 'dashboard' }));
+  }
+  const apiKeyMatch = /^\/api\/api-keys\/([\w-]{1,100})$/.exec(path);
+  if (apiKeyMatch && method === 'DELETE') {
+    if (!revokeApiKey(apiKeyMatch[1]!)) return respond(res, 404, { error: 'api_key_not_found' });
+    res.writeHead(204);
+    res.end();
+    return;
+  }
   if (path.startsWith('/api/flowcheck/')) return await flowcheckApi(req, res, url);
+  if (method === 'GET' && path === '/api/analytics') {
+    try {
+      const load = demo ? (job: Job) => (job.findingCount ? demoReview(job) : undefined) : undefined;
+      return respond(res, 200, analyticsReport(await history(), Object.fromEntries(url.searchParams), new Date(), load));
+    } catch (error) {
+      if (error instanceof z.ZodError || error instanceof RangeError) return respond(res, 400, { error: 'invalid_request' });
+      throw error;
+    }
+  }
   if (method === 'GET' && path === '/api/history') {
     const limit = historyLimit(url.searchParams.get('limit'));
     let coordinatorUnavailable = false;
@@ -340,7 +386,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
     const { owner, repo, diff } = await parseBody(req, previewSchema);
     let policy: ReviewPolicy | undefined;
     try {
-      policy = demo ? await demoPolicy() : await repositoryPolicy(owner, repo);
+      policy = demo ? await demoPolicy(reviewDefaults(owner, repo)) : await repositoryPolicy(owner, repo);
     } catch (error) {
       // The reason is worker-side and carries no configuration content.
       const reason = error instanceof WorkerError ? error.detail ?? error.code : 'the repository configuration could not be read';
@@ -352,10 +398,17 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
   }
   if (method === 'GET' && path === '/api/settings') {
     const repos = new Map((await dashboardRepos()).map(({ owner, repo }) => [repoKey(owner, repo), settingsFor(owner, repo)]));
-    return respond(res, 200, { providers: demo ? providers.map((item) => ({ ...item, available: item.id !== 'codex-agent' && item.id !== 'claude-code' })) : providers, repositories: [...repos.values()] });
+    return respond(res, 200, { providers: demo ? providers.map((item) => ({ ...item, available: item.id !== 'codex-agent' && item.id !== 'claude-code' })) : providers, repositories: [...repos.values()], organizationReview: organizationReviewSettings() });
   }
   if (method === 'PATCH' && path === '/api/settings') {
-    const { owner, repo, provider, mode, flowcheck: flowcheckSettings } = await parseBody(req, settingsSchema);
+    // Custom context alone may carry several entries of 102,400 bytes each.
+    const { owner, repo, provider, mode, review } = await parseBody(req, settingsSchema, 1_000_000);
+    // `*` and `*` names the organization defaults, which carry review settings only.
+    if (owner === '*' && repo === '*') {
+      if (review === undefined || mode !== undefined || provider !== undefined) throw new WorkerError('invalid_request');
+      saveOrganizationReviewSettings(review ?? undefined);
+      return respond(res, 200, { organizationReview: organizationReviewSettings() });
+    }
     const settings = getRepo(await dashboardRepos(), owner, repo);
     if (provider && !demo && !providers.some((entry) => entry.id === provider && entry.available)) {
       throw new WorkerError('provider_unavailable');
@@ -364,7 +417,7 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
       ...settings,
       mode: mode === null ? undefined : mode ?? settings.mode,
       provider: provider === null ? undefined : provider ?? settings.provider,
-      flowcheck: flowcheckSettings === null ? undefined : flowcheckSettings ?? settings.flowcheck,
+      review: review === null ? undefined : review ?? settings.review,
     };
     saveSettings(updated);
     return respond(res, 200, updated);
@@ -552,7 +605,28 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
       // A rerun starts from a clean diagnostic slate; a stale reason would
       // describe the previous attempt on the next result.
       clearFailureReason(id);
-      await request('rerun', { id });
+      // A redelivered event can leave a trigger for a head that queued nothing; a person's rerun must not consume it.
+      const job = (await history()).find((item) => item.id === id);
+      // It is taken before the job can be claimed, and put back for a still-queued job only when the rerun was
+      // rejected: after a lost response the job may already be queued as this person's rerun.
+      const stale = job && takeReviewTrigger(job);
+      const restore = () => { if (job && stale) saveReviewTrigger({ ...job, trigger: stale }); };
+      try {
+        if (await request<boolean>('rerun', { id }) === false) restore();
+      } catch (error) {
+        if (rerunRejected(error)) restore();
+        else if (job !== undefined && stale) {
+          // After a timeout the rerun may still be committing. Once the request could no longer be in flight the job is read
+          // again, off the request path: unchanged means no rerun was queued, so the trigger goes back.
+          const timer = setTimeout(() => {
+            rerunNotApplied(job, history)
+              .then((untouched) => { if (untouched) restore(); })
+              .catch((failure) => console.warn(`The automatic trigger of a timed-out rerun could not be restored: ${redact(errorDetail(failure))}`));
+          }, RERUN_SETTLE_MS);
+          timer.unref();
+        }
+        throw error;
+      }
     }
     return respond(res, 200, { ok: true });
   }
@@ -601,6 +675,11 @@ async function webhook(req: IncomingMessage, res: ServerResponse) {
     signature: req.headers['x-hub-signature-256'] as string ?? '',
     secret,
     allowedInstallationId: github.data.installationId,
+    onPullClosed: (pull) => void learnFromClosedPull(pull).catch((error) => {
+      console.warn(`What was left on ${pull.owner}/${pull.repo}#${pull.number} could not be read (${redact(errorDetail(error))}).`);
+    }),
+    onReviewEvent: saveReviewTrigger,
+    onReviewInstructions: saveReviewInstructions,
   });
   if ('accessChanged' in outcome) forgetInstalledRepositories();
   if (outcome.status === 204) {
@@ -899,6 +978,8 @@ async function refuse(req: IncomingMessage, res: ServerResponse, url: URL) {
 
 async function handle(req: IncomingMessage, res: ServerResponse) {
   if (new URL(req.url ?? '/', 'http://worker').pathname === '/github/webhook') return await webhook(req, res);
+  // Public: clients ask which web address this deployment serves before they know which host to use (DEPL-19).
+  if (new URL(req.url ?? '/', 'http://worker').pathname === DEPLOYMENT_DISCOVERY_PATH) return respond(res, 200, deploymentDiscovery(process.env, req.socket.localPort));
   const host = req.headers.host?.toLowerCase();
   if (!host || !dashboardHosts.has(host)) return respond(res, 403, { error: 'invalid_host' });
   const protocol = process.env.DASHBOARD_HTTPS_PROXY === 'true' ? 'https:' : 'http:';
@@ -907,6 +988,10 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   res.setHeader('x-frame-options', 'DENY');
   res.setHeader('x-content-type-options', 'nosniff');
   res.setHeader('referrer-policy', 'no-referrer');
+  // The public API authenticates with its own bearer keys, so it runs before the dashboard session and Origin gates.
+  if (url.pathname === '/v1' || url.pathname.startsWith('/v1/')) return await handleApiV1(req, res, v1Routes);
+  // MCP clients use the same organization API keys as `/v1`, so `/mcp` also runs before the dashboard session and Origin gates.
+  if (url.pathname === '/mcp') return await handleMcpHttp(req, res, mcpTools);
   // The badge is public by design: it carries no path, title or source text.
   if (url.pathname.startsWith('/badge/')) return await badge(req, res, url);
   const accountRoute = Object.hasOwn(accountRoutes, url.pathname) ? accountRoutes[url.pathname] : undefined;
@@ -943,7 +1028,14 @@ const server = createServer((req, res) => {
   });
 });
 server.listen(port, host, () => {
-  console.info(`Review dashboard listening on http://${host}:${port}${demo ? ' (demo)' : ''}`);
+  const address = server.address();
+  const boundPort = address && typeof address === 'object' ? address.port : port;
+  if (port === 0) {
+    dashboardHosts.add(`127.0.0.1:${boundPort}`);
+    dashboardHosts.add(`localhost:${boundPort}`);
+    dashboardHosts.add(`[::1]:${boundPort}`);
+  }
+  console.info(`Review dashboard listening on http://${host}:${boundPort}${demo ? ' (demo)' : ''}`);
   if (!demo && !isConfigured()) console.info('Worker is paused until Convex and GitHub App settings are configured.');
   if (auth.kind === 'password') console.info(`Dashboard sign-in is required (account from ${auth.source === 'env' ? 'DASHBOARD_* variables' : accountFile}).`);
   if (auth.kind === 'setup' && setupCode) {
@@ -972,6 +1064,7 @@ startWorkerWhenConfigured();
 for (const event of ['SIGTERM', 'SIGINT'] as const) {
   process.once(event, () => {
     stop.abort();
+    flowcheckService.close();
     server.close();
     setTimeout(() => process.exit(0), 5000).unref();
   });

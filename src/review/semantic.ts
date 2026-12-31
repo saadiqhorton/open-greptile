@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { INDEX_SNAPSHOTS, indexableFiles, sourceAllowed, tableColumns, type ContextSnippet } from "./context.ts";
 import { Repository, type BlobEntry } from "./git.ts";
-import { ReviewPolicy } from "./policy.ts";
+import { ReviewPolicy, type ReviewSettings } from "./policy.ts";
 import { ReviewEngineError } from "./types.ts";
 
 // Semantic index of a repository snapshot. Chunks, vectors and the per-file
@@ -517,13 +517,15 @@ export async function indexSnapshot(options: {
   embedder: Embedder;
   signal?: AbortSignal;
   budgetMs?: number;
+  /** Dashboard review settings under the repository's config, so their ignore patterns keep files out too. */
+  settingsDefaults?: readonly ReviewSettings[];
 }): Promise<SemanticUpdateStats> {
   const repository = new Repository(options.repositoryPath, options.signal);
   const head = await repository.resolve(options.head);
   const policyRef = await repository.resolve(options.policyRef ?? options.base ?? options.head);
   const [tree, policyTree] = await Promise.all([repository.tree(head), repository.tree(policyRef)]);
   const policy = new ReviewPolicy();
-  await policy.load(repository, policyTree);
+  await policy.load(repository, policyTree, options.settingsDefaults);
   const index = new SemanticIndex(options.indexPath, options.embedder, options.snapshot);
   try {
     return await index.update(repository, tree, {

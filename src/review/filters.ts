@@ -1,15 +1,24 @@
 /**
  * Per-pull-request filters (P2-03).
  *
- * `.greptile/config.json` can skip a pull request before any review work. The
+ * `.opengreptile/config.json` can skip a pull request before any review work. The
  * patterns follow the same shape as `ignorePatterns`: a match means "do not
- * review", `*` and `?` are wildcards, and a leading `!` re-includes a value that
+ * review", `*`, `?` and `{a,b}` are wildcards, and a leading `!` re-includes a value that
  * an earlier pattern skipped. The last matching pattern in a field wins.
  *
  * The values are pull-request facts, not paths, so `*` also matches a `/` and
  * matching is case-sensitive, the way `.gitignore` is on Linux.
  */
 export type FilterField = "labels" | "authors" | "baseBranches" | "title" | "description";
+
+/**
+ * The list filters from the top-level contract keys (`disabledLabels`, `labels`,
+ * `excludeAuthors`, ...). They are evaluated by `matchListFilters` in policy.ts,
+ * which owns their defaults and case-insensitive matching.
+ */
+export type ListFilterField =
+  | "disabledLabels" | "includeLabels" | "excludeAuthors" | "includeAuthors"
+  | "excludeBranches" | "includeBranches" | "ignoreKeywords" | "includeKeywords";
 
 export interface PullRequestFacts {
   labels?: string[];
@@ -22,7 +31,7 @@ export interface PullRequestFacts {
 export type FilterPatterns = Partial<Record<FilterField, string[]>>;
 
 export interface MatchedFilter {
-  field: FilterField;
+  field: FilterField | ListFilterField;
   /** The pattern that decided the skip, including a leading `!` when it was involved. */
   pattern: string;
   /** The label, author, branch, title or description that matched. */
@@ -33,19 +42,41 @@ export interface MatchedFilter {
 export const filterFields: FilterField[] = ["labels", "authors", "baseBranches", "title", "description"];
 
 /**
- * `*` matches any run of characters, `?` one character. Everything else is
- * literal. The `s` flag matters for a pull-request description, where `*` has to
- * cross line breaks: `*skip-review*` must match a multi-line body.
+ * `*` matches any run of characters, `?` one character, and `{a,b}` either
+ * alternative (braces nest; a `{` that never closes is literal). Everything else
+ * is literal. The `s` flag matters for a pull-request description, where `*` has
+ * to cross line breaks: `*skip-review*` must match a multi-line body.
  */
 export function globMatch(pattern: string, value: string) {
   if (!pattern) return false;
+  return new RegExp("^" + globSource(pattern) + "$", "s").test(value);
+}
+
+/** Regular-expression source for a glob; see `globMatch`. */
+function globSource(pattern: string): string {
+  // Each open `{` remembers the text before it and the alternatives seen so far.
+  const open: { prefix: string; alternatives: string[] }[] = [];
   let source = "";
   for (const character of pattern) {
-    if (character === "*") source += ".*";
+    if (character === "{") {
+      open.push({ prefix: source, alternatives: [] });
+      source = "";
+    } else if (character === "," && open.length) {
+      open[open.length - 1].alternatives.push(source);
+      source = "";
+    } else if (character === "}" && open.length) {
+      const frame = open.pop()!;
+      source = frame.prefix + "(?:" + [...frame.alternatives, source].join("|") + ")";
+    } else if (character === "*") source += ".*";
     else if (character === "?") source += ".";
     else source += character.replace(/[.+^${}()|[\]\\]/g, "\\$&");
   }
-  return new RegExp("^" + source + "$", "s").test(value);
+  // Braces still open at the end were literal text, commas included.
+  while (open.length) {
+    const frame = open.pop()!;
+    source = frame.prefix + "\\{" + [...frame.alternatives, source].join(",");
+  }
+  return source;
 }
 
 function valuesFor(field: FilterField, facts: PullRequestFacts): string[] {
@@ -86,12 +117,20 @@ export function matchFilter(patterns: FilterPatterns | undefined, facts: PullReq
 
 /** The dashboard line: which rule skipped the pull request. */
 export function filterReason(match: MatchedFilter) {
-  const label = {
+  const labels = {
     labels: "label",
     authors: "author",
     baseBranches: "base branch",
     title: "title",
     description: "description",
-  }[match.field];
-  return `${label}: ${match.pattern}`;
+    disabledLabels: "excluded label",
+    includeLabels: "label not included",
+    excludeAuthors: "excluded author",
+    includeAuthors: "author not included",
+    excludeBranches: "excluded base branch",
+    includeBranches: "base branch not included",
+    ignoreKeywords: "ignored keyword",
+    includeKeywords: "keyword not included",
+  } satisfies Record<FilterField | ListFilterField, string>;
+  return `${labels[match.field]}: ${match.pattern}`;
 }

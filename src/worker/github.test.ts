@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  isRetryableGitHubError, previousDiscussion, priorFindingTitle, publishReviewWith, pullMergeStatusWith,
+  fileChangedBetween, fileChangedSince, isRetryableGitHubError, rerunNotApplied, rerunRejected, previousDiscussion, priorFindingTitle, publishReviewWith, pullMergeStatusWith,
   reviewCheckFacts, reviewCheckName, supersedeReviewCheck, syncSummaryDescriptionWith, upsertReviewCheck, WorkerError,
   type MergeStatusClient, type PriorDiscussionClient, type PublishClient,
 } from "./github.ts";
@@ -158,7 +158,7 @@ describe("previous-finding titles (P1-05)", () => {
 });
 
 describe("publishing the review body (P1-06, P1-09)", () => {
-  it("posts a Greptile-style summary table, suggestion block and prompt for a changed line", async () => {
+  it("posts a summary table, suggestion block and prompt for a changed line", async () => {
     const head = randomBytes(20).toString("hex");
     const s = stub({ head });
     const id = await publishReviewWith(s.client, job(head), review(), async () => {});
@@ -168,7 +168,7 @@ describe("publishing the review body (P1-06, P1-09)", () => {
     expect(payload.event).toBe("COMMENT");
     expect(payload.commit_id).toBe(head);
     expect(String(payload.body)).toContain(`<!-- open-greptile:${head} -->`);
-    expect(String(payload.body)).toContain("<summary><h3>Open Greptile Summary</h3></summary>");
+    expect(String(payload.body)).toContain("<summary><h3>OpenGreptile Summary</h3></summary>");
     expect(String(payload.body)).toContain("<h3>Confidence Score: 2/5</h3>");
     expect(String(payload.body)).toContain("| Filename | Overview |");
     expect(String(payload.body)).toContain("| src/app.ts | P1 Return type |");
@@ -224,7 +224,7 @@ describe("the review status check (P2-02)", () => {
       owner: "acme", repo: "app", name: reviewCheckName, head_sha: head, status: "completed",
       conclusion: "failure",
       output: {
-        title: "Open Greptile: 1 finding to review",
+        title: "OpenGreptile: 1 finding to review",
         summary: "1 finding needs attention before merge (highest severity P1). The details are in the review comments and on the dashboard.",
       },
     }]);
@@ -250,7 +250,7 @@ describe("the review status check (P2-02)", () => {
     expect(facts("clean").title).toContain("no actionable findings");
     // A failing verdict with nothing new to count (only unresolved threads) says so
     // instead of reporting "0 findings".
-    expect(facts("findings")).toMatchObject({ conclusion: "failure", title: "Open Greptile: earlier findings are still unresolved" });
+    expect(facts("findings")).toMatchObject({ conclusion: "failure", title: "OpenGreptile: earlier findings are still unresolved" });
   });
 
   it("closes the older head's run as superseded when a newer head arrives", async () => {
@@ -262,7 +262,7 @@ describe("the review status check (P2-02)", () => {
     expect(await supersedeReviewCheck(s.client.checks!, job(oldHead))).toBe(true);
     expect(s.checkUpdates.at(-1)).toMatchObject({
       check_run_id: 900, status: "completed", conclusion: "neutral",
-      output: { title: "Open Greptile: superseded" },
+      output: { title: "OpenGreptile: superseded" },
     });
     expect(s.checkCreates).toHaveLength(1);
 
@@ -446,7 +446,7 @@ describe("summary target (P1-09)", () => {
     const s = stub({ head });
     await publishReviewWith(s.client, job(head), review({ summarySettings: settings }), async () => {});
     expect(String(s.created[0].body))
-      .toContain("![Open Greptile: P1 · 1 finding](https://reviews.example.com/badge/acme/app/7.svg)");
+      .toContain("![OpenGreptile: P1 · 1 finding](https://reviews.example.com/badge/acme/app/7.svg)");
   });
 });
 
@@ -643,6 +643,7 @@ describe("prior finding state from GitHub review threads (T01)", () => {
       severity: "P1",
       resolved: true,
       lineChanged: false,
+      line: expect.any(Number),
     }]);
     expect(discussion.unresolved).toEqual([]);
     expect(discussion.feedback).toEqual([{
@@ -720,5 +721,63 @@ describe("prior finding state from GitHub review threads (T01)", () => {
     vi.stubEnv("GITHUB_BOT_LOGIN", botLogin);
     const discussion = await previousDiscussion(job(randomBytes(20).toString("hex")), client([]));
     expect(discussion).toEqual({ unresolved: [], feedback: [], findings: [], readFailed: false });
+  });
+});
+
+describe("a file changed since the reviewed commit", () => {
+  const blobs: Record<string, string | null> = { old: "a1", amended: "b2", rebased: "a1", gone: null };
+  const read = async (ref: string) => {
+    if (!(ref in blobs)) throw new Error("unreachable");
+    return blobs[ref]!;
+  };
+
+  it("sees a fix amended into the reviewed commit", async () => {
+    expect(await fileChangedBetween(read, "old", "amended")).toBe(true);
+  });
+
+  it("ignores a rebase that leaves the file alone, and the same commit", async () => {
+    expect(await fileChangedBetween(read, "old", "rebased")).toBe(false);
+    expect(await fileChangedBetween(read, "old", "old")).toBe(false);
+  });
+
+  it("counts a deleted file as changed but not a file the reviewed commit never had", async () => {
+    expect(await fileChangedBetween(async (ref) => (ref === "old" ? "a1" : null), "old", "new")).toBe(true);
+    expect(await fileChangedBetween(async (ref) => (ref === "old" ? null : "a1"), "old", "new")).toBe(false);
+  });
+
+  it("rejects when a read fails, so a caller can keep earlier states", async () => {
+    await expect(fileChangedBetween(read, "old", "missing")).rejects.toThrow("unreachable");
+  });
+});
+
+describe("fileChangedSince", () => {
+  it("answers without a request when the reviewed commit is the head, and rejects when GitHub cannot be reached", async () => {
+    const same = job(randomBytes(20).toString("hex"));
+    expect(await fileChangedSince({ ...same, head: "c".repeat(40) }, "src/a.ts", "c".repeat(40))).toBe(false);
+    await expect(fileChangedSince({ ...same, head: "d".repeat(40) }, "src/a.ts", "c".repeat(40))).rejects.toBeDefined();
+  });
+});
+
+describe("a rerun that got no answer", () => {
+  const before = { id: "a", status: "completed", generation: 3 };
+
+  it("is not applied when the job reads back unchanged", async () => {
+    expect(await rerunNotApplied(before, async () => [{ ...before }])).toBe(true);
+  });
+
+  it("is applied, or unknown, once the job moved on, is gone, or cannot be read", async () => {
+    expect(await rerunNotApplied(before, async () => [{ ...before, status: "queued", generation: 4 }])).toBe(false);
+    expect(await rerunNotApplied(before, async () => [{ ...before, generation: 4 }])).toBe(false);
+    expect(await rerunNotApplied(before, async () => [])).toBe(false);
+    expect(await rerunNotApplied(before, async () => { throw new Error("down"); })).toBe(false);
+  });
+});
+
+describe("rerun rejection restores the automatic trigger", () => {
+  it("restores only when Convex refused the rerun outright", () => {
+    expect(rerunRejected(new WorkerError("job_changed"))).toBe(true);
+    expect(rerunRejected(new WorkerError("convex_request_failed", false))).toBe(true);
+    expect(rerunRejected(new WorkerError("convex_request_failed", true))).toBe(false);
+    expect(rerunRejected(new Error("The operation was aborted due to timeout"))).toBe(false);
   });
 });

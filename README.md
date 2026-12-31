@@ -1,6 +1,8 @@
-# Open Greptile
+# OpenGreptile
 
-Open-source GitHub pull request review for an individual or a team. An always-on worker reads the diff and related files, checks model findings against real source lines, and publishes actionable findings to GitHub. The project is licensed under MIT.
+OpenGreptile is free and open source under the MIT license. It has no product billing: no subscriptions, credits, seats, invoices, checkout, or paid-feature gates. Review depth, workload, concurrency, and flow settings control what the software does; they are not monetization tiers. Self-hosting is free of OpenGreptile charges, but hosting and upstream model providers may charge independently. Do not assume third-party inference is free.
+
+An always-on worker reads the diff and related files, checks model findings against real source lines, and publishes actionable findings to GitHub.
 
 Convex coordinates jobs and keeps operational metadata. The worker owns Git snapshots, its SQLite search index, prompts, full findings, model credentials, and maintainer notes. Cloud inference, when enabled for a repository, sends review context directly from the worker to the chosen provider.
 
@@ -23,7 +25,7 @@ Open `http://127.0.0.1:4311` to browse findings, copy editor prompts, change rep
 
 Node 22 works. `npm ci` on it prints an `EBADENGINE` warning because `engines` asks for 24, and nothing fails. `npm run demo:free` builds `dist` first; `npm start` does not (see [First-run traps](#first-run-traps)).
 
-`DASHBOARD_PORT` moves the dashboard port (default `4311`, so `DASHBOARD_PORT=4312 npm start` runs a second worker) and `DASHBOARD_HOST` the bind address (default `127.0.0.1`).
+`DASHBOARD_PORT` moves the dashboard port (default `4311`, so `DASHBOARD_PORT=4312 npm start` runs a second worker) and `DASHBOARD_HOST` the bind address (default `127.0.0.1`). For an isolated local run, `DASHBOARD_PORT=0` asks the OS to allocate an available port; the startup message reports the actual port and the loopback host checks use it. This avoids reserving and releasing a port before a child worker binds it.
 
 ### In Docker
 
@@ -36,12 +38,30 @@ docker compose down
 
 `compose.yaml` *is* that demo run: its command is fixed to `--demo`, so it stays demo even if a `.env` is present. The live worker is the override in [Run continuously](#run-continuously).
 
+### Watch autonomous development progress
+
+```sh
+node scripts/progress/server.mjs --port 4323
+```
+
+Open `http://127.0.0.1:4323/`. This read-only local artifact shows the orchestrator's reported agents, checks, blockers and events from `.data/parity-progress/runtime.json`, alongside the actual rows in `.agentic/spec/parity-matrix.md`. File changes stream to the page without a reload. It does not launch workers, inspect their credentials, or control the review service. Missing, stale or invalid progress data is shown explicitly; a finished worker is not a claim that its changes passed verification.
+
+**Walkthrough videos** sit near the top of the same page: reading a review, saving organization review rules, creating a Flowcheck flow, using an API key on `/v1` and `/mcp`, and the `opengreptile` command. Each is captioned and shows a visible cursor. Record them again after a change with a built dashboard:
+
+```sh
+npm run build && node scripts/progress/record.mjs
+```
+
+The recorder starts a throwaway demo worker, so it needs `ffmpeg` and Playwright's Chromium but no credentials; the CLI scene uses a stand-in model. `GET /api/proofs` lists the videos and `GET /evidence/<id>` serves them. They are a fixed allowlist, so any other path is a `404`, and they are demo captures, not certification of a review or merge.
+
+Recordings support bounded single-byte ranges (`206`, or `416` when unsatisfiable), so native seeking works; `HEAD` returns metadata without reading a body. The gallery and worker use the same pure range parser, and streaming releases the opened descriptor on completion or client abort.
+
 ## Set up from the dashboard
 
 The quickest path needs no `.env` edits and no Convex CLI. Start the worker (`npm run build && npm start`, or the Compose live run), create the dashboard account with the setup code from its log, and open **Setup** in the sidebar. Each step has a status, a test, and errors that say what to fix:
 
-1. **Model provider.** Ollama (address and model), OpenAI or Anthropic (API key and model), or any **OpenAI-compatible server** such as LM Studio, llama.cpp or vLLM (base URL ending in `/v1`, an optional key, and a model). That last one reviews through `POST /chat/completions` with a JSON-schema `response_format`. It keeps its own settings, so it does not overwrite the OpenAI or Ollama ones. Plain http is allowed for LAN servers, and the page warns that a key then travels unencrypted. **OpenCode** works the same way with a fixed address. Choose the plan: **Zen (pay as you go)** (`https://opencode.ai/inference/openai/v1`) or **Go (subscription)** (`https://opencode.ai/inference/go/openai/v1`; the Go, Go Plus or Go Teams tier is set in the OpenCode Console). Then paste that plan's key from the OpenCode Console (API keys → Create API key) and pick from its paid chat models. Each plan keeps its own key and model. Free models only work inside the OpenCode app. Requests carry the `x-opencode-session` header that OpenCode Go asks clients for, one per worker process so Go can route and cache them together. Review calls to OpenCode think at low effort (`REVIEW_REASONING_EFFORT`, default `low`). `REVIEW_MAX_OUTPUT_TOKENS` caps a call's output (default 24,000 for OpenCode). A call that reaches it is resent without thinking, so one long-thinking call cannot hold a review for minutes. Left at its default, DeepSeek on Go thinks at high effort: one measured review call spent 11,445 of its 11,640 output tokens thinking and took 65 s, against 17 s at low. A streamed call to a hosted provider (OpenCode, OpenAI, Anthropic) that sends nothing for 90 s is abandoned and sent once more, instead of holding the review for the whole 8-minute budget. If a gateway rejects JSON-schema output, the worker asks once more in JSON mode with the schema in the instructions. A call whose model thinks until the token limit is sent once more with reasoning effort `none`, so one long-thinking batch does not fail the review. The model field is a searchable list. The worker asks the provider for it (Ollama `GET /api/tags`, OpenAI and Anthropic `GET /v1/models` with the saved key, an OpenAI-compatible server `GET <base URL>/models`, OpenCode `GET https://opencode.ai/inference/v1/models` or `…/inference/go/v1/models`), so a LAN Ollama works even when the browser cannot reach it. **Refresh** fetches it again. A name that is not listed can still be typed in. **Test** sends the model a tiny review.
-2. **GitHub App.** **Set up GitHub** sends GitHub an App manifest: a private App with Contents read, Pull requests read/write, Checks read/write, the `pull_request` and `pull_request_review_comment` events, and this worker's webhook URL. You click **Create** on GitHub, and the worker stores the App ID, private key (`DATA_DIR/github-app.pem`, mode 0600) and webhook secret, and sets the bot login. Then **Install on GitHub**: after you click **Install**, GitHub sends you back and the worker saves the installation ID. **Detect installation** finds it again. Once installed, **Repositories** lists what the App can reach: the count, All or Only selected, and each repository, fetched by the worker with a fresh installation token that never reaches the browser. **Manage on GitHub** opens the installation's page on GitHub, the one place to add or remove repositories. Then press **Refresh**. Reviews pick up new access immediately, because each review gets a new installation token. The dashboard's cached repository list is dropped on Refresh and on GitHub's `installation_repositories` webhook.
+1. **Model provider.** Ollama (address and model), OpenAI or Anthropic (API key and model), or any **OpenAI-compatible server** such as LM Studio, llama.cpp or vLLM (base URL ending in `/v1`, an optional key, and a model). That last one reviews through `POST /chat/completions` with a JSON-schema `response_format`. It keeps its own settings, so it does not overwrite the OpenAI or Ollama ones. Plain http is allowed for LAN servers, and the page warns that a key then travels unencrypted. **OpenCode** works the same way with a fixed address. Its Zen and Go endpoints have independent provider terms and costs; see [OpenCode inference documentation](https://opencode.ai/inference/). OpenGreptile does not provide or bill for these services. Choose the endpoint, then paste the corresponding key from the OpenCode Console and pick a model. Each endpoint keeps its own key and model. Free models only work inside the OpenCode app. Requests carry the `x-opencode-session` header that OpenCode Go asks clients for, one per worker process so Go can route and cache them together. Review calls to OpenCode think at low effort (`REVIEW_REASONING_EFFORT`, default `low`). `REVIEW_MAX_OUTPUT_TOKENS` caps a call's output (default 24,000 for OpenCode). A call that reaches it is resent without thinking, so one long-thinking call cannot hold a review for minutes. Left at its default, DeepSeek on Go thinks at high effort: one measured review call spent 11,445 of its 11,640 output tokens thinking and took 65 s, against 17 s at low. A streamed call to a hosted provider (OpenCode, OpenAI, Anthropic) that sends nothing for 90 s is abandoned and sent once more, instead of holding the review for the whole 8-minute budget. If a gateway rejects JSON-schema output, the worker asks once more in JSON mode with the schema in the instructions. A call whose model thinks until the token limit is sent once more with reasoning effort `none`, so one long-thinking batch does not fail the review. The model field is a searchable list. The worker asks the provider for it (Ollama `GET /api/tags`, OpenAI and Anthropic `GET /v1/models` with the saved key, an OpenAI-compatible server `GET <base URL>/models`, OpenCode `GET https://opencode.ai/inference/v1/models` or `…/inference/go/v1/models`), so a LAN Ollama works even when the browser cannot reach it. **Refresh** fetches it again. A name that is not listed can still be typed in. **Test** sends the model a tiny review.
+2. **GitHub App.** **Set up GitHub** sends GitHub an App manifest: a private App with Contents read, Pull requests read/write, Checks read/write, the `pull_request`, `pull_request_review_comment` and `issue_comment` events, and this worker's webhook URL. You click **Create** on GitHub, and the worker stores the App ID, private key (`DATA_DIR/github-app.pem`, mode 0600) and webhook secret, and sets the bot login. Then **Install on GitHub**: after you click **Install**, GitHub sends you back and the worker saves the installation ID. **Detect installation** finds it again. Once installed, **Repositories** lists what the App can reach: the count, All or Only selected, and each repository, fetched by the worker with a fresh installation token that never reaches the browser. **Manage on GitHub** opens the installation's page on GitHub, the one place to add or remove repositories. Then press **Refresh**. Reviews pick up new access immediately, because each review gets a new installation token. The dashboard's cached repository list is dropped on Refresh and on GitHub's `installation_repositories` webhook.
 3. **Worker token.** Generated for you. It is shown once, only if you generate it by hand.
 4. **Convex.** Paste one Convex **team access token** (Convex dashboard → Team settings → Access tokens). The worker finds or creates an `open-greptile` project with a production deployment, mints a deploy key that can deploy and write environment variables, deploys `convex/` with the bundled Convex CLI (`CONVEX_PUSH=off` skips this), sets `WORKER_TOKEN` and `GITHUB_INSTALLATION_ID` there, and checks that Convex accepts the token. The token is used once and not stored. A production deploy key with the environment-variable permission works instead; the worker keeps it (mode 0600) to resend the values later.
 5. **Ready check.** The same checks as `npm run doctor`, each failure linked to its step.
@@ -87,7 +107,7 @@ Create a GitHub App in your account or organization (Settings → Developer sett
 
 - **Webhook URL** `https://YOUR_PUBLIC_HOST/github/webhook`, with a **webhook secret** you generate in step 4.
 - **Repository permissions:** Contents read, Pull requests read/write, Checks read/write. Checks *read* lets the worker quote CI evidence; Checks *read/write* lets it publish the review status check, and without write the check is skipped with a warning while the review still posts. An installation that already exists has to accept the new permission after you save.
-- **Subscribe to events:** Pull request, Pull request review comment.
+- **Subscribe to events:** Pull request, Pull request review comment, Issue comment. Existing Apps need the Issue comment subscription added for `@<bot> flowcheck` commands.
 - Install the App only on the repositories you want reviewed, then **download the private key**.
 
 The worker supports **one installation**. `GITHUB_INSTALLATION_ID` is a single number and webhooks from any other installation are dropped without a log line, so installing the App on a second org silently does nothing.
@@ -198,7 +218,7 @@ Dashboard setup code: ABCD-EFGH-JKMN
 
 Every dashboard visit goes to **Create your account**. Enter that code, a username and a password (at least 8 characters, twice), and the worker signs you in. The code is never shown in the page or sent over the network, so whoever reaches the public hostname first cannot claim the dashboard without access to the worker's log. It works once and expires one hour after the start; restart the worker for a new one. Once an account exists, setup is refused.
 
-The account is stored in `DATA_DIR/dashboard-account.json` (`.data/` locally, the worker volume in Docker), mode `0600`: the username, the scrypt hash and a generated session secret. Nothing is written to `.env`. **Change password** in the sidebar asks for the current password and the new one twice; it generates a new session secret, so every other session is signed out. To start over, stop the worker, delete the file and start it again.
+The account is stored in `DATA_DIR/dashboard-account.json` (`.data/` locally, the worker volume in Docker), mode `0600`: the username, the scrypt hash and a generated session secret. Nothing is written to `.env`. **Change password** in the sidebar asks for the current password and the new one twice; it generates a new session secret, so every other session is signed out. To start over, stop the worker, delete the file and start it again. API keys are separate: they stay valid after a password change or a new account, so revoke them in **Settings → API keys** when recovering from a compromise.
 
 With an account, every dashboard page and `/api/` route requires sign-in, on loopback too: pages redirect to `/login`, API calls answer `401 unauthenticated`. `/github/webhook` and the `/badge/` images stay public. Ten failed attempts (sign-in, setup code or current password) within 15 minutes pause them for the rest of that window, worker-wide. `DASHBOARD_SESSION_HOURS` sets the session length (default 12).
 
@@ -228,9 +248,16 @@ Each of these costs time because it does not fail loudly.
 Provider selection and its variables are [step 6](#6-model-provider) above. What each one runs:
 - **Codex CLI** runs the actual Codex review agent. Sign into Codex on the always-on host with `codex login`. It supports the ChatGPT subscription session already configured for the CLI or your API key. The worker launches an ephemeral, read-only Codex session with structured output. Set `CODEX_REVIEW_MODEL` to override its model.
 - **Claude Code** runs the native CLI review agent with your existing Anthropic sign-in. Sign in on the always-on host with `claude auth login`. The worker uses print mode with tools disabled and validates its structured output. Set `CLAUDE_REVIEW_MODEL` to override the model. Anthropic says end users may run the unmodified Claude Code binary with their own subscription, and forbids third-party SDKs from collecting or routing subscription credentials.
-- **Local CLI** reviews committed branch changes using the same engine. Run `npm run review -- --base main`. Add `--json` for structured output or `--agent` for an editor handoff.
+- **Local CLI** reviews committed branch changes using the same engine. Run `npm run review -- --base main`. Add `--json` for the whole result as one JSON object, `--text` for plain text, or `--agent` for an editor handoff: agent output is plain text that starts with `[agent-driven] OpenGreptile review, plain text`, is never coloured and never prompts. `--color`/`--no-color`, `--context 0-60`, `--layout comments|diff` and `--width 40-240` shape the text. `npm run review -- settings set <key> <value>` saves defaults (`review.output`, `review.context`, `review.layout`, `review.width`, `color`, `apiBaseUrl`, `webBaseUrl`, `telemetry`) in `~/.config/opengreptile/`; a flag beats a saved value. `npm run review -- login --api-key <key>`, `whoami` and `logout` use a dashboard API key; `OPENGREPTILE_API_KEY` overrides the stored one. Custom rules are managed over `/v1/custom-rules` and apply to the files their scopes match.
+  `npm link` in this checkout puts an `opengreptile` command on your `PATH`, so `opengreptile review --base main` and `opengreptile whoami` work from any repository. Provider variables then come from your shell, not from this checkout's `.env`.
 
-The worker reads trusted rules from the base revision. Place project instructions in `AGENTS.md` or `.greptile/rules.md`. See the dashboard for locally editable maintainer notes. Set `REVIEW_EXTRAS=true` to request diagrams and draft tests. `REVIEW_BATCH_WORKERS` controls concurrent bounded model batches (1–8, default 6), and `REVIEW_BATCH_CHARS` sets how many changed-line characters go in each one (default 8,000). Keep batches small: a reasoning model thinks disproportionately longer on larger ones, and parallel calls are what shorten a large review. The batch variables decide how the default engine splits a review; the durable preview below runs one investigator over the whole change instead. Reviews skip lockfiles, snapshots (`*.snap`, `__snapshots__/`), minified bundles, source maps, `dist/`, `vendor/`, `node_modules/`, paths marked `linguist-generated` in `.gitattributes`, and the agent skill packs that the base revision's `skills-lock.json` lists under `.agents/skills/` and `.claude/skills/`. Re-include one with `!pattern` in `ignorePatterns`, or set `"defaultIgnores": false` in `greptile.json` to review everything. Use `REVIEW_RELATED_REPOS_JSON` to map a GitHub repository to explicitly selected local related checkouts on the worker machine. The example env file shows the expected format.
+The worker reads trusted rules from the base revision. Place project instructions in `AGENTS.md` or `.opengreptile/rules.md`. See the dashboard for locally editable maintainer notes. Set `REVIEW_EXTRAS=true` to request diagrams and draft tests. `REVIEW_BATCH_WORKERS` controls concurrent bounded model batches (1–8, default 6), and `REVIEW_BATCH_CHARS` sets how many changed-line characters go in each one (default 8,000). Keep batches small: a reasoning model thinks disproportionately longer on larger ones, and parallel calls are what shorten a large review. The batch variables decide how the default engine splits a review; the durable preview below runs one investigator over the whole change instead. Reviews skip lockfiles, snapshots (`*.snap`, `__snapshots__/`), minified bundles, source maps, `dist/`, `vendor/`, `node_modules/`, paths marked `linguist-generated` in `.gitattributes`, and the agent skill packs that the base revision's `skills-lock.json` lists under `.agents/skills/` and `.claude/skills/`. Re-include one with `!pattern` in `ignorePatterns`, or set `"defaultIgnores": false` in `.opengreptile.json` to review everything. Use `REVIEW_RELATED_REPOS_JSON` to map a GitHub repository to explicitly selected local related checkouts on the worker machine. The example env file shows the expected format.
+
+**Which pull requests are reviewed.** Set these lists in `.opengreptile.json`, a `.opengreptile/config.json` at the repository root, or **Settings** in the dashboard: `disabledLabels`, `labels`, `excludeAuthors`, `includeAuthors`, `excludeBranches`, `includeBranches`, `ignoreKeywords`, `includeKeywords`. Label, author and branch entries are case-insensitive globs; keywords match the title or description. **Pull requests from `dependabot[bot]` and `renovate[bot]` are skipped by default.** Setting `excludeAuthors` replaces that list, so repeat any bot you still want skipped, or set it to `[]` to review them. The older `filters.*` keys keep working.
+
+**What the reviewer learns.** A thumbs-down on a comment stops that pattern being raised again, and for comment types other than nitpicks such as `style` it silences the whole type; three ignored comments of one type do the same. P0 and logic findings are never suppressed. Signals older than 21 days stop counting.
+
+**Auto-approve** is off by default. With `"autoApprove": { "enabled": true }` in the base branch's `.opengreptile.json` or `.opengreptile/config.json`, the worker approves a pull request only when the review is clean and scores 5/5, the head has not moved, and the pull request is open, not a draft, and carries no `do-not-merge` or `manual-review` label. It needs `GITHUB_BOT_LOGIN`, and dismisses its own earlier approval when new commits are reviewed.
 
 ### Pi Durable review preview
 
@@ -259,7 +286,7 @@ Findings use `P0`, `P1` and `P2` everywhere: the model schema, stored reviews, t
 
 A suggestion is posted as a one-click GitHub suggestion block only when the model marks it as a literal replacement (`suggestionIsReplacement`), it is a single line, the finding anchors to an added line on the right side of the diff, and that line is in the patch. A plain-text remediation, a multi-line suggestion, a deletion, an outside-diff finding, or a review stored before this flag existed keeps a plain **Suggested fix** paragraph. The replacement's leading indentation is preserved, because GitHub applies it as source.
 
-The review body is configurable from the base revision's `.greptile/config.json`. Every section takes a boolean (`true`/`false`) or an object with `enabled` and `collapsed`:
+The review body is configurable from the base revision's `.opengreptile/config.json`. Every section takes a boolean (`true`/`false`) or an object with `enabled` and `collapsed`:
 
 ```json
 {
@@ -278,9 +305,20 @@ The review body is configurable from the base revision's `.greptile/config.json`
 - A `collapsed` section still renders, inside a GitHub `<details>` block.
 - `target` is `review` (default), `description` or `both`. A top-level `summaryTarget` is accepted too, matching the roadmap's name, and `summary.target` wins when both are present. `description` writes the summary into the PR description, between `<!-- open-greptile:summary:start -->` and `<!-- open-greptile:summary:end -->` markers. Human-written text outside the markers is preserved, and a later review replaces the block instead of appending another one. Inline finding comments are always posted as a review.
 - `badge: true` embeds the badge image when `PUBLIC_URL` is set to the worker's public origin, for example `https://reviews.example.com`. Set `DASHBOARD_ALLOWED_HOSTS` to that host as well, so the badge request passes the host check. `GET /badge/<owner>/<repo>/<pr>.svg` returns a shields-style SVG with the verdict, the finding count and the highest P-level. It is cached for a minute and contains no path, title or source text, so it is safe to serve unauthenticated.
-- Settings cascade from the repository root to the nearest `.greptile/config.json` that applies to a changed file, like ignore patterns and rules. Changes take effect on the next review.
+- Settings cascade from the repository root to the nearest `.opengreptile/config.json` that applies to a changed file, like ignore patterns and rules. Changes take effect on the next review.
 
 In automatic mode, a repository collaborator can reply to a bot-authored inline comment and mention the bot to ask a follow-up. The worker uses the question, existing finding, and nearby diff context. GitHub reactions on previous findings inform subsequent review prompts for that repository.
+
+### Review settings
+
+Set review options in the dashboard under **Settings → Organization defaults**, which every repository inherits, or per repository. The dashboard rejects an invalid value on save. Settings apply in this order, lowest to highest precedence:
+
+1. Dashboard organization defaults.
+2. Dashboard repository settings.
+3. The root `.opengreptile.json`.
+4. `.opengreptile/` folder configs, where the nearest one wins.
+
+The CLI (`npm run review -- --base <ref> --head <branch>`) requires `--head` to be a local branch: SHAs, remote refs and a detached HEAD are rejected with exit 2. It exits 1 when coverage is incomplete, meaning some changed files were not fully reviewed.
 
 ### Semantic index (optional)
 
@@ -308,7 +346,9 @@ Dashboard **Review memory**, on each repository's card, lists those preferences 
 
 ## Connect an editor with MCP
 
-An optional MCP interface is separate from review inference. It gives connected coding agents read access to review status and GitHub links.
+An optional MCP interface is separate from review inference. The Convex endpoint gives connected coding agents read access to review status and GitHub links.
+
+The worker also serves MCP itself at `POST /mcp`, authenticated with a dashboard API key (**Settings → API keys**) as `Authorization: Bearer <key>`. It exposes stored reviews, repositories, repository knowledge and custom rules, including creating, updating and deleting rules, so give the key only to agents you would let do that. For example: `claude mcp add --transport http opengreptile http://127.0.0.1:4311/mcp --header "Authorization: Bearer <key>"`. `npm run mcp:worker` serves the same tools over stdio.
 
 ## Verify
 
@@ -319,7 +359,7 @@ npm run build
 npm run test:browser
 ```
 
-The browser suite uses Chromium. Install it with `npx playwright install chromium`.
+The browser suite uses the project-pinned Playwright Chromium. Install it with `npx playwright install chromium`. Visual baselines are reviewed with that bundled runtime; `DASHBOARD_CHROMIUM_PATH` can select another executable for diagnosis, but different browser versions can change text wrapping, so do not regenerate canonical baselines using that override.
 
 `npm ci` on Node 22 warns (`EBADENGINE`, because `engines` asks for `>=24`) and works; the suite and the tests pass on Node 22. The two `npm audit` advisories described in [First-run traps](#first-run-traps) do not affect these commands.
 
@@ -340,5 +380,5 @@ These checks can't cover the real GitHub App, the network path from the webhook 
 
 1. Open a ready-for-review PR that changes a function's return type while a caller in an unchanged file still uses the old type. The review should flag the change inline on the changed line.
 2. Open a PR that only adds a comment. The job should complete in the dashboard with 0 findings, and no review should be posted (in automatic mode).
-3. In the GitHub App's **Advanced** settings, redeliver the `pull_request` event for the first PR. The dashboard should still show one job for that head, and the PR should have only one Open Greptile review.
+3. In the GitHub App's **Advanced** settings, redeliver the `pull_request` event for the first PR. The dashboard should still show one job for that head, and the PR should have only one OpenGreptile review.
 4. Push a new commit, stop the worker (`docker compose stop worker` or Ctrl-C) once the dashboard shows the job as running, wait at least 90 seconds, then start it again. The job should complete with 2 attempts and one published review.

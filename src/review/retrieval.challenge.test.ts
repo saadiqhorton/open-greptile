@@ -305,7 +305,7 @@ describe("end to end: renamed, deleted and policy-ignored files", () => {
   it("policy-ignored and secret paths never reach the model even when the semantic index returns them", async () => {
     const changes = repo(
       {
-        "greptile.json": JSON.stringify({ ignorePatterns: "private/**" }),
+        ".opengreptile.json": JSON.stringify({ ignorePatterns: "private/**" }),
         "private/plan.ts": "export const privatePlanWidget = 1;\n",
         ".env": "TOKEN=abc\n",
         "src/main.ts": "export function mainWidget() { return 1; }\n",

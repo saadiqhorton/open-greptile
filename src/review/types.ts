@@ -1,6 +1,9 @@
+import type { ReviewTier } from "./tier-contract.ts";
 import type { ReviewDiff } from "./diff.ts";
 import type { Severity } from "./severity.ts";
 import type { SummarySettings } from "./summary.ts";
+import type { ReviewSettings } from "./policy.ts";
+import type { ResolvedAutoApprovePolicy, RiskLevel } from "../worker/auto-approve.ts";
 
 /**
  * How hard a reasoning model thinks before it answers. Sent only where the provider
@@ -36,6 +39,8 @@ export interface SourceLocation {
 
 export interface Finding extends SourceLocation {
   severity: Severity;
+  /** The comment type the model gave the finding; reviews stored before it was kept have none. */
+  category?: string;
   title: string;
   body: string;
   suggestion?: string;
@@ -55,15 +60,20 @@ export interface ReviewResult {
   coverage?: ReviewCoverage[];
   summary: string;
   verdict: "clean" | "findings" | "incomplete";
+  tier?: ReviewTier;
   confidence: number;
   findings: InlineFinding[];
   outsideDiff: Finding[];
   filesReviewed: number;
+  /** The model's risk of what the code does (APPR-20). Undefined when unassessed; a risk ceiling then withholds approval. */
+  riskLevel?: RiskLevel;
   diagram?: string;
   draftTests?: string;
   knowledgeOverview?: string;
   /** The summary configuration in effect for this review (P1-07, P1-09). */
   summarySettings?: SummarySettings;
+  /** The auto-approval policy in force for the changed paths, read from the trusted base revision. */
+  autoApprove?: ResolvedAutoApprovePolicy;
   /** The reviewed diff, persisted by the worker for the dashboard (P1-01). Never sent to Convex. */
   diff?: ReviewDiff;
 }
@@ -143,6 +153,10 @@ export interface ReviewOptions {
   knowledge?: Array<{ title: string; content: string }>;
   ciEvidence?: string;
   extras?: boolean;
+  /** Dashboard review settings, lowest precedence first (organization, then repository); repository files override them. */
+  settingsDefaults?: readonly ReviewSettings[];
+  /** Stored custom rules that apply to one changed file, added after the repository's own rules. */
+  customRules?: (path: string) => ReadonlyArray<{ id: string; body: string }>;
   /** Concurrent bounded model batches. Defaults to two independent review calls. */
   batchConcurrency?: number;
   /**
@@ -151,6 +165,8 @@ export interface ReviewOptions {
    * parallel beat fewer large ones.
    */
   batchChars?: number;
+  /** Review tier for this run; undefined runs as BASE. Settings from the tier resolver are passed here. */
+  tier?: ReviewTier;
   /** Optional semantic search, fused with keyword search for review context. */
   semantic?: import("./context.ts").SemanticSearch;
   /** Receives raw incremental model text only when this review has one model batch. */
