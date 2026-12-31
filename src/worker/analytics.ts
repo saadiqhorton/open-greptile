@@ -117,9 +117,9 @@ function readStates(repository: string): { votes: FeedbackVote[]; states: Stored
 const utcDay = (value: number | string) => new Date(value).toISOString().slice(0, 10);
 
 /** The day of the earliest job, or `to` when there are no jobs, so an all-time range never starts after its end. */
-function earliestDay(jobs: Job[], to: string): string {
+function earliestDay(jobs: Job[], to: string, dayOf: (time: number) => string): string {
   if (jobs.length === 0) return to;
-  const earliest = utcDay(Math.min(...jobs.map((job) => job.createdAt)));
+  const earliest = dayOf(Math.min(...jobs.map((job) => job.createdAt)));
   return earliest > to ? to : earliest;
 }
 
@@ -130,7 +130,7 @@ interface Mark { status: FindingStatus; security: boolean }
 const markKey = (repository: string, number: number, path: string, title: string) => `${pullKey(repository, number)}|${path}|${title}`;
 
 /** Matches security wording in a finding title. Reviews emit logic, syntax or style, so the category alone never marks one. */
-const SECURITY_WORDING = /\b(secrets?|credentials?|passwords?|api[ -]?keys?|private keys?|sql injection|command injection|injection|xss|cross-site|csrf|ssrf|path traversal|directory traversal|remote code execution|rce|privilege escalation|auth(?:entication|orization)? bypass|vulnerab\w*|insecure|unsanitized|unescaped|deserializ\w*)\b|\btokens?\b.{0,60}\b(logs?|logged|logging|leak\w*|expos\w*|hard-?coded?|printed)\b|\b(logs?|logged|logging|leak\w*|expos\w*|hard-?coded?|printed)\b.{0,60}\btokens?\b/i;
+const SECURITY_WORDING = /\b(secrets?|credentials?|passwords?|api[ -]?keys?|private keys?|(?:sql|command|code|html|ldap|xpath|template) injection|xss|cross-site (?:scripting|request)|csrf|ssrf|path traversal|directory traversal|remote code execution|rce|privilege escalation|auth(?:entication|orization)? bypass|vulnerab\w*|insecure deserialization|untrusted deserialization)\b|\btokens?\b.{0,60}\b(logs?|logged|logging|leak\w*|expos\w*|hard-?coded?|printed)\b|\b(logs?|logged|logging|leak\w*|expos\w*|hard-?coded?|printed)\b.{0,60}\btokens?\b/i;
 
 type SecurityTest = (category: string | null | undefined, title: string) => boolean;
 
@@ -209,8 +209,8 @@ export function analyticsReport(jobs: Job[], query: Record<string, string | unde
   // Every job lands on the calendar day it fell on in the requested zone, the same days the range endpoints name.
   const dayOf = (time: number) => (zone === 'UTC' ? utcDay(time) : zonedDay(time, zone));
   const instantRange = parsed.startTime !== undefined && parsed.endTime !== undefined;
-  const to = instantRange ? zonedDay(Date.parse(parsed.endTime!), zone) : parsed.to ?? utcDay(now.getTime());
-  const from = instantRange ? zonedDay(Date.parse(parsed.startTime!), zone) : parsed.from ?? (parsed.all ? earliestDay(jobs, to) : utcDay(Date.parse(`${to}T00:00:00Z`) - 29 * DAY_MS));
+  const to = instantRange ? zonedDay(Date.parse(parsed.endTime!), zone) : parsed.to ?? dayOf(now.getTime());
+  const from = instantRange ? zonedDay(Date.parse(parsed.startTime!), zone) : parsed.from ?? (parsed.all ? earliestDay(jobs, to, dayOf) : utcDay(Date.parse(`${to}T00:00:00Z`) - 29 * DAY_MS));
   if (from > to) throw new RangeError('from must not be after to');
   // One bucket is built per day, so an unbounded range would allocate millions of them.
   if (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`) > 3660 * DAY_MS) throw new RangeError('the range must not exceed 10 years');

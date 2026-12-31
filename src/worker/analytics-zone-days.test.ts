@@ -47,4 +47,19 @@ describe('analytics time zone days (STAT-11)', () => {
     const report = analyticsReport([early, late], { from: '2026-11-30', to: '2026-12-01' }, now, load);
     expect(report.days.map((day) => [day.date, day.reviews])).toEqual([['2026-11-30', 1], ['2026-12-01', 1]]);
   });
+
+  it('STAT-11 ends a default range on the local today in the requested zone', () => {
+    // 20:00 UTC on December 30 is already December 31 in Tokyo.
+    const evening = new Date('2026-12-30T20:00:00Z');
+    expect(analyticsReport([], { timeZone: 'Asia/Tokyo' }, evening, load).to).toBe('2026-12-31');
+    expect(analyticsReport([], {}, evening, load).to).toBe('2026-12-30');
+  });
+
+  it('STAT-11 starts an all-time range on the earliest review local day', () => {
+    // 2026-11-30T16:00Z is December 1 in Tokyo, and 2026-11-30T16:00Z is November 30 in Los Angeles.
+    const report = analyticsReport([early], { all: 'true', timeZone: 'Asia/Tokyo' }, now, load);
+    expect(report.from).toBe('2026-12-01');
+    expect(report.summary.reviews).toBe(1);
+    expect(analyticsReport([early], { all: 'true', timeZone: 'America/Los_Angeles' }, now, load).from).toBe('2026-11-30');
+  });
 });

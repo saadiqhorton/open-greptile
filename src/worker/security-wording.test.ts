@@ -24,6 +24,9 @@ describe('security findings reviews tag as logic (SEC-10)', () => {
   it('SEC-10 leaves ordinary findings out', () => {
     expect(isSecurityFinding('logic', 'Off-by-one in the pager')).toBe(false);
     expect(isSecurityFinding('style', 'Token count helper is misnamed')).toBe(false);
+    expect(isSecurityFinding('style', 'Avoid dependency injection in route handlers')).toBe(false);
+    expect(isSecurityFinding('logic', 'Avoid repeated deserialization in the loop')).toBe(false);
+    expect(isSecurityFinding('logic', 'Insecure deserialization of the uploaded file')).toBe(true);
   });
 
   it('SEC-10 lists a logic-category finding whose title reads as a leak', () => {
