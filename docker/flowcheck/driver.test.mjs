@@ -59,6 +59,8 @@ beforeAll(async () => {
     const hung = new Promise((_, reject) => {
       timer = setTimeout(() => reject(new Error('The browser did not open a recording page within 60 seconds.')), 60000);
     });
+    // The race below is the real consumer; this keeps an early rejection from being reported as unhandled.
+    hung.catch(() => {});
     let recordingWorks = false;
     try {
       const context = await browser.newContext({ recordVideo: { dir: probeDir, size: { width: 320, height: 240 } } });
@@ -68,7 +70,10 @@ beforeAll(async () => {
         await context.close().catch(() => {});
       }
     } catch (error) {
-      if (error instanceof Error && error.message.startsWith('The browser did not open')) throw error;
+      if (error instanceof Error && error.message.startsWith('The browser did not open')) {
+        await browser.close().catch(() => {});
+        throw error;
+      }
     } finally {
       clearTimeout(timer);
       await rm(probeDir, { recursive: true, force: true });
@@ -89,8 +94,9 @@ beforeAll(async () => {
 }, 120000);
 
 afterAll(async () => {
-  server.closeAllConnections();
-  await new Promise((resolve) => server.close(resolve));
+  // Setup can fail before the server exists.
+  server?.closeAllConnections();
+  await new Promise((resolve) => (server ? server.close(resolve) : resolve()));
 });
 
 beforeEach(async () => {
