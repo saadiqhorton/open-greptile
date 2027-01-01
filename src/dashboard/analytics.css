@@ -118,3 +118,7 @@
 .analytics-tab { margin-bottom: -1px; padding: 8px 12px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--text-2); font: inherit; font-size: 13px; cursor: pointer; }
 .analytics-tab[aria-selected="true"] { color: var(--text); border-bottom-color: currentColor; }
 .analytics-tabpanel { min-width: 0; display: grid; gap: 16px; }
+
+.analytics-reaction-bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--line-strong); }
+.analytics-reaction-up { background: var(--p2, currentColor); }
+.analytics-reaction-down { background: var(--p0, currentColor); }

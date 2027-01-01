@@ -37,6 +37,7 @@ const fixture: AnalyticsReport = {
     { repository: "octo/app", number: 12, pullRequest: "https://github.com/octo/app/pull/12", pullRequestTitle: "", path: "src/cache.ts", line: 8, severity: "P1", security: false, status: "open", title: "Race in cache refresh", author: "ada", createdAt: "2026-12-26T11:00:00Z" },
     { repository: "octo/api", number: 7, pullRequest: "https://github.com/octo/api/pull/7", pullRequestTitle: "", path: "src/routes.ts", line: 3, severity: "P2", security: false, status: "open", title: "Unused import", author: "lin", createdAt: "2026-12-27T09:00:00Z" },
   ],
+  reactions: { upvotes: 0, downvotes: 0, ratio: null, mostUpvoted: [] },
   activity: {
     mergedPullRequests: 2,
     days: [{ date: "2026-12-26", pullRequests: 2, reviews: 2, comments: [2, 1] }],

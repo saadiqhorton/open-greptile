@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Severity } from "../review/severity.ts";
 
-export type Page = "reviews" | "flowcheck" | "settings" | "setup" | "analytics" | "repositories";
+export type Page = "reviews" | "flowcheck" | "settings" | "setup" | "analytics" | "security" | "repositories";
 export type FlowcheckTab = "attention" | "runs" | "environments" | "configuration" | "flows";
 export type ReviewTab = "overview" | "review" | "diff" | "tour" | "chat" | "live" | "flowcheck";
 
 /**
  * Dashboard state kept in the URL search params:
  * - `?page=flowcheck&tab=attention|runs|environments|configuration|flows&repo=owner/repo` for Flowcheck (configuration is the surface Settings tab; flows shows the flow chosen with `&flow=<id>`)
- * - `?page=analytics` for Analytics, `?page=settings` for settings, or `?page=setup` for Setup (reviews is the default)
+ * - `?page=analytics` for Analytics, `?page=security` for the Security Overview, `?page=settings` for settings, or `?page=setup` for Setup (reviews is the default)
  * - `?review=<job id>` for the selected review
  * - `&tab=diff|tour|chat|flowcheck` for the review tab (review is the default)
  * - `&file=<path>&line=<n>` for the file and line the full diff should open at
@@ -64,6 +64,7 @@ export function readLocation(search = window.location.search): DashboardLocation
   if (page === "settings") return { page: "settings", tab: "review" };
   if (page === "setup") return { page: "setup", tab: "review" };
   if (page === "analytics") return { page: "analytics", tab: "review" };
+  if (page === "security") return { page: "security", tab: "review" };
   if (page === "repositories") return { page: "repositories", tab: "review" };
   const review = params.get("review") ?? "";
   const tab = params.get("tab") as ReviewTab | null;
@@ -98,7 +99,7 @@ export function locationSearch(location: DashboardLocation): string {
     params.set("page", "flowcheck");
     params.set("tab", flowcheckTabs.includes(location.tab as FlowcheckTab) ? location.tab : "attention");
     if (location.repo && repositoryName.test(location.repo)) params.set("repo", location.repo);
-  } else if (location.page === "settings" || location.page === "setup" || location.page === "analytics" || location.page === "repositories") {
+  } else if (location.page === "settings" || location.page === "setup" || location.page === "analytics" || location.page === "security" || location.page === "repositories") {
     params.set("page", location.page);
   } else if (location.review) {
     params.set("review", location.review);

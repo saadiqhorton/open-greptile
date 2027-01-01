@@ -1,0 +1,24 @@
+.security-page { display: grid; gap: 20px; }
+.security-empty, .security-note { color: var(--muted, inherit); margin: 0; }
+.security-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 24px; align-items: start; }
+.security-column { display: grid; gap: 20px; min-width: 0; }
+.security-column h2 { font-size: 1rem; margin: 0 0 8px; }
+.security-table { width: 100%; border-collapse: collapse; }
+.security-table th, .security-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border, rgba(127, 127, 127, 0.25)); }
+.security-table td { font-variant-numeric: tabular-nums; }
+.security-pull-title { color: var(--muted, inherit); }
+.security-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.security-list li { display: flex; justify-content: space-between; gap: 12px; }
+.security-finding-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 6px; }
+.security-finding { width: 100%; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; text-align: left; padding: 8px 10px; background: transparent; border: 1px solid var(--border, rgba(127, 127, 127, 0.25)); border-radius: 6px; color: inherit; cursor: pointer; }
+.security-finding[aria-pressed="true"] { border-color: currentColor; }
+.security-finding-title { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.security-finding-where { grid-column: 2; color: var(--muted, inherit); }
+.security-detail { display: grid; gap: 8px; padding: 14px; border: 1px solid var(--border, rgba(127, 127, 127, 0.25)); border-radius: 8px; }
+.security-detail h3 { margin: 0; font-size: 1.05rem; }
+.security-detail h4 { margin: 0 0 4px; font-size: 0.9rem; }
+.security-detail-meta { display: flex; gap: 10px; align-items: center; margin: 0; }
+.security-detail-location, .security-detail-facts { margin: 0; color: var(--muted, inherit); }
+.security-detail-body { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.security-detail .button { justify-self: start; }
+@media (max-width: 900px) { .security-grid { grid-template-columns: 1fr; } }

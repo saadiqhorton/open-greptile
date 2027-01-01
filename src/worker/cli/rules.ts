@@ -5,6 +5,8 @@ import { apiGet, apiRequest, printJson, type ApiResult } from './remote.ts';
 import type { CliCommand, CliContext } from './context.ts';
 import { askForNextPage, nextPageCommand } from './paging.ts';
 import { relativeAge } from './time.ts';
+import { matchChoice } from './enum.ts';
+import { fitRow } from './columns.ts';
 
 type Rule = {
   id: string;
@@ -60,7 +62,7 @@ function printRules(context: CliContext, rules: Rule[]): void {
   const now = new Date();
   context.stdout('ID\tTYPE\tSTATUS\tAGE\tBODY\n');
   for (const rule of rules) {
-    context.stdout(`${rule.id}\t${rule.type}\t${rule.status}\t${relativeAge(rule.createdAt, now)}\t${rule.body}\n`);
+    context.stdout(`${fitRow(`${rule.id}\t${rule.type}\t${rule.status}\t${relativeAge(rule.createdAt, now)}\t${rule.body}`, context)}\n`);
   }
 }
 
@@ -210,11 +212,12 @@ async function ruleList(argv: string[], context: CliContext, cursorOverride?: st
   if (parsed.values['opengreptile-generated'] === true && parsed.values['no-opengreptile-generated'] === true) {
     return usage(context, '--opengreptile-generated and --no-opengreptile-generated are exclusive.');
   }
-  const requested = parsed.values.status ?? [];
-  if (requested.some((status) => !listStatuses.includes(status))) return usage(context, `--status must be one of ${listStatuses.join(', ')}.`);
+  // CLI-140: each status matches in any letter case and is sent in the server's uppercase form.
+  const requested = (parsed.values.status ?? []).map((status) => matchChoice(status, listStatuses));
+  if (requested.some((status) => status === undefined)) return usage(context, `--status must be one of ${listStatuses.join(', ')}.`);
   const pageSize = pageSizeOf(parsed.values['page-size']);
   if (pageSize === undefined) return usage(context, '--page-size must be a positive integer.');
-  const statuses = parsed.values.status ?? defaultListStatuses;
+  const statuses = parsed.values.status === undefined ? defaultListStatuses : requested.filter((status) => status !== undefined);
   const openGreptileGenerated = parsed.values['opengreptile-generated'] === true ? 'true' : parsed.values['no-opengreptile-generated'] === true ? 'false' : undefined;
   const parentId = parsed.values['parent-id'];
   let cursor = cursorOverride ?? parsed.values.cursor;
@@ -296,12 +299,13 @@ async function ruleCreate(argv: string[], context: CliContext): Promise<number> 
     }
     if (text === undefined) return usage(context, createUsage);
     if (Buffer.byteLength(text) > maxBodyBytes) return usage(context, `The rule body must be at most ${maxBodyBytes.toLocaleString('en-US')} UTF-8 bytes.`);
-    if (status !== undefined && !createStatuses.includes(status)) return usage(context, `--status must be one of ${createStatuses.join(', ')}.`);
+    const createStatus = status === undefined ? undefined : matchChoice(status, createStatuses);
+    if (status !== undefined && createStatus === undefined) return usage(context, `--status must be one of ${createStatuses.join(', ')}.`);
     const scopes = scopesFlag(parsed.values.scopes);
     if (!scopes.ok) return usage(context, '--scopes must be valid JSON or none.');
     payload = {
       body: text,
-      ...(status === undefined ? {} : { status }),
+      ...(createStatus === undefined ? {} : { status: createStatus }),
       ...(scopes.value === undefined ? {} : { scopes: scopes.value }),
       ...namespacePayload(parsed.values['namespace-id']),
     };
@@ -333,12 +337,13 @@ async function ruleUpdate(argv: string[], context: CliContext): Promise<number> 
     payload = document.value;
   } else {
     const { status } = parsed.values;
-    if (status !== undefined && !updateStatuses.includes(status)) return usage(context, `--status must be one of ${updateStatuses.join(', ')}.`);
+    const updateStatus = status === undefined ? undefined : matchChoice(status, updateStatuses);
+    if (status !== undefined && updateStatus === undefined) return usage(context, `--status must be one of ${updateStatuses.join(', ')}.`);
     const scopes = scopesFlag(parsed.values.scopes);
     if (!scopes.ok) return usage(context, '--scopes must be valid JSON or none.');
     payload = {
       ...(parsed.values.body === undefined ? {} : { body: parsed.values.body }),
-      ...(status === undefined ? {} : { status }),
+      ...(updateStatus === undefined ? {} : { status: updateStatus }),
       ...(scopes.value === undefined ? {} : { scopes: scopes.value }),
       ...namespacePayload(parsed.values['namespace-id']),
     };

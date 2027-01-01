@@ -232,6 +232,7 @@ export type ReviewTrigger = 'open' | 'push' | 'rebase' | 'manual' | 'draft';
 async function automaticSkip(job: Job, snapshot: { repositoryPath: string; policyRef?: string }, trigger: Exclude<ReviewTrigger, 'manual' | 'draft'>, signal: AbortSignal) {
   const policy = await loadReviewPolicy(job, snapshot, signal);
   if (!policy.enabled()) return 'automatic reviews are disabled';
+  if (policy.skipsAutomaticReviews()) return 'automatic reviews are skipped by skipReview';
   if (!policy.autoReviewAllows(trigger)) return `automatic review on ${trigger} is disabled`;
   return undefined;
 }
@@ -388,7 +389,20 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
     progress.automatic = publicationMode === 'automatic';
     if (job.commentId) {
       beginStage('model');
-      if (publicationMode === 'automatic') await answerThread(job, provider, controller.signal, renew);
+      if (publicationMode === 'automatic') {
+        // The chat permission comes from the repository's policy (UI-7). When the policy cannot be read, the
+        // default roles apply, which is what a repository without a setting gets.
+        let chatAllowed: ((association: string) => boolean) | undefined;
+        try {
+          const chatSnapshot = await fetchRepository(job, controller.signal);
+          const chatPolicy = await loadReviewPolicy(job, chatSnapshot, controller.signal);
+          chatAllowed = (association) => chatPolicy.chatAllowed(association);
+        } catch (error) {
+          controller.signal.throwIfAborted();
+          console.warn(`The chat permission for ${job.owner}/${job.repo}#${job.number} could not be read; the default roles apply: ${redact(errorDetail(error))}`);
+        }
+        await answerThread(job, provider, controller.signal, renew, chatAllowed);
+      }
       await request('finish', { ...lease, status: 'completed' });
       clearFailureReason(job.id);
       return;
@@ -687,7 +701,7 @@ export async function processJob(job: Job, trigger: ReviewTrigger = 'manual') {
     if (instructions && disposition.retry && (job.attempts ?? 0) < maxReviewAttempts) saveReviewInstructions({ ...job, instructions });
     if (requestedTier && disposition.retry && (job.attempts ?? 0) < maxReviewAttempts) saveReviewTier({ ...job, tier: requestedTier.tier });
     // Claiming consumed the event that asked for this review; the retry is the same request.
-    if (trigger !== 'manual' && trigger !== 'rebase' && disposition.retry && (job.attempts ?? 0) < maxReviewAttempts) {
+    if (trigger !== 'manual' && disposition.retry && (job.attempts ?? 0) < maxReviewAttempts) {
       saveReviewTrigger({ owner: job.owner, repo: job.repo, number: job.number, head: job.head, trigger });
     }
     // The new head has no passing review, so an approval of an earlier one must not stand (APPR-8).

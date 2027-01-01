@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
 import { requirePermission, verifyApiKey, type ApiKeyRecord, type ApiPermission } from './keys.ts';
+import { consumeRateLimit } from './rate-limit.ts';
 import { ApiProblem, sendProblem } from './problem.ts';
 
 export type ApiRoute = {
@@ -25,6 +26,8 @@ export async function handleApiV1(req: IncomingMessage, res: ServerResponse, rou
   const instance = req.url ?? '/';
   try {
     const key = authenticate(req);
+    // API-73: every response to an authenticated request carries the key's rate-limit headers.
+    for (const [name, value] of Object.entries(consumeRateLimit(key.id))) res.setHeader(name, value);
     const url = new URL(req.url ?? '/', 'http://localhost');
     const match = findRoute(routes, req.method ?? '', url.pathname);
     if (!match) {

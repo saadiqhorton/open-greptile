@@ -29,7 +29,7 @@ import { failInterruptedCreatedReviews, reviewCreateRoutes } from './api-v1/revi
 import { checkoutCommits, applyDiffOnBase, refusedReviewCreateRoutes, runCommitReview } from './api-v1/review-create-runtime.ts';
 import { reviewSettingsRoutes } from './api-v1/review-settings.ts';
 import { settingsTools } from './mcp-tools/settings.ts';
-import { analyticsReport } from './analytics.ts';
+import { analyticsReport, invalidQueryMessage, securityOverviewReport } from './analytics.ts';
 import { slowReviewMs, summarizeTimings, timingStats } from './timings.ts';
 import { repoKey, type Job } from './types.ts';
 import { ReviewPolicy, reviewSettingsSchema } from '../review/policy.ts';
@@ -57,6 +57,7 @@ import { analyticsTools } from './mcp-tools/analytics.ts';
 import { findingTools } from './mcp-tools/findings.ts';
 import { pullRequestTools } from './mcp-tools/pull-requests.ts';
 import { commentTools } from './mcp-tools/comments.ts';
+import { reportTools } from './mcp-tools/reports.ts';
 import { reviewTools } from './mcp-tools/reviews.ts';
 import type { McpDeps } from './mcp-tools/types.ts';
 
@@ -200,7 +201,7 @@ const v1Routes = [
 
 /** The `/mcp` tools read the same repository and job lists as `/v1`. */
 const mcpDeps: McpDeps = { repositories: apiRepositories, jobs: history };
-const mcpTools = [...reviewTools(mcpDeps), ...catalogTools(mcpDeps), ...settingsTools(mcpDeps), ...analyticsTools(mcpDeps), ...findingTools(mcpDeps), ...pullRequestTools(mcpDeps),
+const mcpTools = [...reviewTools(mcpDeps), ...catalogTools(mcpDeps), ...settingsTools(mcpDeps), ...analyticsTools(mcpDeps), ...findingTools(mcpDeps), ...pullRequestTools(mcpDeps), ...reportTools(mcpDeps),
   // Demo mode never contacts GitHub, so no later commit can mark a demo comment addressed.
   ...commentTools({ ...mcpDeps, commitFiles: demo ? async () => [] : pullRequestCommitFiles, fileChangedSince: demo ? async () => false : fileChangedSince })];
 
@@ -305,9 +306,14 @@ async function api(req: IncomingMessage, res: ServerResponse, url: URL) {
       const load = demo ? (job: Job) => (job.findingCount ? demoReview(job) : undefined) : undefined;
       return respond(res, 200, analyticsReport(await history(), Object.fromEntries(url.searchParams), new Date(), load));
     } catch (error) {
-      if (error instanceof z.ZodError || error instanceof RangeError) return respond(res, 400, { error: 'invalid_request' });
+      if (error instanceof z.ZodError) return respond(res, 400, { error: 'invalid_request', message: invalidQueryMessage(error) });
+      if (error instanceof RangeError) return respond(res, 400, { error: 'invalid_request', message: error.message });
       throw error;
     }
+  }
+  if (method === 'GET' && path === '/api/security') {
+    const load = demo ? (job: Job) => (job.findingCount ? demoReview(job) : undefined) : undefined;
+    return respond(res, 200, securityOverviewReport(await history(), new Date(), load));
   }
   if (method === 'GET' && path === '/api/history') {
     const limit = historyLimit(url.searchParams.get('limit'));

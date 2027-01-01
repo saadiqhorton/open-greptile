@@ -67,7 +67,10 @@ function resultOf(status: ReviewStatus | null, review: StoredReview | undefined)
   return { body: review.summary, confidenceScore: review.confidence ?? null };
 }
 
-/** Inline findings, then the ones outside the diff, in the order the review stored them. */
+/**
+ * Inline findings, then the ones outside the diff, in the order the review stored them.
+ * API-29 severity: P0 is a critical runtime or security issue, P1 a likely bug, P2 a style or best-practice suggestion.
+ */
 function findingsOf(reviewId: string, review: Pick<StoredReview, 'findings' | 'outsideDiff'> | undefined) {
   if (!review) return [];
   return [...review.findings, ...review.outsideDiff].map((finding) => ({

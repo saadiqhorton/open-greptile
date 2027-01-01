@@ -16,7 +16,7 @@ import { Octokit } from '@octokit/rest';
 import { createAppAuth } from '@octokit/auth-app';
 import {
   checkBotLogin, checkConfiguration, checkConvex, checkDashboardBuild, checkDataDir, checkGithubApp, checkModel,
-  checkPort, checkPrivateKey, fixtureInput, checkWebhookSecret, type CheckResult,
+  checkPort, checkPrivateKey, checkReviewsStarting, fixtureInput, checkWebhookSecret, type CheckResult, type ReviewStartFacts,
 } from './doctor-checks.ts';
 import {
   coordinatorConfig, defaultModel, githubApiUrl, githubConfig, parseProviderName, providerFromEnv, providerNames, type GithubConfig, type ProviderId,
@@ -36,6 +36,8 @@ export interface DoctorOptions {
   inWorker?: boolean;
   /** Skip the real model review (the Setup page runs it from the model step instead). */
   skipModel?: boolean;
+  /** The repository and pull request whose reviews are not starting (TRIG-31); without it that check is not run. */
+  reviewStart?: ReviewStartFacts;
 }
 
 const quiet = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };
@@ -138,6 +140,7 @@ export async function runDoctor(options: DoctorOptions): Promise<CheckResult[]> 
     }));
   }
   report(checkDashboardBuild(existsSync));
+  if (options.reviewStart) report(checkReviewsStarting(options.reviewStart));
   return results;
 }
 

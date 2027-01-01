@@ -35,6 +35,7 @@ const fixture: AnalyticsReport = {
   ],
   findings: [],
   bugs,
+  reactions: { upvotes: 0, downvotes: 0, ratio: null, mostUpvoted: [] },
   activity: {
     mergedPullRequests: 2,
     days: [

@@ -6,6 +6,12 @@ const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 100;
 const GITHUB_REMOTE_URL = /^(?:https?:\/\/)?github\.com\/([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i;
 
+/** The repository a github.com remote URL names, as the lower-case `owner/repo` that repoKey builds; undefined for any other URL. */
+export function githubRemoteRepo(remoteUrl: string): string | undefined {
+  const match = GITHUB_REMOTE_URL.exec(remoteUrl.trim());
+  return match ? `${match[1]}/${match[2]}`.toLowerCase() : undefined;
+}
+
 /** Pull requests list the worker has reviewed, one row per pull request, newest job first. */
 export function pullRequestTools(deps: McpDeps): McpTool[] {
   return [listPullRequests(deps, 'list_pull_requests'), listPullRequests(deps, 'list_merge_requests')];

@@ -570,6 +570,22 @@ export function invalidatePullRequestSummary(owner: string, repo: string, number
 }
 
 /** Verify lifecycle state from GitHub after an equal-timestamp webhook was rejected as ambiguous. */
+/**
+ * Whether a push rewrote history (TRIG-2): the `before` head is not an ancestor of `after`, as after a force push or a
+ * rebase. GitHub's compare answers `ahead` or `identical` when `before` is an ancestor. A `before` that GitHub can no
+ * longer find was dropped by a force push, so that counts as a rewrite; any other failure counts as an ordinary push.
+ */
+export async function isHistoryRewrite(installationId: number, owner: string, repo: string, before: string, after: string): Promise<boolean> {
+  const { octokit } = await installationClient(installationId);
+  try {
+    const { data } = await octokit.rest.repos.compareCommitsWithBasehead({ owner, repo, basehead: `${before}...${after}` });
+    return data.status !== 'ahead' && data.status !== 'identical';
+  } catch (error) {
+    const status = (error as { status?: number }).status;
+    return status === 404 || status === 422;
+  }
+}
+
 export async function currentPullLifecycle(installationId: number, owner: string, repo: string, number: number) {
   const { octokit } = await installationClient(installationId);
   const { data: pull } = await octokit.rest.pulls.get({ owner, repo, pull_number: number });
@@ -1235,7 +1251,14 @@ export async function publishReviewWith(
   }
 }
 
-export async function answerThread(job: Job, provider: Provider, signal: AbortSignal, beforePost: () => Promise<void>) {
+/** The chat permission the repository configured (UI-7): OWNER, MEMBER and COLLABORATOR unless its policy says otherwise. */
+export async function answerThread(
+  job: Job,
+  provider: Provider,
+  signal: AbortSignal,
+  beforePost: () => Promise<void>,
+  chatAllowed: (association: string) => boolean = (association) => ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(association),
+) {
   const { octokit } = await connection(job);
   const bot = process.env.GITHUB_BOT_LOGIN?.toLowerCase();
   if (!bot || !job.commentId || !job.parentCommentId) return;
@@ -1249,7 +1272,7 @@ export async function answerThread(job: Job, provider: Provider, signal: AbortSi
   const mention = new RegExp('(?:^|[^a-z0-9_-])@' + login.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?:\\[bot\\])?(?![a-z0-9_-])', 'i');
   if (child.pull_request_url !== pull.url || parent.pull_request_url !== pull.url ||
       child.in_reply_to_id !== parent.id || parent.user?.login.toLowerCase() !== bot ||
-      !['OWNER', 'MEMBER', 'COLLABORATOR'].includes(child.author_association) || !mention.test(child.body)) return;
+      !chatAllowed(child.author_association) || !mention.test(child.body)) return;
 
   const key = `comment/${job.installationId}/${job.commentId}`;
   if (typeof publication(key)?.review_id === 'number') return;

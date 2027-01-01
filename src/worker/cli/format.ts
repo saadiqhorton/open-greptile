@@ -1,6 +1,7 @@
 import type { ReviewDiff } from "../../review/diff.ts";
 import type { Severity } from "../../review/severity.ts";
 import type { Finding, ReviewResult } from "../../review/types.ts";
+import { matchChoice } from "./enum.ts";
 
 export type OutputMode = "agent" | "text" | "json" | "pretty";
 export type FindingLayout = "comments" | "diff";
@@ -148,8 +149,10 @@ export function parseFormatFlags(
         i++;
       }
       if (name === "--layout") {
-        if (!isLayout(value)) return { error: "--layout must be comments or diff" };
-        layoutFlag = value;
+        // CLI-140: the layout matches in any letter case.
+        const layout = matchChoice(value, layouts);
+        if (layout === undefined) return { error: "--layout must be comments or diff" };
+        layoutFlag = layout;
         continue;
       }
       const range = name === "--context" ? CONTEXT_RANGE : WIDTH_RANGE;
@@ -209,6 +212,8 @@ export function parseFormatFlags(
     rest,
   };
 }
+
+const layouts = ["comments", "diff"] as const satisfies readonly FindingLayout[];
 
 function isLayout(value: unknown): value is FindingLayout {
   return value === "comments" || value === "diff";

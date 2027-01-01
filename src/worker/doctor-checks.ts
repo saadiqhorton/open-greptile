@@ -114,6 +114,53 @@ export interface KeyFileSystem {
 }
 
 /** Verifies the private key can actually sign, not just that the path exists. */
+/**
+ * The facts a reviews-not-starting checklist reads for one repository and pull request (TRIG-31). An unset field is
+ * not checked and is named as such in the detail, so the result never claims more than was looked at.
+ */
+export interface ReviewStartFacts {
+  /** The repository is enabled for review in Code Review Settings. */
+  repositoryEnabled?: boolean;
+  /** The review settings that decide automatic reviews: enabled, autoReview and skipReview. */
+  automatic?: { enabled: boolean; autoReview?: readonly string[]; skipReview?: string };
+  /** The rule that skips this pull request in the repository's filters, when one matches. */
+  filterSkip?: string;
+  /** When the GitHub installation token expires (ms since the epoch). */
+  tokenExpiresAt?: number;
+  now: number;
+  /** Whether the bot can read and comment on the pull request. */
+  botAccess?: boolean;
+  /** Whether the bot has already commented on the pull request; a missing comment is a note, not a failure. */
+  botComment?: boolean;
+}
+
+/** One checklist line per reason reviews do not start, in the order a person checks them. */
+export function checkReviewsStarting(facts: ReviewStartFacts): CheckResult {
+  const name = 'reviews start';
+  const problems: string[] = [];
+  if (facts.repositoryEnabled === false) problems.push('the repository is disabled in Code Review Settings: turn it on there');
+  if (facts.automatic?.enabled === false) problems.push('automatic reviews are off: turn them on in Code Review Settings, or comment @bot review');
+  if (facts.automatic?.autoReview?.length === 0) problems.push('autoReview is an empty list, which pauses automatic reviews: list open, push or rebase');
+  if (facts.automatic?.skipReview === 'AUTOMATIC') problems.push('skipReview is AUTOMATIC, so automatic reviews are skipped: remove it from the config');
+  if (facts.filterSkip) problems.push(`a filter skips this pull request (${facts.filterSkip}): change the filter or comment @bot review`);
+  if (facts.tokenExpiresAt !== undefined && facts.tokenExpiresAt <= facts.now) {
+    problems.push('the GitHub installation token has expired: restart the worker so it fetches a new one');
+  }
+  if (facts.botAccess === false) problems.push('the bot cannot access this pull request: check the App installation covers the repository');
+  const checked = [
+    facts.repositoryEnabled === undefined ? 'repository enabled' : undefined,
+    facts.automatic === undefined ? 'review settings' : undefined,
+    facts.filterSkip === undefined ? 'filters' : undefined,
+    facts.tokenExpiresAt === undefined ? 'token expiry' : undefined,
+    facts.botAccess === undefined ? 'bot access' : undefined,
+  ].filter(Boolean);
+  const notChecked = checked.length ? ` (not checked: ${checked.join(', ')})` : '';
+  const note = facts.botComment === false ? '; the bot has not commented on this pull request yet, so comment @bot review to start one' : '';
+  if (problems.length === 0) return pass(name, `no reason found why reviews would not start${notChecked}${note}`);
+  return fail(name, `${problems.length} reason${problems.length === 1 ? '' : 's'} reviews do not start${notChecked}: ${problems[0]}`,
+    problems.join('; '));
+}
+
 export function checkPrivateKey(
   filePath: string | undefined,
   deps: { fileSystem: KeyFileSystem; verifyKey: (pem: string) => string | undefined },
