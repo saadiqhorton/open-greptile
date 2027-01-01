@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { showInbox } from "./browser-helpers";
+import { openSettingsSection, selectSettingsScope } from "./settings-nav";
 import type { Page } from "@playwright/test";
 
 // Guards for the T06 component split: the DOM, ARIA wiring and computed styles
@@ -256,6 +257,9 @@ test("no element under the root has an inline style", async ({ page }) => {
   expect(await inlineStyles()).toEqual([]);
 
   await page.getByRole("button", { name: "Settings" }).click();
+  await openSettingsSection(page, "Rules and context");
+  await expect(page.getByRole("tab", { name: "northstar/web-console" })).toBeVisible();
+  await selectSettingsScope(page, "northstar/web-console");
   const repository = page.locator(".repository-section")
     .filter({ has: page.getByRole("heading", { name: "northstar/web-console" }) });
   await repository.getByRole("button", { name: "Edit knowledge base" }).click();
@@ -738,6 +742,17 @@ test("settings show worker defaults and toggle the knowledge editor", async ({ p
   await expect(page.getByRole("button", { name: "Refresh reviews" })).toHaveCount(0);
   await expect(page.locator(".worker-card")).toContainText("Demo mode");
 
+  await openSettingsSection(page, "Worker and API keys");
+  await expect(page.getByRole("heading", { level: 2, name: "Worker and API keys" })).toBeVisible();
+  const workerDefaults = page.locator(".worker-overview");
+  await expect(workerDefaults).toBeVisible();
+  await expect(workerDefaults).toContainText("Connection");
+  await expect(workerDefaults).toContainText("Default provider");
+  await expect(workerDefaults).toContainText("Default publication");
+
+  await openSettingsSection(page, "Rules and context");
+  await expect(page.getByRole("tab", { name: "northstar/web-console" })).toBeVisible();
+  await selectSettingsScope(page, "northstar/web-console");
   const repository = page.locator(".repository-section")
     .filter({ has: page.getByRole("heading", { name: "northstar/web-console" }) });
   const toggle = repository.getByRole("button", { name: /knowledge base/ });
@@ -758,7 +773,7 @@ test("settings show worker defaults and toggle the knowledge editor", async ({ p
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await expect(repository.locator(".knowledge-form")).toHaveCount(0);
 
-  await page.getByRole("button", { name: "Reviews" }).click();
+  await page.getByRole("button", { name: "Reviews", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Review inbox");
   await expect(page.getByRole("button", { name: "Refresh reviews" })).toBeVisible();
 });
@@ -766,20 +781,26 @@ test("settings show worker defaults and toggle the knowledge editor", async ({ p
 test("settings use two repository columns on desktop and stack on a phone", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?page=settings");
-  const cards = page.locator(".repository-section");
-  await expect(cards.nth(1)).toBeVisible();
+  await openSettingsSection(page, "When reviews run");
+  await expect(page.getByRole("tab", { name: "northstar/billing" })).toBeVisible();
+  await selectSettingsScope(page, "northstar/billing");
+  // The repository's review fields share one two-column grid; only the selected scope's fields are visible.
+  const fields = page.locator('.repository-section:visible .settings-pane[data-section="run"] > fieldset.flowcheck-settings > label');
+  await expect(fields.nth(1)).toBeVisible();
 
-  const positions = () => cards.evaluateAll((elements) => elements.slice(0, 2).map((element) => {
+  const positions = () => fields.evaluateAll((elements) => elements.slice(0, 2).map((element) => {
     const { x, y } = element.getBoundingClientRect();
     return { x, y };
   }));
   let [first, second] = await positions();
   expect(second.y).toBe(first.y);
   expect(second.x).toBeGreaterThan(first.x);
-  await page.getByRole("link", { name: "Go to rule tester" }).click();
+  await openSettingsSection(page, "Rule tester");
   await expect(page.getByRole("heading", { name: "Rule tester" })).toBeInViewport();
 
   await page.setViewportSize({ width: 375, height: 800 });
+  await openSettingsSection(page, "When reviews run");
+  await expect(fields.nth(1)).toBeVisible();
   [first, second] = await positions();
   expect(second.x).toBe(first.x);
   expect(second.y).toBeGreaterThan(first.y);

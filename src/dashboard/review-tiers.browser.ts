@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { APIRequestContext } from "@playwright/test";
 import type { ReviewSettings } from "../review/policy.ts";
+import { openAdvanced, openSettingsSection } from "./settings-nav";
 
 // Review tier, Auto cap, and tier rules saved on the organization defaults through the demo API, read back after reloads, cleared, and restored in `finally`.
 
@@ -79,6 +80,9 @@ test("TIER-15 tier rules save through the demo API, reorder, reject an incomplet
     await page.goto("/?page=settings");
     const organization = page.locator("#settings-organization-review");
     await expect(organization.getByRole("heading", { name: "Organization defaults" })).toBeVisible();
+    // Tier rules sit in the Advanced group of "When reviews run".
+    await openSettingsSection(page, "When reviews run");
+    await openAdvanced(organization);
     const rules = organization.getByRole("group", { name: "Tier rules", exact: true });
 
     // Rule 1 goes to Apex for the main branch; rule 2 goes to Plus for more than 30 changed files.
@@ -117,6 +121,8 @@ test("TIER-15 tier rules save through the demo API, reorder, reject an incomplet
 
     await page.reload();
     const afterReload = page.locator("#settings-organization-review");
+    await openSettingsSection(page, "When reviews run");
+    await openAdvanced(afterReload);
     const reloadedRules = afterReload.getByRole("group", { name: "Tier rules", exact: true });
     await expect(reloadedRules.getByText("2/200 tier rules")).toBeVisible();
     await expect(reloadedRules.getByRole("group", { name: "Tier rule 1", exact: true }).getByRole("combobox", { name: "Rule tier", exact: true })).toHaveValue("PLUS");
@@ -132,6 +138,8 @@ test("TIER-15 tier rules save through the demo API, reorder, reject an incomplet
     expect((await readSettings(request)).organizationReview?.tierRules).toBeUndefined();
 
     await page.reload();
+    await openSettingsSection(page, "When reviews run");
+    await openAdvanced(page.locator("#settings-organization-review"));
     const clearedRules = page.locator("#settings-organization-review").getByRole("group", { name: "Tier rules", exact: true });
     await expect(clearedRules.getByText("0/200 tier rules")).toBeVisible();
     await expect(clearedRules.getByRole("group", { name: "Tier rule 1", exact: true })).toHaveCount(0);

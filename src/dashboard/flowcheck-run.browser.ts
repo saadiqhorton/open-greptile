@@ -3,6 +3,7 @@ import { expect, test } from "@playwright/test";
 import type { APIRequestContext, Locator, Page } from "@playwright/test";
 import type { FlowcheckRun, Journey, JourneyDraft, JourneyResult } from "../flowcheck/types";
 import type { FlowcheckRunDetail } from "./flowcheck-api";
+import { openSettingsSection } from "./settings-nav";
 
 // The demo dashboard lists only northstar/billing and northstar/web-console, so the Flowcheck page can
 // only be driven for those two. "Run all" counts every saved flow in its repository, so it gets
@@ -324,12 +325,22 @@ test.describe("Flowcheck run", () => {
   test("FLOWCHECK-SETTINGS-PAGE The settings page lists its sections and shows the Flowcheck configuration", async ({ page }) => {
     await page.goto("/?page=settings");
     const sections = page.getByRole("navigation", { name: "Settings sections", exact: true });
-    for (const label of ["Worker", "API keys", "Repository settings", "Flowcheck", "Rule tester"]) {
-      await expect(sections.getByRole("link", { name: label, exact: true })).toBeVisible();
+    const labels = [
+      "Worker and API keys", "When reviews run", "Model and publishing", "What gets posted", "Who can approve",
+      "What gets skipped", "Rules and context", "Defaults", "Rule tester",
+    ] as const;
+    for (const label of labels) {
+      await expect(sections.getByRole("button", { name: label, exact: true })).toBeVisible();
     }
+    await openSettingsSection(page, "Worker and API keys");
+    await expect(page.locator("#settings-worker")).toBeVisible();
+    await expect(page.locator("#settings-api-keys")).toBeVisible();
+    await openSettingsSection(page, "Defaults");
     const flowcheck = page.locator("#settings-flowcheck");
     await expect(flowcheck.getByRole("heading", { name: "Flowcheck", exact: true })).toBeVisible();
     await expect(flowcheck.getByLabel("Enable Flowcheck", { exact: true })).toBeVisible();
+    await openSettingsSection(page, "Rule tester");
+    await expect(page.locator("#settings-rule-tester")).toBeVisible();
   });
 
   test("FLOWCHECK-PR-COLUMNS The archived viewer puts flows left of steps at 1800px and stacks steps below flows at 700px", async ({ page }) => {

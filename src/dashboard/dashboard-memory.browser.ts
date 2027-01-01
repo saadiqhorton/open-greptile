@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { openSettingsSection, selectSettingsScope } from "./settings-nav";
 
 // Guards the per-repository memory panel in Settings: learned preferences can be
 // edited and deleted, finding states are labelled, the retention window saves on
@@ -77,6 +78,10 @@ async function stubMemory(page: Page, log: MemoryRequests) {
 /** Opens Settings and the memory panel of the `northstar/web-console` card. */
 async function openMemory(page: Page) {
   await page.goto("/?page=settings");
+  // The memory panel lives in "Rules and context" under the repository's scope tab.
+  await openSettingsSection(page, "Rules and context");
+  await expect(page.getByRole("tab", { name: "northstar/web-console" })).toBeVisible();
+  await selectSettingsScope(page, "northstar/web-console");
   const repository = page.locator(".repository-section")
     .filter({ has: page.getByRole("heading", { name: "northstar/web-console" }) });
   await repository.getByRole("button", { name: "Review memory" }).click();

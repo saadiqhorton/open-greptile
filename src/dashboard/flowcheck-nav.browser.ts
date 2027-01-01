@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { APIRequestContext } from "@playwright/test";
 import type { RunSettingsOverrides } from "../flowcheck/types.ts";
+import { openSettingsSection } from "./settings-nav";
 
 // FLOW-34: Flowcheck leaves the sidebar while every repository has it off, and the settings page links back to its configuration.
 
@@ -34,7 +35,8 @@ test("the Flowcheck item leaves the sidebar while every repository has it off an
 
     await sidebar.getByRole("button", { name: "Settings", exact: true }).click();
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Settings");
-    const turnOn = page.getByRole("link", { name: "Open Flowcheck configuration" });
+    await openSettingsSection(page, "Defaults");
+    const turnOn =page.getByRole("link", { name: "Open Flowcheck configuration" });
     await expect(turnOn).toBeVisible();
     await turnOn.click();
     await expect(page).toHaveURL(/page=flowcheck/);

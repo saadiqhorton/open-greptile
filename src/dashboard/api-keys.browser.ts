@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { APIRequestContext, Page } from "@playwright/test";
+import { openSettingsSection } from "./settings-nav";
 
 interface KeyRecord {
   id: string;
@@ -31,6 +32,7 @@ test("an API key is created with an expiry, shown once, works against the v1 API
   let keyId: string | undefined;
   try {
     await page.goto("/?page=settings");
+    await openSettingsSection(page, "Worker and API keys");
     const section = keysSection(page);
     await expect(section.getByRole("heading", { name: "API keys", exact: true })).toBeVisible();
 
@@ -81,6 +83,7 @@ test("an API key is created with an expiry, shown once, works against the v1 API
 test("the API keys section fits a phone screen", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 800 });
   await page.goto("/?page=settings");
+  await openSettingsSection(page, "Worker and API keys");
   const section = keysSection(page);
   await expect(section.getByLabel("Key name")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -92,6 +95,7 @@ test("a key created with the Viewer role is listed as Viewer and refused a revie
   let keyId: string | undefined;
   try {
     await page.goto("/?page=settings");
+    await openSettingsSection(page, "Worker and API keys");
     const section = keysSection(page);
     await section.getByLabel("Key name").fill(name);
     await section.getByRole("combobox", { name: "Role" }).selectOption("VIEWER");

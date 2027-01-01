@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { showInbox } from "./browser-helpers";
+import { openSettingsSection } from "./settings-nav";
 
 // Phase 2 turns the reviewer into an automation: it reports stage timings, says
 // why it skipped a pull request, and can show what its policy would post.
@@ -40,6 +41,7 @@ test("the stats endpoint reports p50 and p95 stage timings and no source", async
 test("the rule tester shows what would be posted for a sample diff", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Settings" }).click();
+  await openSettingsSection(page, "Rule tester");
   await page.getByRole("button", { name: "Test this diff" }).click();
 
   const preview = page.getByRole("region", { name: "What would be posted" });
