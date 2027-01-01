@@ -100,7 +100,7 @@ test("back and forward move between selected reviews and pages", async ({ page }
 
   // Returning from settings through the nav keeps the last review.
   await page.getByRole("button", { name: "Settings" }).click();
-  await page.getByRole("button", { name: "Reviews" }).click();
+  await page.getByRole("button", { name: "Reviews", exact: true }).click();
   expect(params(page)).toEqual({ review: "demo-2" });
   await expect(page.locator(".pr-title")).toHaveText("Add ledger export for monthly close");
 });

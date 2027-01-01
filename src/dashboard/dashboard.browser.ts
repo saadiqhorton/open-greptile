@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { SANDBOX_IMAGE } from "../flowcheck/sandbox/image";
 import type { EnvironmentConfig, RunSettingsOverrides } from "../flowcheck/types";
 import { showInbox } from "./browser-helpers";
+import { openSettingsSection, selectSettingsScope } from "./settings-nav";
 
 test("reviews, editor prompts, publishing, and reruns from the demo", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -57,6 +58,9 @@ test("repository settings and worker-local notes persist", async ({ page }) => {
   });
   await page.goto("/");
   await page.getByRole("button", { name: "Settings" }).click();
+  await openSettingsSection(page, "Model and publishing");
+  await expect(page.getByRole("tab", { name: "northstar/billing" })).toBeVisible();
+  await selectSettingsScope(page, "northstar/billing");
 
   const repository = page.locator(".repository-section")
     .filter({ has: page.getByRole("heading", { name: "northstar/billing" }) });
@@ -71,8 +75,11 @@ test("repository settings and worker-local notes persist", async ({ page }) => {
   await expect(publication).toHaveAccessibleDescription("Eligible findings are posted to GitHub automatically.");
 
   await page.reload();
-  // The URL (?page=settings) restores the settings page on reload.
+  // The URL (?page=settings) restores the settings page on reload; the scope is picked again.
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Settings");
+  await openSettingsSection(page, "Model and publishing");
+  await expect(page.getByRole("tab", { name: "northstar/billing" })).toBeVisible();
+  await selectSettingsScope(page, "northstar/billing");
   await expect(repository.getByLabel("Model provider")).toHaveValue("openai");
   await expect(repository.getByLabel("Publication mode")).toHaveValue("automatic");
 
@@ -81,11 +88,15 @@ test("repository settings and worker-local notes persist", async ({ page }) => {
   await repository.getByRole("button", { name: "Save settings" }).click();
   await expect(repository.getByText("Settings saved.")).toBeVisible();
   await page.reload();
-  // The URL (?page=settings) restores the settings page on reload.
+  // The URL (?page=settings) restores the settings page on reload; the scope is picked again.
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Settings");
+  await openSettingsSection(page, "Model and publishing");
+  await expect(page.getByRole("tab", { name: "northstar/billing" })).toBeVisible();
+  await selectSettingsScope(page, "northstar/billing");
   await expect(repository.getByLabel("Model provider")).toHaveValue("");
   await expect(repository.getByLabel("Publication mode")).toHaveValue("");
 
+  await openSettingsSection(page, "Rules and context");
   await repository.getByRole("button", { name: "Edit knowledge base" }).click();
   await repository.getByText("Generated repository overview").click();
   await expect(repository.getByText("Billing jobs reconcile transactions.")).toBeVisible();

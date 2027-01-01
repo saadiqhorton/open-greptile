@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { APIRequestContext, Page } from "@playwright/test";
 import { z } from "zod";
+import { openAdvanced, openSettingsSection } from "./settings-nav";
 
 const Origin = new URL(process.env.DASHBOARD_DEMO_URL ?? "http://127.0.0.1:4317").origin;
 
@@ -36,6 +37,8 @@ test("review output section controls round-trip through organization defaults", 
     await saveReview(request, { ...original, shouldUpdateDescription: true });
     await page.goto("/?page=settings");
     await expect(page.locator("#settings-organization-review")).toBeVisible();
+    await openSettingsSection(page, "What gets posted");
+    await openAdvanced(page.locator("#settings-organization-review"));
 
     await page.locator("#settings-organization-review").getByRole("combobox", { name: /^Summary block included/ }).selectOption("no");
     await page.locator("#settings-organization-review").getByRole("combobox", { name: /^Summary block collapsible/ }).selectOption("yes");
@@ -69,6 +72,8 @@ test("review output section controls round-trip through organization defaults", 
       });
 
     await page.reload();
+    await openSettingsSection(page, "What gets posted");
+    await openAdvanced(page.locator("#settings-organization-review"));
     await expect(page.locator("#settings-organization-review").getByRole("combobox", { name: /^Summary block included/ })).toHaveValue("no");
     await expect(page.locator("#settings-organization-review").getByRole("combobox", { name: /^Diagram block included/ })).toHaveValue("no");
   } finally {
@@ -82,6 +87,8 @@ test("review output header, footer, summary-only, and confidence controls persis
     await saveReview(request, { ...original, shouldUpdateDescription: true });
     await page.goto("/?page=settings");
     await expect(page.locator("#settings-organization-review")).toBeVisible();
+    await openSettingsSection(page, "What gets posted");
+    await openAdvanced(page.locator("#settings-organization-review"));
 
     await page.locator("#settings-organization-review").getByRole("combobox", { name: /^Hide footer/ }).selectOption("on");
     await page.locator("#settings-organization-review").getByRole("combobox", { name: /^Update summary only/ }).selectOption("on");
@@ -109,6 +116,8 @@ test("review output header, footer, summary-only, and confidence controls persis
       });
 
     await page.reload();
+    await openSettingsSection(page, "What gets posted");
+    await openAdvanced(page.locator("#settings-organization-review"));
     await expect(page.locator("#settings-organization-review").getByRole("combobox", { name: /^Hide footer/ })).toHaveValue("on");
     await expect(page.locator("#settings-organization-review").getByLabel("Comment header")).toHaveValue("Automated review by OpenGreptile");
 
@@ -155,11 +164,15 @@ test("the Prompt To Fix With AI setting persists", async ({ page, request }) => 
   try {
     await page.goto("/?page=settings");
     const form = page.locator("#settings-organization-review");
+    await openSettingsSection(page, "What gets posted");
+    await openAdvanced(form);
     await form.getByRole("combobox", { name: /^Prompt To Fix With AI/ }).selectOption("off");
     await saveOrganizationDefaults(page);
     await expect.poll(async () => (await readReview(request)).fixWithAI).toBe(false);
 
     await page.reload();
+    await openSettingsSection(page, "What gets posted");
+    await openAdvanced(form);
     await expect(form.getByRole("combobox", { name: /^Prompt To Fix With AI/ })).toHaveValue("off");
   } finally {
     await saveReview(request, original);

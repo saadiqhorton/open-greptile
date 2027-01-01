@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 import type { CommentType, ReviewSettings } from "../../review/policy";
 import type { SummarySectionId } from "../../review/summary";
 import { errorMessage, update } from "../api";
@@ -430,8 +430,43 @@ export function settingsFromDraft(draft: ReviewSettingsDraft): { settings?: Revi
   return { settings: Object.keys(settings).length ? settings : undefined };
 }
 
+export type ReviewSection = "run" | "output" | "approve" | "filters" | "rules";
+/** Review sections plus the repository-only panel for the model and publication mode. */
+export type SettingsSection = ReviewSection | "model";
+
+/** Draft keys held by each section's Advanced group, so its header can say how many are set. */
+const advancedKeys: Record<Exclude<ReviewSection, "rules">, readonly (keyof ReviewSettingsDraft)[]> = {
+  run: ["tierRules"],
+  output: ["fixWithAI", "hideFooter", "updateSummaryOnly", "requiredConfidenceScore", "commentHeader", "summary", "badge", "target", "greptile"],
+  approve: ["riskDefinitions", "approval"],
+  filters: ["lists"],
+};
+
+/** A section's panel: with no `section`, every panel shows; otherwise only the chosen one. Hidden panels stay mounted so edits survive switching. */
+export function ReviewPane({ id, section, children }: { id: SettingsSection; section?: SettingsSection; children: ReactNode }) {
+  return <div className="settings-pane" data-section={id} hidden={section !== undefined && section !== id}>{children}</div>;
+}
+
+/** How many of a section's advanced groups differ from an untouched draft. */
+export function advancedSetCount(draft: ReviewSettingsDraft, keys: readonly (keyof ReviewSettingsDraft)[]): number {
+  const empty = draftFromSettings(undefined);
+  return keys.filter((key) => JSON.stringify(draft[key]) !== JSON.stringify(empty[key])).length;
+}
+
+/** Rarely changed controls, collapsed until asked for. It opens by itself when something in it is already set. */
+function AdvancedSettings({ id, section, draft, keys, children }: { id: ReviewSection; section?: SettingsSection; draft: ReviewSettingsDraft; keys: readonly (keyof ReviewSettingsDraft)[]; children: ReactNode }) {
+  const set = advancedSetCount(draft, keys);
+  const [open, setOpen] = useState<boolean | undefined>(undefined);
+  return (
+    <details className="settings-advanced" data-advanced={id} open={open ?? set > 0} onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>Advanced<span className="settings-advanced-note">{set > 0 ? `${set} set` : "none set"}</span></summary>
+      <div className="settings-advanced-body">{children}</div>
+    </details>
+  );
+}
+
 /** The controls for one review settings object. `inheritLabel` names what an unset control falls back to. */
-export function ReviewSettingsFields({ idPrefix, draft, onChange, inheritLabel, disabled = false }: { idPrefix: string; draft: ReviewSettingsDraft; onChange: (draft: ReviewSettingsDraft) => void; inheritLabel: string; disabled?: boolean }) {
+export function ReviewSettingsFields({ idPrefix, draft, onChange, inheritLabel, disabled = false, section }: { idPrefix: string; draft: ReviewSettingsDraft; onChange: (draft: ReviewSettingsDraft) => void; inheritLabel: string; disabled?: boolean; section?: SettingsSection }) {
   const set = (patch: Partial<ReviewSettingsDraft>) => onChange({ ...draft, ...patch });
   const id = (name: string) => `${idPrefix}-${name}`;
   const inheritingComments = draft.commentTypes === undefined;
@@ -440,8 +475,9 @@ export function ReviewSettingsFields({ idPrefix, draft, onChange, inheritLabel, 
 
   return (
     <>
-      <fieldset className="flowcheck-settings" disabled={disabled}>
-        <legend>Review behaviour</legend>
+      <ReviewPane id="run" section={section}>
+        <fieldset className="flowcheck-settings" disabled={disabled}>
+          <legend className="sr-only">When reviews run</legend>
         <label>Strictness
           <select value={draft.strictness} onChange={(event) => set({ strictness: event.target.value as ReviewSettingsDraft["strictness"] })}>
             <option value="">{inheritLabel}</option>
@@ -477,6 +513,36 @@ export function ReviewSettingsFields({ idPrefix, draft, onChange, inheritLabel, 
             <option value="skip">Skip drafts</option>
           </select>
         </label>
+        <label>Reviews enabled
+          <select value={draft.enabled} onChange={(event) => set({ enabled: event.target.value as ReviewSettingsDraft["enabled"] })}>
+            <option value="">{inheritLabel}</option>
+            <option value="on">Enabled</option>
+            <option value="off">Disabled</option>
+          </select>
+        </label>
+        <label>Automatic review events
+          <select value={draft.autoReview} onChange={(event) => set({ autoReview: event.target.value as ReviewSettingsDraft["autoReview"] })}>
+            <option value="">{inheritLabel}</option>
+            <option value="never">Never</option>
+            <option value="open">On PR opened</option>
+            <option value="push">On new pushes</option>
+            <option value="rebase">On all events</option>
+          </select>
+        </label>
+        </fieldset>
+        <AdvancedSettings id="run" section={section} draft={draft} keys={advancedKeys.run}>
+          <TierRulesEditor
+            idPrefix={id("tier-rules")}
+            rules={draft.tierRules}
+            disabled={disabled}
+            onChange={(tierRules) => set({ tierRules })}
+          />
+        </AdvancedSettings>
+      </ReviewPane>
+
+      <ReviewPane id="output" section={section}>
+        <fieldset className="flowcheck-settings" disabled={disabled}>
+          <legend className="sr-only">What gets posted</legend>
         <label>Status check
           <select value={draft.statusCheck} onChange={(event) => set({ statusCheck: event.target.value as ReviewSettingsDraft["statusCheck"] })}>
             <option value="">{inheritLabel}</option>
@@ -498,22 +564,6 @@ export function ReviewSettingsFields({ idPrefix, draft, onChange, inheritLabel, 
             <option value="off">Disabled</option>
           </select>
         </label>
-        <label>Reviews enabled
-          <select value={draft.enabled} onChange={(event) => set({ enabled: event.target.value as ReviewSettingsDraft["enabled"] })}>
-            <option value="">{inheritLabel}</option>
-            <option value="on">Enabled</option>
-            <option value="off">Disabled</option>
-          </select>
-        </label>
-        <label>Automatic review events
-          <select value={draft.autoReview} onChange={(event) => set({ autoReview: event.target.value as ReviewSettingsDraft["autoReview"] })}>
-            <option value="">{inheritLabel}</option>
-            <option value="never">Never</option>
-            <option value="open">On PR opened</option>
-            <option value="push">On new pushes</option>
-            <option value="rebase">On all events</option>
-          </select>
-        </label>
         <label className="flowcheck-toggle">
           <input type="checkbox" checked={inheritingComments} onChange={(event) => set({ commentTypes: event.target.checked ? undefined : [...commentTypeIds] })} />
           Use {inherit} for comment types
@@ -533,15 +583,8 @@ export function ReviewSettingsFields({ idPrefix, draft, onChange, inheritLabel, 
           <textarea rows={4} maxLength={instructionsLimit} aria-describedby={id("instructions-hint")} value={draft.instructions} onChange={(event) => set({ instructions: event.target.value })} />
         </label>
         <p className="flowcheck-settings-hint publication-hint" id={id("instructions-hint")}>{byteLength(draft.instructions).toLocaleString("en-US")}/{instructionsLimit.toLocaleString("en-US")} bytes. An empty field uses the {inherit}.</p>
-      </fieldset>
-
-      <TierRulesEditor
-        idPrefix={id("tier-rules")}
-        rules={draft.tierRules}
-        disabled={disabled}
-        onChange={(tierRules) => set({ tierRules })}
-      />
-
+        </fieldset>
+        <AdvancedSettings id="output" section={section} draft={draft} keys={advancedKeys.output}>
       <fieldset className="flowcheck-settings" disabled={disabled}>
         <legend>Review output</legend>
         <label>Prompt To Fix With AI
@@ -580,63 +623,6 @@ export function ReviewSettingsFields({ idPrefix, draft, onChange, inheritLabel, 
           <textarea rows={3} maxLength={commentHeaderLimit} aria-describedby={id("header-hint")} value={draft.commentHeader} onChange={(event) => set({ commentHeader: event.target.value })} />
         </label>
         <p className="flowcheck-settings-hint publication-hint" id={id("header-hint")}>{draft.commentHeader.length.toLocaleString("en-US")}/{commentHeaderLimit.toLocaleString("en-US")} characters. An empty field uses the {inherit}.</p>
-      </fieldset>
-
-      <fieldset className="flowcheck-settings" disabled={disabled}>
-        <legend>Pull request filters</legend>
-        <label>Skip labels
-          <textarea rows={3} aria-describedby={id("filters-hint")} value={draft.labels} onChange={(event) => set({ labels: event.target.value })} />
-        </label>
-        <label>Skip authors
-          <textarea rows={3} aria-describedby={id("filters-hint")} value={draft.authors} onChange={(event) => set({ authors: event.target.value })} />
-        </label>
-        <label>Skip base branches
-          <textarea rows={3} aria-describedby={id("filters-hint")} value={draft.baseBranches} onChange={(event) => set({ baseBranches: event.target.value })} />
-        </label>
-        <label className="review-settings-wide">Ignore files
-          <textarea rows={4} maxLength={ignorePatternsLimit} aria-describedby={id("ignore-hint")} value={draft.ignorePatterns} onChange={(event) => set({ ignorePatterns: event.target.value })} />
-        </label>
-        <p className="flowcheck-settings-hint publication-hint" id={id("filters-hint")}>One per line. A pull request with a matching label, author or base branch is skipped.</p>
-        <p className="flowcheck-settings-hint publication-hint" id={id("ignore-hint")}>One glob per line. Prefix a line with ! to review a file that is ignored by default.</p>
-      </fieldset>
-
-      <fieldset className="flowcheck-settings" disabled={disabled}>
-        <legend>Include and exclude rules</legend>
-        {listSettingKeys.map((key) => (
-          <label key={key}>{listSettingLabels[key]}
-            <textarea rows={3} aria-describedby={id("lists-hint")} value={draft.lists[key]} onChange={(event) => set({ lists: { ...draft.lists, [key]: event.target.value } })} />
-          </label>
-        ))}
-        <p className="flowcheck-settings-hint publication-hint" id={id("lists-hint")}>One per line. Labels, authors and branches are case-insensitive globs. Keywords match the title or description, ignoring case. An empty field uses the {inherit}.</p>
-      </fieldset>
-
-      <fieldset className="flowcheck-settings" disabled={disabled} id="settings-auto-approve">
-        <legend>Auto-approve</legend>
-        <label>Auto-approve clean reviews
-          <select value={draft.autoApprove} onChange={(event) => set({ autoApprove: event.target.value as ReviewSettingsDraft["autoApprove"] })}>
-            <option value="">Inherit</option>
-            <option value="on">On</option>
-            <option value="off">Off</option>
-          </select>
-        </label>
-        <label>Cap risk level
-          <select value={draft.riskCeiling} onChange={(event) => set({ riskCeiling: event.target.value as ReviewSettingsDraft["riskCeiling"] })}>
-            <option value="">Inherit</option>
-            <option value="low">Low</option>
-            <option value="medium">Medium</option>
-            <option value="high">High</option>
-            <option value="critical">Critical</option>
-          </select>
-        </label>
-        <label>Risk definitions
-          <textarea rows={4} maxLength={10_000} value={draft.riskDefinitions} onChange={(event) => set({ riskDefinitions: event.target.value })} />
-        </label>
-        {approvalFilterKeys.map((key) => (
-          <label key={key}>{approvalFilterLabels[key]}
-            <textarea rows={2} aria-describedby={id("approval-hint")} value={draft.approval[key]} onChange={(event) => set({ approval: { ...draft.approval, [key]: event.target.value } })} />
-          </label>
-        ))}
-        <p className="flowcheck-settings-hint publication-hint" id={id("approval-hint")}>Auto-approval needs the Confidence Score section shown and a clean 5/5 review. One entry per line; globs are case-insensitive. Include lists need a match; exclude lists must not match. Leave a field empty to inherit.</p>
       </fieldset>
 
       <fieldset className="flowcheck-settings" disabled={disabled}>
@@ -692,7 +678,77 @@ export function ReviewSettingsFields({ idPrefix, draft, onChange, inheritLabel, 
           </div>
         ))}
       </fieldset>
+        </AdvancedSettings>
+      </ReviewPane>
 
+      <ReviewPane id="approve" section={section}>
+        <fieldset className="flowcheck-settings" disabled={disabled} id="settings-auto-approve">
+          <legend className="sr-only">Who can approve</legend>
+        <label>Auto-approve clean reviews
+          <select value={draft.autoApprove} onChange={(event) => set({ autoApprove: event.target.value as ReviewSettingsDraft["autoApprove"] })}>
+            <option value="">Inherit</option>
+            <option value="on">On</option>
+            <option value="off">Off</option>
+          </select>
+        </label>
+        <label>Cap risk level
+          <select value={draft.riskCeiling} onChange={(event) => set({ riskCeiling: event.target.value as ReviewSettingsDraft["riskCeiling"] })}>
+            <option value="">Inherit</option>
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+            <option value="critical">Critical</option>
+          </select>
+        </label>
+          <p className="flowcheck-settings-hint publication-hint" id={id("approval-hint")}>Auto-approval needs the Confidence Score section shown and a clean 5/5 review. One entry per line; globs are case-insensitive. Include lists need a match; exclude lists must not match. Leave a field empty to inherit.</p>
+        </fieldset>
+        <AdvancedSettings id="approve" section={section} draft={draft} keys={advancedKeys.approve}>
+          <fieldset className="flowcheck-settings" disabled={disabled}>
+            <legend>Risk and approval lists</legend>
+        <label>Risk definitions
+          <textarea rows={4} maxLength={10_000} value={draft.riskDefinitions} onChange={(event) => set({ riskDefinitions: event.target.value })} />
+        </label>
+        {approvalFilterKeys.map((key) => (
+          <label key={key}>{approvalFilterLabels[key]}
+            <textarea rows={2} aria-describedby={id("approval-hint")} value={draft.approval[key]} onChange={(event) => set({ approval: { ...draft.approval, [key]: event.target.value } })} />
+          </label>
+        ))}
+          </fieldset>
+        </AdvancedSettings>
+      </ReviewPane>
+
+      <ReviewPane id="filters" section={section}>
+      <fieldset className="flowcheck-settings" disabled={disabled}>
+        <legend>Pull request filters</legend>
+        <label>Skip labels
+          <textarea rows={3} aria-describedby={id("filters-hint")} value={draft.labels} onChange={(event) => set({ labels: event.target.value })} />
+        </label>
+        <label>Skip authors
+          <textarea rows={3} aria-describedby={id("filters-hint")} value={draft.authors} onChange={(event) => set({ authors: event.target.value })} />
+        </label>
+        <label>Skip base branches
+          <textarea rows={3} aria-describedby={id("filters-hint")} value={draft.baseBranches} onChange={(event) => set({ baseBranches: event.target.value })} />
+        </label>
+        <label className="review-settings-wide">Ignore files
+          <textarea rows={4} maxLength={ignorePatternsLimit} aria-describedby={id("ignore-hint")} value={draft.ignorePatterns} onChange={(event) => set({ ignorePatterns: event.target.value })} />
+        </label>
+        <p className="flowcheck-settings-hint publication-hint" id={id("filters-hint")}>One per line. A pull request with a matching label, author or base branch is skipped.</p>
+        <p className="flowcheck-settings-hint publication-hint" id={id("ignore-hint")}>One glob per line. Prefix a line with ! to review a file that is ignored by default.</p>
+      </fieldset>
+        <AdvancedSettings id="filters" section={section} draft={draft} keys={advancedKeys.filters}>
+      <fieldset className="flowcheck-settings" disabled={disabled}>
+        <legend>Include and exclude rules</legend>
+        {listSettingKeys.map((key) => (
+          <label key={key}>{listSettingLabels[key]}
+            <textarea rows={3} aria-describedby={id("lists-hint")} value={draft.lists[key]} onChange={(event) => set({ lists: { ...draft.lists, [key]: event.target.value } })} />
+          </label>
+        ))}
+        <p className="flowcheck-settings-hint publication-hint" id={id("lists-hint")}>One per line. Labels, authors and branches are case-insensitive globs. Keywords match the title or description, ignoring case. An empty field uses the {inherit}.</p>
+      </fieldset>
+        </AdvancedSettings>
+      </ReviewPane>
+
+      <ReviewPane id="rules" section={section}>
       <RulesEditor
         idPrefix={id("rules")}
         rules={draft.rules}
@@ -707,17 +763,20 @@ export function ReviewSettingsFields({ idPrefix, draft, onChange, inheritLabel, 
         disabled={disabled}
         onChange={(customContext) => set({ customContext })}
       />
+      </ReviewPane>
     </>
   );
 }
 
 /** Organization defaults: the review settings every repository inherits. Saved as `owner: "*", repo: "*"`. */
-export function OrganizationReviewDefaults({ value, onSaved }: { value?: ReviewSettings; onSaved: () => void }) {
+export function OrganizationReviewDefaults({ value, onSaved, section, active = true }: { value?: ReviewSettings; onSaved: () => void; section?: SettingsSection; active?: boolean }) {
   const idPrefix = useId();
   const [draft, setDraft] = useState(() => draftFromSettings(value));
+  const [baseline, setBaseline] = useState(() => JSON.stringify(draftFromSettings(value)));
   const [message, setMessage] = useState("");
   const [failed, setFailed] = useState(false);
   const [saving, setSaving] = useState(false);
+  const dirty = JSON.stringify(draft) !== baseline;
 
   async function run(action: () => Promise<unknown>, done: string) {
     setSaving(true);
@@ -743,25 +802,33 @@ export function OrganizationReviewDefaults({ value, onSaved }: { value?: ReviewS
       setMessage(error);
       return;
     }
-    void run(() => update("/api/settings", { owner: "*", repo: "*", review: settings ?? null }, "PATCH"), "Organization defaults saved.");
+    void run(async () => {
+      await update("/api/settings", { owner: "*", repo: "*", review: settings ?? null }, "PATCH");
+      setBaseline(JSON.stringify(draft));
+    }, "Organization defaults saved.");
   }
 
   function clear() {
     void run(async () => {
       await update("/api/settings", { owner: "*", repo: "*", review: null }, "PATCH");
-      setDraft(draftFromSettings(undefined));
+      const cleared = draftFromSettings(undefined);
+      setDraft(cleared);
+      setBaseline(JSON.stringify(cleared));
     }, "Organization defaults cleared.");
   }
 
   return (
-    <section className="card settings-section" id="settings-organization-review" aria-labelledby={`${idPrefix}-heading`}>
-      <h2 id={`${idPrefix}-heading`}>Organization defaults</h2>
-      <p className="subtle">Every repository starts from these review rules. A repository setting overrides them, and a repository's own config file overrides both.</p>
+    <section className="card settings-section settings-scope" id="settings-organization-review" aria-labelledby={`${idPrefix}-heading`} hidden={!active}>
+      <h2 id={`${idPrefix}-heading`} className="sr-only">Organization defaults</h2>
       <form className="repo-settings" onSubmit={save} aria-busy={saving}>
-        <ReviewSettingsFields idPrefix={idPrefix} draft={draft} onChange={setDraft} inheritLabel="Worker default" disabled={saving} />
-        <div className="repository-actions">
+        <ReviewPane id="model" section={section}>
+          <p className="subtle">The model provider and publication mode are set for each repository. Choose a repository above to change them; the worker defaults apply until you do.</p>
+        </ReviewPane>
+        <ReviewSettingsFields idPrefix={idPrefix} draft={draft} onChange={setDraft} inheritLabel="Worker default" disabled={saving} section={section} />
+        <div className="repository-actions settings-savebar">
           <button className="button primary" type="submit" disabled={saving}>{saving ? "Saving…" : "Save organization defaults"}</button>
           <button className="button secondary" type="button" disabled={saving} onClick={clear}>Clear organization defaults</button>
+          {dirty && <span className="settings-dirty" role="status">Unsaved changes in any section</span>}
         </div>
         {message && <p className={failed ? "message error-message" : "message success-message"} role={failed ? "alert" : "status"}>{message}</p>}
       </form>

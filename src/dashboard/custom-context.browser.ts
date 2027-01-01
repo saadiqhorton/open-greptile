@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { APIRequestContext } from "@playwright/test";
 import type { ReviewSettings } from "../review/policy.ts";
+import { openSettingsSection } from "./settings-nav";
 
 // customContext rules, files and entries saved through the organization form, read back after a reload, and restored in `finally`.
 
@@ -23,6 +24,7 @@ test("custom context rules, files and entries save through the demo API, survive
     await page.goto("/?page=settings");
     const organization = page.locator("#settings-organization-review");
     await expect(organization.getByRole("heading", { name: "Organization defaults" })).toBeVisible();
+    await openSettingsSection(page, "Rules and context");
 
     await organization.getByRole("button", { name: "Add context rule" }).click();
     const rule = organization.getByRole("group", { name: "Context rule 1", exact: true });
@@ -49,6 +51,7 @@ test("custom context rules, files and entries save through the demo API, survive
     });
 
     await page.reload();
+    await openSettingsSection(page, "Rules and context");
     const afterReload = page.locator("#settings-organization-review");
     const reloadedRule = afterReload.getByRole("group", { name: "Context rule 1", exact: true });
     await expect(reloadedRule.getByLabel("Context rule text")).toHaveValue("Keep public API changes documented.");

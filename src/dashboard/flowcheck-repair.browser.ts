@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { Page, Route } from "@playwright/test";
 import type { EnvironmentBlocker } from "../flowcheck/types";
 import type { EnvironmentView } from "../worker/flowcheck-environment-routes";
+import { openSettingsSection, selectSettingsScope } from "./settings-nav";
 
 const owner = "northstar";
 const repo = "web-console";
@@ -76,6 +77,8 @@ test.describe("Flowcheck blocker repair and memory Flows link", () => {
       await route.fulfill({ json: { days: 30 } });
     });
     await page.goto("/?page=settings");
+    await openSettingsSection(page, "Rules and context");
+    await selectSettingsScope(page, `${owner}/${repo}`);
     const repository = page.locator(".repository-section")
       .filter({ has: page.getByRole("heading", { name: `${owner}/${repo}` }) });
     await repository.getByRole("button", { name: "Review memory" }).click();

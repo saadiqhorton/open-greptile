@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { APIRequestContext } from "@playwright/test";
 import type { ReviewSettings } from "../review/policy.ts";
+import { openAdvanced, openSettingsSection } from "./settings-nav";
 
 // Organization auto-approve controls saved through the demo API, read back after a reload, and restored in `finally`.
 
@@ -21,6 +22,7 @@ test("APPR-1: the organization auto-approve control turns approval on and off an
 
   try {
     await page.goto("/?page=settings");
+    await openSettingsSection(page, "Who can approve");
     const organization = page.locator("#settings-organization-review");
     await organization.getByRole("combobox", { name: /^Auto-approve clean reviews/ }).selectOption("on");
     await organization.getByRole("button", { name: "Save organization defaults" }).click();
@@ -28,6 +30,7 @@ test("APPR-1: the organization auto-approve control turns approval on and off an
     expect((await readOrganization(request))?.autoApprove?.enabled).toBe(true);
 
     await page.reload();
+    await openSettingsSection(page, "Who can approve");
     const reloaded = page.locator("#settings-organization-review");
     await expect(reloaded.getByRole("combobox", { name: /^Auto-approve clean reviews/ })).toHaveValue("on");
     await reloaded.getByRole("combobox", { name: /^Auto-approve clean reviews/ }).selectOption("off");
@@ -45,8 +48,10 @@ test("APPR-22 to APPR-29: the organization approval filters save as lists and ke
 
   try {
     await page.goto("/?page=settings");
+    await openSettingsSection(page, "Who can approve");
     const organization = page.locator("#settings-organization-review");
     await organization.getByRole("combobox", { name: /^Auto-approve clean reviews/ }).selectOption("on");
+    await openAdvanced(organization);
     await organization.getByLabel("Approve only PRs that touch these paths").fill("src/**\ndocs/");
     await organization.getByLabel("Never approve PRs that touch these paths").fill("src/auth/");
     await organization.getByLabel("Approve only these authors").fill("alice\nbob");
@@ -82,7 +87,9 @@ test("APPR-22 to APPR-29: the organization approval filters save as lists and ke
     });
 
     await page.reload();
+    await openSettingsSection(page, "Who can approve");
     const reloaded = page.locator("#settings-organization-review");
+    await openAdvanced(reloaded);
     await expect(reloaded.getByLabel("Approve only PRs that touch these paths")).toHaveValue("src/**\ndocs/");
     await expect(reloaded.getByLabel("Never approve these repositories")).toHaveValue("acme/legacy");
     await expect(reloaded.getByLabel("Never approve when the title or description has")).toHaveValue("do not approve");
@@ -97,8 +104,10 @@ test("APPR-19 and APPR-21: the risk cap and risk definitions save as organizatio
 
   try {
     await page.goto("/?page=settings");
+    await openSettingsSection(page, "Who can approve");
     const organization = page.locator("#settings-organization-review");
     await organization.getByRole("combobox", { name: /^Cap risk level/ }).selectOption({ label: "Medium" });
+    await openAdvanced(organization);
     await organization.getByLabel("Risk definitions").fill("Anything touching payments is high risk.");
     await organization.getByRole("button", { name: "Save organization defaults" }).click();
     await expect(organization.getByRole("status")).toHaveText("Organization defaults saved.");
@@ -107,7 +116,9 @@ test("APPR-19 and APPR-21: the risk cap and risk definitions save as organizatio
     expect(saved?.riskDefinitions).toBe("Anything touching payments is high risk.");
 
     await page.reload();
+    await openSettingsSection(page, "Who can approve");
     const reloaded = page.locator("#settings-organization-review");
+    await openAdvanced(reloaded);
     await expect(reloaded.getByRole("combobox", { name: /^Cap risk level/ })).toHaveValue("medium");
     await expect(reloaded.getByLabel("Risk definitions")).toHaveValue("Anything touching payments is high risk.");
   } finally {

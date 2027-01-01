@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { APIRequestContext, Page } from "@playwright/test";
 import type { ReviewSettings } from "../review/policy.ts";
+import { openAdvanced, openSettingsSection, selectSettingsScope } from "./settings-nav";
 
 // Organization defaults and a repository override saved through the demo API, read back after reloads, cleared, and restored in `finally`.
 
@@ -37,11 +38,21 @@ test("TRIG-26 organization and repository review settings save through the demo 
     await page.goto("/?page=settings");
     const organization = page.locator("#settings-organization-review");
     await expect(organization.getByRole("heading", { name: "Organization defaults" })).toBeVisible();
+    // Each section is opened before its controls are touched; Advanced groups inside it are opened too.
+    await openSettingsSection(page, "When reviews run");
+    await openAdvanced(organization);
     await organization.getByLabel("Strictness").selectOption("3");
     await organization.getByLabel("Review draft pull requests").selectOption("skip");
+    await openSettingsSection(page, "What gets posted");
+    await openAdvanced(organization);
     await organization.getByLabel("Use worker default for comment types").uncheck();
     await organization.getByLabel("Style comments").uncheck();
     await organization.getByLabel("Instructions").fill("Prefer small, reversible changes.");
+    await organization.getByLabel("Status check").selectOption("off");
+    await organization.getByLabel("Status comments").selectOption("on");
+    await organization.getByLabel("Summary text").selectOption("hidden");
+    await openSettingsSection(page, "What gets skipped");
+    await openAdvanced(organization);
     await organization.getByLabel("Skip labels").fill("skip-review\nbot");
     await organization.getByLabel("Ignore files").fill("*.snap\n!generated/keep.ts");
     await organization.getByLabel("Disabled labels").fill("wip\nno-review");
@@ -52,9 +63,6 @@ test("TRIG-26 organization and repository review settings save through the demo 
     await organization.getByLabel("Include branches").fill("main\ndevelop");
     await organization.getByLabel("Ignore keywords").fill("skip-greptile\ndo not review");
     await organization.getByLabel("Include keywords").fill("feature");
-    await organization.getByLabel("Status check").selectOption("off");
-    await organization.getByLabel("Status comments").selectOption("on");
-    await organization.getByLabel("Summary text").selectOption("hidden");
     await organization.getByRole("button", { name: "Save organization defaults" }).click();
     await expect(organization.getByRole("status")).toHaveText("Organization defaults saved.");
     const savedOrganization = (await readSettings(request)).organizationReview;
@@ -90,30 +98,39 @@ test("TRIG-26 organization and repository review settings save through the demo 
     await expect(organizationAfterReload.getByLabel("Status comments")).toHaveValue("on");
 
     // The repository overrides the organization for strictness and comment types, and inherits everything else.
+    await selectSettingsScope(page, name);
+    await openSettingsSection(page, "When reviews run");
     const section = repositorySection(page, name);
     await section.getByLabel("Strictness").selectOption("1");
+    await openSettingsSection(page, "What gets posted");
     await section.getByLabel("Use organization default for comment types").uncheck();
     await section.getByLabel("Logic comments").uncheck();
     await section.getByRole("button", { name: "Save settings" }).click();
     await expect(section.getByRole("status")).toHaveText("Settings saved.");
 
     await page.reload();
+    await selectSettingsScope(page, name);
+    await openSettingsSection(page, "When reviews run");
     const sectionAfterReload = repositorySection(page, name);
     await expect(sectionAfterReload.getByLabel("Strictness")).toHaveValue("1");
     await expect(sectionAfterReload.getByLabel("Logic comments")).not.toBeChecked();
     await expect(sectionAfterReload.getByLabel("Syntax comments")).toBeChecked();
     await expect(sectionAfterReload.getByLabel("Review draft pull requests")).toHaveValue("");
+    await selectSettingsScope(page, "Organization defaults");
     await expect(page.locator("#settings-organization-review").getByLabel("Strictness")).toHaveValue("3");
 
     // The repository returns to the organization defaults.
+    await selectSettingsScope(page, name);
     await sectionAfterReload.getByRole("button", { name: "Use organization review defaults" }).click();
     await expect(sectionAfterReload.getByRole("status")).toHaveText("Review settings now come from the organization defaults.");
     await page.reload();
+    await selectSettingsScope(page, name);
     const sectionCleared = repositorySection(page, name);
     await expect(sectionCleared.getByLabel("Strictness")).toHaveValue("");
     await expect(sectionCleared.getByLabel("Use organization default for comment types")).toBeChecked();
 
     // Clearing the organization defaults empties the form after a reload.
+    await selectSettingsScope(page, "Organization defaults");
     const organizationToClear = page.locator("#settings-organization-review");
     await organizationToClear.getByRole("button", { name: "Clear organization defaults" }).click();
     await expect(organizationToClear.getByRole("status")).toHaveText("Organization defaults cleared.");
@@ -148,6 +165,7 @@ test("rules and summary options save through the demo API, survive a reload, and
 
     await page.goto("/?page=settings");
     const organization = page.locator("#settings-organization-review");
+    await openSettingsSection(page, "Rules and context");
     const rule1 = organization.getByRole("group", { name: "Rule 1", exact: true });
     await expect(rule1.getByLabel("Rule id")).toHaveValue("named-exports");
     await expect(rule1.getByLabel("Rule scope")).toHaveValue("src/**");
@@ -163,6 +181,8 @@ test("rules and summary options save through the demo API, survive a reload, and
     await rule2.getByLabel("Rule text").fill("Keep request handlers under 40 lines.");
     await rule2.getByLabel("Rule enabled").uncheck();
     await organization.getByLabel("Disabled rule ids").fill("legacy-rule\nold-rule");
+    await openSettingsSection(page, "What gets posted");
+    await openAdvanced(organization);
     await organization.getByLabel("Summary text").selectOption("hidden");
     await organization.getByLabel("Text section collapsed").selectOption("collapsed");
     await organization.getByLabel("Summary badge").selectOption("hidden");
@@ -183,6 +203,7 @@ test("rules and summary options save through the demo API, survive a reload, and
     expect(saved?.filters?.title).toEqual(["WIP"]);
 
     await page.reload();
+    await openSettingsSection(page, "Rules and context");
     const afterReload = page.locator("#settings-organization-review");
     const reloadedRule1 = afterReload.getByRole("group", { name: "Rule 1", exact: true });
     await expect(reloadedRule1.getByLabel("Rule text")).toHaveValue("Prefer named exports over default exports.");
@@ -192,6 +213,8 @@ test("rules and summary options save through the demo API, survive a reload, and
     await expect(reloadedRule2.getByLabel("Rule id")).toHaveValue("small-handlers");
     await expect(reloadedRule2.getByLabel("Rule enabled")).not.toBeChecked();
     await expect(afterReload.getByLabel("Disabled rule ids")).toHaveValue("legacy-rule\nold-rule");
+    await openSettingsSection(page, "What gets posted");
+    await openAdvanced(afterReload);
     await expect(afterReload.getByLabel("Summary text")).toHaveValue("hidden");
     await expect(afterReload.getByLabel("Text section collapsed")).toHaveValue("collapsed");
     await expect(afterReload.getByLabel("Summary badge")).toHaveValue("hidden");
@@ -205,8 +228,33 @@ test("the review settings fit a phone screen", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 800 });
   await page.goto("/?page=settings");
   const organization = page.locator("#settings-organization-review");
+  const nav = page.getByRole("navigation", { name: "Settings sections" });
+  const scopeTab = page.getByRole("tab", { name: "Organization defaults" });
+  await expect(nav).toBeVisible();
+  await expect(scopeTab).toBeVisible();
+
+  // The section navigation and scope tabs must fit the phone width, and each visible section must not overflow it.
+  const fitsPhone = async () => {
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    for (const box of [await nav.boundingBox(), await scopeTab.boundingBox()]) {
+      expect(box, "the navigation and scope tab are laid out").not.toBeNull();
+      expect(box!.x + box!.width).toBeLessThanOrEqual(375);
+    }
+  };
+
+  await openSettingsSection(page, "When reviews run");
+  await openAdvanced(organization);
+  await expect(organization.getByLabel("Strictness")).toBeVisible();
+  await fitsPhone();
+
+  await openSettingsSection(page, "What gets posted");
+  await openAdvanced(organization);
   await expect(organization.getByLabel("Instructions")).toBeVisible();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await fitsPhone();
+
+  await openSettingsSection(page, "Rules and context");
+  await expect(organization.getByRole("button", { name: "Add context rule" })).toBeVisible();
+  await fitsPhone();
 });
 
 test("OUT-9 clean review summary setting saves through the demo API and restores the original", async ({ page, request }) => {
@@ -216,6 +264,7 @@ test("OUT-9 clean review summary setting saves through the demo API and restores
   try {
     await page.goto("/?page=settings");
     const organization = page.locator("#settings-organization-review");
+    await openSettingsSection(page, "What gets posted");
     await organization.getByRole("combobox", { name: /^Clean review summary/ }).selectOption("on");
     await organization.getByRole("button", { name: "Save organization defaults" }).click();
     await expect(organization.getByRole("status")).toHaveText("Organization defaults saved.");

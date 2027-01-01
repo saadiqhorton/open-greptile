@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { startSetupMock, type SetupMock } from "../worker/testing/setup-mock.ts";
 import { startLiveWorker, type LiveWorker } from "../worker/testing/live-worker.ts";
+import { selectSettingsScope } from "./settings-nav";
 
 // A live worker with a configured GitHub App, against a stand-in GitHub that reaches 32 repositories.
 const repositories = (count: number) => Array.from({ length: count }, (_, index) => `owner/service-${String(index + 1).padStart(2, "0")}${index % 5 === 0 ? "-private" : ""}`);
@@ -76,6 +77,8 @@ test.describe("repositories the GitHub App reaches", () => {
       await open(page, "settings");
       await expect(page.getByRole("alert")).toContainText("Convex review queue");
       await expect(page.locator(".worker-card")).toContainText("Convex unavailable");
+      // The repositories sit under the "When reviews run" section; with more than five, the scope picker chooses one.
+      await selectSettingsScope(page, "owner/service-01-private");
       await expect(page.getByRole("heading", { name: "owner/service-01" })).toBeVisible();
       await expect(page.getByRole("button", { name: "Setup", exact: true }).first()).toBeVisible();
       await page.getByRole("link", { name: "Check Convex setup" }).click();
